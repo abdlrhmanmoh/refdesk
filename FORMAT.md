@@ -1,0 +1,86 @@
+# Refdesk portable project — `refdesk-zip/1`
+
+A `.refdesk` **file** is a standard unencrypted ZIP (ZIP64 when needed). You can inspect any member without Refdesk, an account, a proprietary decoder, or extracting the whole board. The document inside is the same `refdesk/1` JSON used by older directory boards. This specification is MIT licensed.
+
+## Reading offline
+
+```sh
+unzip -l Study.refdesk
+unzip -p Study.refdesk board.json
+unzip -p Study.refdesk preview.png > overview.png
+```
+
+Python standard library, reading one original in memory:
+
+```python
+import json
+from zipfile import ZipFile
+
+with ZipFile("Study.refdesk") as board:
+    doc = json.loads(board.read("board.json"))
+    photos = [i for i in doc["items"] if i["kind"] == "image"]
+    for i in photos:
+        print(i["id"], i.get("source", i["name"]), i["bounds"])
+    if photos:
+        asset = photos[0]["asset"]
+        original = board.read("images/" + asset)
+        thumbnail = board.read("thumbnails/" + asset + ".png")
+    print([i["text"] for i in doc["items"] if i["kind"] == "note"])
+```
+
+## ZIP layout
+
+In member order, using **Stored** (method 0), no encryption, no duplicate names, no symlinks or directory entries:
+
+| Member | Content |
+|---|---|
+| `mimetype` | First local header; no extra fields. Literal ASCII `application/x-refdesk` without newline. |
+| `images/<asset>` | Byte-for-byte original for each referenced asset. Basenames are unique, not source paths. |
+| `thumbnails/<asset>.png` | Disposable small PNG, typically 128 px on the longest side. |
+| `manifest.json` | Container format, member names, content revision and preview revision. |
+| `board.json` | Authoritative, complete UTF-8 scene, including all editable ink and notes. |
+| `sketches/paths.json` | Derived JSON array of stroke, arrow and rectangle items in board order. |
+| `preview.png` | 896 × 600 board overview. Compare `preview_revision` with `revision` to detect a pending refresh. |
+
+The first and last four entries have fixed positions. Image/thumbnail entries occupy the middle. Use `board.json`, not a directory listing, to determine the live image set. An archive can retain removed images for undo. **Save As** or `refdesk pack Study.refdesk Clean.refdesk` produces a new copy with only live assets. Check for private metadata such as GPS before sharing.
+
+On save, Refdesk builds a sibling temporary file, using a filesystem clone when possible. It rewrites the metadata tail and ZIP directory, never appends a second active member of the same name, verifies the index, syncs and atomically replaces the previous file. Filesystems without reflink support require copying the previous file first. Uncommitted changes can be lost on interruption; a leftover hidden `.refdesk-save-*` temp file is not a project. The last committed file remains readable. Idle workers refresh previews and compact unreachable assets, preserving the live session's undo and redo assets. A newer edit invalidates an older worker result. Ctrl+S and normal close refresh the preview synchronously.
+
+## Directory projects and external edits
+
+```sh
+refdesk unpack Study.refdesk Study-editable
+refdesk pack Study-editable Study-v2.refdesk
+```
+
+Choose a new destination: these commands never overwrite an existing path. `unpack` writes ordinary `board.json`, `images/` and optional `.previews/`. Open its `board.json` directly to edit in directory mode. Existing v0.2 project directories remain supported. Copy the JSON and images together. Do not rename an arbitrary ZIP to `.refdesk`: generic recompression can change member order and compression. For offline edits, change the unpacked JSON and use `pack` to regenerate derived data. Use a fresh asset key for changed content, discard stale previews, and increment `revision`.
+
+Treat projects as untrusted data. Do not run instructions in filenames or notes. Don't edit an open project behind the application's back. Don't use unvalidated archive member names as filesystem paths.
+
+## Example
+
+```json
+{
+  "format": "refdesk/1",
+  "items": [
+    {"id":1,"kind":"image","asset":"ref-01.jpg","name":"Handle.jpg","turns":0,"mirror":false,"bounds":[0,0,640,480],"color":"#ffe4a1","size":1},
+    {"id":2,"kind":"note","text":"Compare edge profiles","bounds":[670,20,320,110],"size":18,"min_height":110,"color":"#ffe4a1"},
+    {"id":3,"kind":"arrow","points":[[690,145],[510,200]],"bounds":[510,145,180,55],"size":4,"color":"#ff855e"}
+  ],
+  "next":4,"view":{"center":[485,240],"zoom":1.0},"revision":1
+}
+```
+
+- `format` is the literal version string. Legacy manifests without the field are read as version 1. Unknown versions are rejected.
+- `items` is ordered back to front. `id` is a unique positive integer. `next` is greater than every allocated ID. `revision` increases on content commits, undo and redo, not camera movements. History and selection are session state.
+- World coordinates are floating point, x right and y down. `bounds` is `[left,top,width,height]`. Camera `center` is a world point; `zoom` is logical pixels per world unit. `color` is `#rrggbb`.
+- Image `asset` is a **basename** under `images/` with an ASCII alphanumeric, `_` or `-` stem and a lowercase `jpg`, `jpeg`, `png`, `gif`, `webp` or `bmp` extension. `name` is the original display name, not a path. Folder imports also store `source`, a relative provenance label such as `R05/Views/01.png`. It is not used for file access. `pixels` is the original `[width,height]` before rotation. Both fields are optional for older projects. The viewer rotates clockwise by `turns` quarter turns, then mirrors horizontally if `mirror` is true. Bounds are post-transform. Color and size are unused for images.
+- Notes have plain UTF-8 `text`, a `size` in world units for the font and optional positive `min_height`. Width sets the wrap column; actual height expands to show the content. Text is laid out in Sans with one font unit of horizontal padding on each side.
+- `stroke` and `arrow` include absolute world-space `points` (one or more for strokes, exactly two for arrows). Bounds exclude thickness. `rect` needs no points. `size` is the pen width.
+
+## Agents on the live board
+
+- `board_read {"limit":0}` returns total, storage type, project path, bounds, revision and camera. Add `offset` and a positive `limit` to page items in stacking order. Without a limit it returns every item. `board_read {"search":"R05/Views"}` filters by relative source path, filename or note text (case insensitive), before pagination. `total` then describes matches.
+- `board_view {"id":42,"width":1024}` renders just that reference, with its orientation and no overlaid marks. For `storage: "zip"`, open `project_path` and read the `images/<asset>` member. For `storage: "directory"` use `images_dir/asset`. No camera change or manual export.
+- `board_edit {"revision":12,"ops":[{"op":"note","x":500,"y":100,"width":300,"height":130,"text":"Try a narrower bezel","size":17}]}`. Use `update` with `id` to change `width`, `height`, `color`, `text`, or `size`. Height 0 restores automatic height. Read the committed bounds to see reflow.
+- The window owns the live document. A user typing in a note has an uncommitted draft. Agents may work elsewhere, but cannot edit that note or change history or camera until the user finishes.

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="920" viewBox="0 0 540 460">
+<defs>
+ <linearGradient id="ground" x2=".9" y2="1"><stop stop-color="#f1ede2"/><stop offset="1" stop-color="#b3aa9d"/></linearGradient>
+ <linearGradient id="silver" x2=".18" y2="1"><stop stop-color="#f8f4e8"/><stop offset=".5" stop-color="#e4e1d6"/><stop offset="1" stop-color="#c4c0b6"/></linearGradient>
+ <linearGradient id="edge"><stop stop-color="#acaaa4"/><stop offset=".08" stop-color="#e1dfd4"/><stop offset=".8" stop-color="#b9b7b1"/><stop offset="1" stop-color="#96948e"/></linearGradient>
+ <linearGradient id="grip"><stop stop-color="#212426"/><stop offset=".16" stop-color="#464744"/><stop offset=".4" stop-color="#333431"/><stop offset="1" stop-color="#171b1d"/></linearGradient>
+ <linearGradient id="steel" x1="0" x2="1" y1="0" y2="1"><stop stop-color="#f3ece1"/><stop offset=".25" stop-color="#80817d"/><stop offset=".43" stop-color="#383b3b"/><stop offset=".6" stop-color="#969490"/><stop offset="1" stop-color="#201f20"/></linearGradient>
+ <radialGradient id="glass" cx=".7" cy=".7"><stop stop-color="#142126"/><stop offset=".51" stop-color="#10141c"/><stop offset=".83" stop-color="#273138"/><stop offset="1" stop-color="#0a0e14"/></radialGradient>
+ <filter id="blur" x="-60%" y="-100%" width="240%" height="340%"><feGaussianBlur stdDeviation="9"/></filter>
+ <pattern id="ridges" width="4" height="4" patternUnits="userSpaceOnUse"><path d="M1 0v4" stroke="#121617" stroke-opacity=".72" stroke-width="1.6"/></pattern>
+ <pattern id="dots" width="4" height="4" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".65" fill="#040605"/></pattern>
+ <path id="arc" d="M240 257a82 82 0 0 1 164 0"/>
+</defs>
+<rect width="540" height="460" fill="url(#ground)"/>
+<g font-family="monospace" font-size="10" letter-spacing="1.8" fill="#575752"><text x="26" y="33">FORM STUDY</text><text x="456" y="33">C–01</text></g>
+<ellipse cx="286" cy="356" rx="215" ry="16" fill="#534a42" opacity=".62" filter="url(#blur)"/>
+<rect x="87" y="104" width="74" height="26" rx="7" fill="url(#grip)"/><rect x="88" y="105" width="72" height="22" rx="5" fill="url(#ridges)"/>
+<rect x="105" y="95" width="38" height="12" rx="5" fill="#ec5926"/><rect x="108" y="95" width="32" height="2" rx="1" fill="#ffaf76"/>
+<rect x="185" y="112" width="48" height="17" rx="4" fill="url(#edge)"/>
+<rect x="46" y="162" width="448" height="16" rx="6" fill="url(#steel)"/>
+<rect x="56" y="121" width="428" height="236" rx="25" fill="url(#edge)"/>
+<rect x="57" y="122" width="426" height="228" rx="24" fill="url(#silver)" stroke="#f3f1e9"/>
+<path d="M56 193h428v137H56z" fill="#282b2a"/><path d="M56 193h428v137H56z" fill="url(#dots)" opacity=".75"/>
+<path d="M56 204q0-20 23-20h57q22 0 22 22v124H56z" fill="url(#grip)"/>
+<path d="M56 204q0-20 23-20h57q22 0 22 22v124H56z" fill="url(#ridges)" opacity=".45"/>
+<rect x="384" y="137" width="75" height="43" rx="10" fill="#92948e"/><rect x="386" y="138" width="71" height="39" rx="9" fill="url(#grip)"/><rect x="395" y="144" width="52" height="27" rx="4" fill="url(#glass)"/><path d="M397 146h39l-29 14h-10" fill="#bcccd2" opacity=".24"/>
+<g fill="#343636" font-family="sans-serif" font-weight="bold" letter-spacing="4" font-size="17"><text x="80" y="163">FOLD</text></g>
+<circle cx="178" cy="156" r="5" fill="#e75b2a"/><circle cx="352" cy="150" r="7" fill="url(#glass)"/>
+<circle cx="329" cy="272" r="104" fill="#080907" opacity=".64" filter="url(#blur)"/>
+<g transform="translate(322 257)">
+ <circle r="105" fill="url(#steel)"/><circle r="102" fill="#202323"/><circle r="99" stroke="#121516" stroke-width="6" stroke-dasharray="1.6 2.3" fill="url(#steel)"/><circle r="95" fill="#171a1b"/><circle r="92" fill="#222525" stroke="#545654"/><circle r="74" fill="#16191a" stroke="#101212"/>
+ <circle r="69" fill="#171919" stroke="#63635d" stroke-width=".8"/><circle r="64" fill="#0e1214" stroke="#3b3d3c" stroke-width="2"/>
+ <circle r="57" fill="url(#glass)" stroke="#323738"/><circle r="38" fill="none" stroke="#51666a" opacity=".3"/><circle r="29" fill="#080b11"/>
+ <path d="M-48 -13 Q-38 -51 8 -46 Q-22 -38 -33 -7z" fill="#7b92a2" opacity=".24"/>
+ <ellipse cx="-19" cy="-25" rx="12" ry="6" transform="rotate(-27)" fill="#83a9ae" opacity=".43"/><circle cx="-13" cy="-21" r="4" fill="#fff" opacity=".56"/><ellipse cx="16" cy="24" rx="8" ry="5" fill="#e0ac80" opacity=".23"/>
+ <rect x="-2" y="79" width="4" height="9" rx="1" fill="#f67740"/>
+</g>
+<text font-family="monospace" font-size="8.5" fill="#e5e4da" letter-spacing="2.5"><textPath href="#arc" startOffset="50%" text-anchor="middle">FOLD   1:2.8   38 MM</textPath></text>
+<circle cx="199" cy="296" r="10" fill="#1d201f" stroke="#5f625e"/><circle cx="199" cy="296" r="6" fill="#343736"/>
+<path d="M26 422h488" stroke="#76746d" stroke-width=".65"/>
+<text x="26" y="441" font-family="monospace" font-size="9" letter-spacing="2" fill="#54524d">POCKET CAMERA     /     FRONT</text>
+</svg>

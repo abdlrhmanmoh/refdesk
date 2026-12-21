@@ -1,0 +1,5 @@
+# Refdesk: identify the stored mimetype member, not ordinary ZIPs.
+0 string PK\003\004
+!:strength + 100
+>30 string mimetypeapplication/x-refdesk Refdesk reference board
+!:mime application/x-refdesk

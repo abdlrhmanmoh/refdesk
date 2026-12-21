@@ -1,0 +1,147 @@
+//! Small, theme-independent glyphs for the native GTK controls.
+use super::*;
+use crate::render::{dot, ink, line, round};
+use Tool::*;
+use cairo::Context;
+
+pub fn glyph(a: Action) -> gtk::DrawingArea {
+    let g = gtk::DrawingArea::builder()
+        .content_width(24)
+        .content_height(24)
+        .build();
+    g.set_draw_func(move |widget, c, w, h| {
+        c.set_line_join(cairo::LineJoin::Round);
+        c.set_line_cap(cairo::LineCap::Round);
+        let p = [(w / 2) as f64, (h / 2) as f64];
+        let active = widget.parent().is_some_and(|b| b.has_css_class("chosen"));
+        match a {
+            Color(i) => {
+                if active {
+                    c.arc(p[0], p[1], 10., 0., std::f64::consts::TAU);
+                    ink(c, "#f1efe9");
+                    c.set_line_width(1.5);
+                    let _ = c.stroke();
+                }
+                dot(c, p, 7.5, COLORS[i])
+            }
+            _ => icon(c, a, p, if active { CORAL } else { "#dadbdc" }),
+        }
+    });
+    g
+}
+fn icon(c: &Context, a: Action, [x, y]: Pt, col: &str) {
+    let _ = c.save();
+    c.translate(x, y);
+    c.scale(0.92, 0.92);
+    c.translate(-12., -12.);
+    let l = |p: &[Pt]| line(c, p, 1.8, col);
+    let frame = |r: Rect, k: f64| {
+        round(c, r, k);
+        ink(c, col);
+        c.set_line_width(1.8);
+        let _ = c.stroke();
+    };
+    match a {
+        Pick(Select) => l(&[[5., 3.], [20., 12.], [13., 13.], [10., 20.], [5., 3.]]),
+        Pick(Pan) => l(&[
+            [7., 13.],
+            [7., 6.],
+            [8.5, 5.],
+            [10., 6.],
+            [10., 11.],
+            [10., 3.5],
+            [11.5, 2.5],
+            [13., 3.5],
+            [13., 11.],
+            [13., 5.],
+            [14.5, 4.],
+            [16., 5.],
+            [16., 12.],
+            [16., 8.],
+            [17.5, 7.],
+            [19., 8.],
+            [19., 16.],
+            [16., 21.],
+            [10., 21.],
+            [3., 13.],
+            [4., 11.],
+            [7., 14.],
+        ]),
+        Pick(Pen) => {
+            l(&[
+                [4., 20.],
+                [5., 15.],
+                [16., 4.],
+                [18., 4.],
+                [20., 6.],
+                [20., 8.],
+                [9., 19.],
+                [4., 20.],
+            ]);
+            l(&[[14., 6.], [18., 10.]])
+        }
+        Pick(Arrow) => {
+            l(&[[5., 19.], [19., 5.]]);
+            l(&[[9., 5.], [19., 5.], [19., 15.]])
+        }
+        Pick(BoxTool) => frame([4., 5., 16., 14.], 2.),
+        Pick(Note) => {
+            l(&[
+                [4., 4.],
+                [20., 4.],
+                [20., 14.],
+                [14., 20.],
+                [4., 20.],
+                [4., 4.],
+            ]);
+            l(&[[14., 20.], [14., 14.], [20., 14.]]);
+            l(&[[8., 9.], [15., 9.]])
+        }
+        Undo | Redo => {
+            if a == Redo {
+                c.translate(24., 0.);
+                c.scale(-1., 1.)
+            }
+            l(&[[9., 5.], [4., 10.], [9., 15.]]);
+            c.move_to(4., 10.);
+            c.curve_to(15., 9., 19., 10., 20., 18.);
+            let _ = c.stroke();
+        }
+        Export => {
+            l(&[[4., 15.], [4., 20.], [20., 20.], [20., 15.]]);
+            l(&[[12., 3.], [12., 15.]]);
+            l(&[[7., 10.], [12., 15.], [17., 10.]])
+        }
+        Zoom(_) | Import => {
+            l(&[[6., 12.], [18., 12.]]);
+            if a != Zoom(-1.) {
+                l(&[[12., 6.], [12., 18.]])
+            }
+        }
+        Fit => {
+            for _ in 0..4 {
+                l(&[[4., 9.], [4., 4.], [9., 4.]]);
+                c.translate(24., 0.);
+                c.rotate(std::f64::consts::FRAC_PI_2);
+            }
+        }
+        Grid => {
+            for x in [5., 12., 19.] {
+                for y in [5., 12., 19.] {
+                    dot(c, [x, y], 1.4, col)
+                }
+            }
+        }
+        Help => {
+            frame([2., 5., 20., 14.], 2.);
+            for x in [6., 10., 14., 18.] {
+                for y in [9., 12.] {
+                    dot(c, [x, y], 0.9, col);
+                }
+            }
+            l(&[[8., 15.5], [16., 15.5]])
+        }
+        _ => {}
+    }
+    let _ = c.restore();
+}
