@@ -2,7 +2,13 @@
 set -eu
 # Keep the caller's working directory and stdio (relative board paths, MCP).
 usr="${APPDIR:-$(dirname "$0")}/usr"
-export LD_LIBRARY_PATH="$usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+libs="$usr/lib"
+# Host graphics drivers can need a newer libwayland-client than ours. Use our
+# copy only on systems without one (servers, containers).
+if ! PATH="$PATH:/usr/sbin:/sbin" ldconfig -p 2>/dev/null | grep -q 'libwayland-client\.so\.0 .*x86-64'; then
+    libs="$libs:$usr/lib/fallback"
+fi
+export LD_LIBRARY_PATH="$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export XDG_DATA_DIRS="$usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export GDK_PIXBUF_MODULE_FILE="$usr/lib/loaders.cache"
 export GIO_MODULE_DIR="$usr/lib/gio/modules"

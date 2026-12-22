@@ -17,6 +17,8 @@ RUNTIME_SHA256 = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec26
 # Match host graphics drivers and the host's /etc/fonts configuration.
 HOST = {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
         "libstdc++.so.6", "libgcc_s.so.1", "libfontconfig.so.1", "libfreetype.so.6"}
+# Host drivers need the host's copy; AppRun uses ours only if there is none.
+FALLBACK = {"libwayland-client.so.0"}
 
 
 def output(*args):
@@ -54,7 +56,7 @@ def bundle_gtk(usr):
             raise SystemExit(f"Unresolved library: {line}")
         if name not in HOST:
             source = Path(location.split()[0]).resolve()
-            copy(source, lib / name)
+            copy(source, (lib / "fallback" if name in FALLBACK else lib) / name)
             sources.add(source)
 
     schemas = share / "glib-2.0/schemas"
