@@ -1,4 +1,4 @@
-use crate::{board::*, bridge, platform, render};
+use crate::{arrange::How, board::*, bridge, platform, render};
 #[cfg(test)]
 mod bench;
 mod controls;
@@ -31,9 +31,31 @@ enum Handle {
 }
 enum Drag {
     Pan(View, Pt),
-    Move(usize, Handle, Pt),
+    Move {
+        items: Vec<usize>,
+        handle: Handle,
+        from: Pt,
+        /// Pressed inside a larger selection: without a drag, select just this.
+        click: Option<u64>,
+    },
+    Marquee {
+        from: Pt,
+        base: Vec<u64>,
+    },
+    /// Which of left, top, right and bottom move; none of them moves the frame.
+    Crop {
+        edges: [bool; 4],
+        from: Pt,
+        keep: Rect,
+    },
     Note(Pt),
     Draw(Pt),
+}
+/// Crop in progress, in board coordinates. The document changes on finish.
+struct Cropping {
+    id: u64,
+    full: Rect,
+    keep: Rect,
 }
 struct WheelZoom {
     anchor: Pt,
@@ -47,6 +69,8 @@ struct Workspace {
     pointer: Pt,
     hidden: bool,
     grid: bool,
+    gray: bool,
+    cropping: Option<Cropping>,
     tool: Tool,
     color: usize,
     weight: f64,
@@ -62,6 +86,8 @@ type Shared = Rc<RefCell<Workspace>>;
 
 #[cfg(test)]
 mod preview;
+#[cfg(test)]
+mod tests;
 pub fn run(project: Option<PathBuf>) -> Result<()> {
     let (_lock, rx) = match bridge::start() {
         Ok(pair) => pair,
@@ -182,6 +208,8 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
                     json!({})
                 } else if u.editing.as_ref().is_some_and(|e|e.conflicts(&req.name,&req.args)) {
                     json!({"error":"User is typing in a note. Leave that note and camera unchanged, or retry after they finish."})
+                } else if u.cropping.is_some() && req.name != "board_read" {
+                    json!({"error":"User is cropping an image; retry shortly"})
                 } else if u.drag.is_some() {
                     json!({"error":"User is drawing or dragging; retry shortly"})
                 } else {

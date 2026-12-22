@@ -92,6 +92,7 @@ pub fn ingest(
             pixels: Some([img.width(), img.height()]),
             turns: 0,
             mirror: false,
+            crop: None,
         },
         color: "#ffe4a1".into(),
         size: 1.,

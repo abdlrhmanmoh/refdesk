@@ -132,6 +132,50 @@ fn icon(c: &Context, a: Action, [x, y]: Pt, col: &str) {
                 }
             }
         }
+        // Half dark, half light: values without colour.
+        Gray => {
+            c.arc(12., 12., 8.5, 0., std::f64::consts::TAU);
+            ink(c, col);
+            c.set_line_width(1.8);
+            let _ = c.stroke();
+            c.arc(
+                12.,
+                12.,
+                8.5,
+                -std::f64::consts::FRAC_PI_2,
+                std::f64::consts::FRAC_PI_2,
+            );
+            c.close_path();
+            let _ = c.fill();
+        }
+        // Two bars against a rule. The vertical ones are the same, transposed.
+        Arrange(how) => {
+            let transposed = matches!(
+                how,
+                How::Top | How::CenterY | How::Bottom | How::SpreadY | How::SameHeight
+            );
+            let bar = |a: Pt, b: Pt, width: f64| {
+                let p = |[x, y]: Pt| if transposed { [y, x] } else { [x, y] };
+                line(c, &[p(a), p(b)], width, col)
+            };
+            match how {
+                How::SpreadX | How::SpreadY => {
+                    bar([4., 4.], [4., 20.], 1.5);
+                    bar([20., 4.], [20., 20.], 1.5);
+                    bar([12., 8.], [12., 16.], 4.);
+                }
+                _ => {
+                    let (rule, long, short) = match how {
+                        How::Left | How::Top => (4., [9., 19.], [9., 14.]),
+                        How::Right | How::Bottom => (20., [5., 15.], [10., 15.]),
+                        _ => (12., [5., 19.], [8., 16.]),
+                    };
+                    bar([rule, 3.], [rule, 21.], 1.5);
+                    bar([long[0], 8.5], [long[1], 8.5], 4.);
+                    bar([short[0], 15.5], [short[1], 15.5], 4.);
+                }
+            }
+        }
         Help => {
             frame([2., 5., 20., 14.], 2.);
             for x in [6., 10., 14., 18.] {

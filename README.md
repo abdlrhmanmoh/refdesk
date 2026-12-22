@@ -42,11 +42,13 @@ PKG_CONFIG_ALLOW_CROSS=1 cargo check --all-targets --target aarch64-apple-darwin
 ## Controls
 
 - Drop local files, **Ctrl+O** to import, **Ctrl+V** for a clipboard image. PNG, JPEG, WebP, BMP, GIF (still frame). Multi-file imports are laid out in a grid.
+- **Several items:** drag a box over them or **Shift**+click, **Ctrl+A** for all. They move and resize together. **Ctrl+P** tidies them into even rows. Right-click, or **Edit** in the status bar, for align, space evenly, match sizes, duplicate (**Ctrl+D**) and the rest. Selected notes and sketches lying on a selected image travel with it.
+- **C** crops the selected image. Drag the edges, **Enter** to apply, **Esc** to cancel. The file is never changed: press **C** again and drag the edges back out.
 - **V** select, drag to move, drag the bottom-right handle to resize. Select an image to see its relative source path and pixel dimensions. Double-click it to frame it. **Delete** removes the selection. **[** / **]** send to back / bring to front. **T** rotates images 90° and **M** mirrors them.
 - **P** pencil, **A** arrow, **R** rectangle, **N** note. Click or drag out a box and type directly on the board. **Enter** makes a new line. **Ctrl+Enter** or click outside to save. **Esc** cancels. Double-click a note with V to edit it. Drag the side, bottom or corner handle to reflow text without stretching it. Height expands to keep text readable.
 - **H**, Space+drag or middle/right drag pan. Wheel zooms at the pointer. **F** fits all; **Shift+F** fits selection.
 - **Ctrl+Z** undo, **Ctrl+Shift+Z** redo. One assistant batch is one step. History is in memory (60 steps); undo a demo before closing if you want a blank board.
-- **Ctrl+E** export a PNG without tools or grid. **Tab** hides the UI. **G** toggles the grid. **1** resets zoom to 100%. **?** shortcut guide. **Esc** cancels a drag or exits a tool. The board menu at the top left lists every project action.
+- **Ctrl+E** export a PNG without tools or grid. **Tab** hides the UI. **G** toggles the grid. **Shift+G** shows the board in grayscale to judge values; exports stay in color. **1** resets zoom to 100%. **?** shortcut guide. **Esc** cancels a drag or exits a tool. The board menu at the top left lists every project action.
 
 ## Data and permissions
 
@@ -79,7 +81,7 @@ refdesk board_focus '{}'
 refdesk board_history '{"direction":"undo"}'
 ```
 
-`board_read` returns IDs, stacking order, bounds, selection, camera and revision. Use `revision` on edits/history to reject stale requests. `board_view` returns a PNG and its precise `[x,y,width,height]` region over MCP; the CLI writes just PNG bytes. Coordinates grow right/down. `board_edit` accepts 1–512 ordered operations: `image`, `note`, `stroke`, `arrow`, `rect`, `transform`, `update`, `rotate`, `mirror`, `front`, `back`, `delete`. `board_focus` takes an optional item ID. Avoid moving the camera unless asked.
+`board_read` returns IDs, stacking order, bounds, selection (`selection` lists every selected ID; `selected` is set only when there is exactly one), camera and revision. Use `revision` on edits/history to reject stale requests. `board_view` returns a PNG and its precise `[x,y,width,height]` region over MCP; the CLI writes just PNG bytes. Coordinates grow right/down. `board_edit` accepts 1–512 ordered operations: `image`, `note`, `stroke`, `arrow`, `rect`, `transform`, `update`, `crop`, `arrange`, `rotate`, `mirror`, `front`, `back`, `delete`. `board_focus` takes an optional item ID. Avoid moving the camera unless asked.
 
 ### Example and tests
 

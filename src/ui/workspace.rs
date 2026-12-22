@@ -1,5 +1,7 @@
 //! Canvas interaction state: tools, drags, imports and what gets painted.
 use super::*;
+use anyhow::Context as _;
+use std::collections::HashSet;
 
 impl Workspace {
     pub(super) fn new(board: Board) -> Self {
@@ -8,6 +10,8 @@ impl Workspace {
             pointer: [0.; 2],
             hidden: false,
             grid: false,
+            gray: false,
+            cropping: None,
             wheel: None,
             tool: Tool::Select,
             color: 0,
@@ -40,7 +44,18 @@ impl Workspace {
         let b = &mut self.board;
         b.screen = s;
         let v = b.doc.view;
-        render::canvas(c, b, s, v, self.grid && !self.hidden, !self.hidden);
+        let overlays = render::Overlays {
+            grid: self.grid && !self.hidden,
+            gray: self.gray,
+            selection: !self.hidden && self.cropping.is_none(),
+        };
+        render::canvas(c, b, s, v, overlays);
+        if let Some(k) = &self.cropping {
+            render::cropping(c, b, s, v, k.id, k.keep, self.gray);
+        }
+        if let Some(Drag::Marquee { from, .. }) = self.drag {
+            render::marquee(c, v.screen(from, s), self.pointer);
+        }
         if !self.hidden
             && b.doc.items.is_empty()
             && self.editing.is_none()
@@ -64,11 +79,15 @@ impl Workspace {
     }
     pub(super) fn action(&mut self, a: Action) -> Result<()> {
         self.wheel = None;
+        // View changes are fine while cropping; anything else abandons the crop.
+        if !matches!(a, Zoom(_) | Actual | Fit | Grid | Gray | Crop) {
+            self.cropping = None;
+        }
         let b = &mut self.board;
         match a {
             Pick(t) => {
                 self.tool = t;
-                b.selected = None
+                b.selection.clear()
             }
             Undo | Redo => b.history(a == Redo)?,
             Fit => {
@@ -93,6 +112,52 @@ impl Workspace {
                 self.dirty = Some(Instant::now());
             }
             Grid => self.grid = !self.grid,
+            Gray => self.gray = !self.gray,
+            Crop if self.cropping.is_some() => self.finish_crop()?,
+            Crop => {
+                let id = b.selected().context("Select one image to crop")?;
+                let i = &b.doc.items[b.index(id)?];
+                let full = i.full().context("Select one image to crop")?;
+                let keep = i.bounds;
+                self.tool = Tool::Select;
+                self.cropping = Some(Cropping { id, full, keep });
+            }
+            SelectAll => {
+                self.tool = Tool::Select;
+                b.selection = b.doc.items.iter().map(|i| i.id).collect();
+            }
+            Duplicate => b.duplicate(24. / b.doc.view.zoom)?,
+            Arrange(how) => {
+                ensure!(b.selection.len() > 1, "Select two or more items first");
+                let ids = b.selection.clone();
+                b.edit(vec![Op::Arrange { ids, how }])?;
+            }
+            Rotate | Mirror | Front | Back | Delete => {
+                let mut chosen = b.chosen();
+                if matches!(a, Rotate | Mirror) {
+                    chosen.retain(|&n| matches!(b.doc.items[n].shape, Shape::Image { .. }));
+                    ensure!(!chosen.is_empty(), "Select an image first");
+                }
+                // Going back one by one would reverse the group.
+                if a == Back {
+                    chosen.reverse();
+                }
+                if chosen.is_empty() {
+                    return Ok(());
+                }
+                let ops = chosen.into_iter().map(|n| {
+                    let id = b.doc.items[n].id;
+                    match a {
+                        Rotate => Op::Rotate { id },
+                        Mirror => Op::Mirror { id },
+                        Front => Op::Front { id },
+                        Back => Op::Back { id },
+                        _ => Op::Delete { id },
+                    }
+                });
+                let ops = ops.collect();
+                b.edit(ops)?;
+            }
             Save => {
                 b.checkpoint()?;
                 self.show("Board saved");
@@ -114,43 +179,100 @@ impl Workspace {
         v.center[1] += old[1] - new[1];
         self.dirty = Some(Instant::now())
     }
-    pub(super) fn handle(&self, p: Pt) -> Option<(usize, Handle)> {
-        if self.hidden {
+    fn finish_crop(&mut self) -> Result<()> {
+        let Some(k) = self.cropping.take() else {
+            return Ok(());
+        };
+        let b = &mut self.board;
+        if b.doc.items[b.index(k.id)?].bounds != k.keep {
+            b.edit(vec![Op::Crop {
+                id: k.id,
+                bounds: Some(k.keep),
+            }])?;
+        }
+        Ok(())
+    }
+    pub(super) fn handle(&self, p: Pt) -> Option<Handle> {
+        if self.hidden || self.cropping.is_some() || self.board.selection.is_empty() {
             return None;
         }
         let b = &self.board;
-        let n = b.index(b.selected?).ok()?;
-        let i = &b.doc.items[n];
-        let [l, t, w, h] = i.bounds;
+        let chosen = b.chosen();
+        let [l, t, w, h] = bounds(chosen.iter().map(|&n| b.doc.items[n].bounds))?;
+        let single = match chosen[..] {
+            [n] => Some(&b.doc.items[n].shape),
+            _ => None,
+        };
         let screen = |x, y| b.doc.view.screen([x, y], b.screen);
         let [a, d] = screen(l + w, t + h);
-        let radius = if matches!(i.shape, Shape::Image { .. }) {
+        let radius = if matches!(single, Some(Shape::Image { .. })) {
             (w.min(h) * b.doc.view.zoom * 0.18).clamp(5., 11.)
         } else {
             11.
         };
         if dist([a + 4., d + 4.], p) < radius {
-            return Some((n, Handle::Corner));
+            return Some(Handle::Corner);
         }
-        if matches!(i.shape, Shape::Note { .. }) {
+        if matches!(single, Some(Shape::Note { .. })) {
             if dist([a + 4., screen(l, t + h / 2.)[1]], p) < 11. {
-                return Some((n, Handle::Width));
+                return Some(Handle::Width);
             }
             if dist([screen(l + w / 2., t)[0], d + 4.], p) < 11. {
-                return Some((n, Handle::Height));
+                return Some(Handle::Height);
             }
         }
         None
     }
-    pub(super) fn press(&mut self, p: Pt, pan: bool, double: bool) -> Option<u64> {
-        self.wheel = None;
-        let handle = self.handle(p);
-        let b = &mut self.board;
+    pub(super) fn item_at(&self, p: Pt) -> Option<usize> {
+        let b = &self.board;
         let v = b.doc.view;
         let q = v.world(p, b.screen);
+        b.doc.items.iter().rposition(|i| i.hit(q, 5. / v.zoom))
+    }
+    /// Edges of the crop frame under the pointer, or None outside it.
+    pub(super) fn crop_edges(&self, p: Pt) -> Option<[bool; 4]> {
+        let k = self.cropping.as_ref()?;
+        let v = self.board.doc.view;
+        let [x, y] = v.world(p, self.board.screen);
+        let near = 10. / v.zoom;
+        let [l, t, w, h] = k.keep;
+        inside(k.keep, [x, y], near).then(|| {
+            let side = |p: f64, a: f64, len: f64| {
+                let (near_a, near_b) = ((p - a).abs(), (p - a - len).abs());
+                (
+                    near_a <= near && near_a <= near_b,
+                    near_b <= near && near_b < near_a,
+                )
+            };
+            let ((left, right), (top, bottom)) = (side(x, l, w), side(y, t, h));
+            [left, top, right, bottom]
+        })
+    }
+    /// Returns a note to edit when one was double-clicked.
+    pub(super) fn press(&mut self, p: Pt, pan: bool, double: bool, add: bool) -> Option<u64> {
+        self.wheel = None;
+        let v = self.board.doc.view;
+        let q = v.world(p, self.board.screen);
         let [x, y] = q;
         if pan || self.space || self.tool == Tool::Pan {
             self.drag = Some(Drag::Pan(v, p));
+            return None;
+        }
+        if let Some(k) = &self.cropping {
+            let keep = k.keep;
+            match self.crop_edges(p) {
+                Some(edges) => {
+                    self.drag = Some(Drag::Crop {
+                        edges,
+                        from: q,
+                        keep,
+                    })
+                }
+                None => {
+                    let r = self.finish_crop();
+                    self.report(r)
+                }
+            }
             return None;
         }
         if self.tool == Tool::Note {
@@ -159,32 +281,11 @@ impl Workspace {
             return None;
         }
         if self.tool == Tool::Select {
-            let j = handle
-                .map(|(n, _)| n)
-                .or_else(|| b.doc.items.iter().rposition(|i| i.hit(q, 5. / v.zoom)));
-            b.selected = j.map(|n| b.doc.items[n].id);
-            if let Some(n) = j {
-                let i = &b.doc.items[n];
-                if double && handle.is_none() && matches!(i.shape, Shape::Image { .. }) {
-                    let id = i.id;
-                    let _ = b.focus(Some(id));
-                    self.dirty = Some(Instant::now());
-                    return None;
-                }
-                if double && handle.is_none() && matches!(i.shape, Shape::Note { .. }) {
-                    return Some(i.id);
-                }
-                self.before = b.doc.items.clone();
-                self.drag = Some(Drag::Move(
-                    n,
-                    handle.map(|p| p.1).unwrap_or(Handle::Body),
-                    q,
-                ));
-            }
-            return None;
+            return self.pick(p, q, double, add);
         }
+        let b = &mut self.board;
         self.before = b.doc.items.clone();
-        b.selected = None;
+        b.selection.clear();
         let id = b.alloc();
         let shape = match self.tool {
             Tool::Pen => Shape::Stroke { points: vec![q] },
@@ -201,9 +302,67 @@ impl Workspace {
         self.drag = Some(Drag::Draw(q));
         None
     }
+    fn pick(&mut self, p: Pt, q: Pt, double: bool, add: bool) -> Option<u64> {
+        let handle = self.handle(p);
+        let hit = self.item_at(p);
+        let b = &mut self.board;
+        let mut click = None;
+        if handle.is_none() {
+            let Some(n) = hit else {
+                if !add {
+                    b.selection.clear();
+                }
+                let base = b.selection.clone();
+                self.pointer = p;
+                self.drag = Some(Drag::Marquee { from: q, base });
+                return None;
+            };
+            let id = b.doc.items[n].id;
+            let already = b.selection.contains(&id);
+            if add {
+                if already {
+                    b.selection.retain(|&i| i != id)
+                } else {
+                    b.selection.push(id)
+                }
+                return None;
+            }
+            if double {
+                match b.doc.items[n].shape {
+                    Shape::Image { .. } => {
+                        let _ = b.focus(Some(id));
+                        self.dirty = Some(Instant::now());
+                        return None;
+                    }
+                    Shape::Note { .. } => return Some(id),
+                    _ => {}
+                }
+            }
+            if !already {
+                b.selection = vec![id];
+            } else if b.selection.len() > 1 {
+                click = Some(id);
+            }
+        }
+        self.before = b.doc.items.clone();
+        self.drag = Some(Drag::Move {
+            items: b.chosen(),
+            handle: handle.unwrap_or(Handle::Body),
+            from: q,
+            click,
+        });
+        None
+    }
     pub(super) fn motion(&mut self, p: Pt) {
         self.pointer = p;
-        let Some(drag) = &self.drag else { return };
+        // Taken out so the drag can be read while the board changes.
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        self.follow(&drag, p);
+        self.drag = Some(drag);
+    }
+    fn follow(&mut self, drag: &Drag, p: Pt) {
         let b = &mut self.board;
         let v = b.doc.view;
         let q = v.world(p, b.screen);
@@ -216,25 +375,100 @@ impl Workspace {
                 ]
             }
             Drag::Note(_) => (),
-            Drag::Move(n, resize, pt) => {
-                let orig = &self.before[n];
-                let [l, t, w, h] = orig.bounds;
-                let mut i = orig.clone();
-                if resize != Handle::Body && matches!(i.shape, Shape::Note { .. }) {
-                    let width =
-                        (resize != Handle::Height).then_some((w + x - pt[0]).max(i.size * 3.5));
-                    let height = (resize != Handle::Width).then_some((h + y - pt[1]).max(0.));
-                    if i.reflow(width, height).is_err() {
-                        return;
-                    }
-                } else if resize != Handle::Body {
-                    let k = 1. + ((x - pt[0]) * w + (y - pt[1]) * h) / (w * w + h * h).max(1e-6);
-                    i.transform(l, t, k.clamp(0.02, 100.))
-                } else {
-                    i.transform(l + x - pt[0], t + y - pt[1], 1.)
+            Drag::Crop { edges, from, keep } => {
+                let Some(k) = &mut self.cropping else { return };
+                let (dx, dy) = (x - from[0], y - from[1]);
+                let [fl, ft, fw, fh] = k.full;
+                let [l, t, w, h] = keep;
+                if !edges.contains(&true) {
+                    k.keep = [
+                        (l + dx).min(fl + fw - w).max(fl),
+                        (t + dy).min(ft + fh - h).max(ft),
+                        w,
+                        h,
+                    ];
+                    return;
                 }
-                if i.valid().is_ok() {
-                    b.doc.items[n] = i
+                let least = 8. / v.zoom;
+                let (mut r, mut e) = (l + w, t + h);
+                let (mut l, mut t) = (l, t);
+                if edges[0] {
+                    l = (l + dx).min(r - least).max(fl)
+                }
+                if edges[1] {
+                    t = (t + dy).min(e - least).max(ft)
+                }
+                if edges[2] {
+                    r = (r + dx).max(l + least).min(fl + fw)
+                }
+                if edges[3] {
+                    e = (e + dy).max(t + least).min(ft + fh)
+                }
+                k.keep = [l, t, r - l, e - t]
+            }
+            Drag::Marquee { from, ref base } => {
+                let area = [
+                    from[0].min(x),
+                    from[1].min(y),
+                    (x - from[0]).abs(),
+                    (y - from[1]).abs(),
+                ];
+                let had: HashSet<u64> = base.iter().copied().collect();
+                b.selection = base.clone();
+                b.selection.extend(
+                    b.doc
+                        .items
+                        .iter()
+                        .filter(|i| !had.contains(&i.id) && i.touches(area))
+                        .map(|i| i.id),
+                );
+            }
+            Drag::Move {
+                ref items,
+                handle,
+                from,
+                ..
+            } => {
+                let before = &self.before;
+                if let ([n], true) = (
+                    &items[..],
+                    matches!(handle, Handle::Width | Handle::Height | Handle::Corner),
+                ) && matches!(before[*n].shape, Shape::Note { .. })
+                {
+                    let mut i = before[*n].clone();
+                    let [_, _, w, h] = i.bounds;
+                    let width =
+                        (handle != Handle::Height).then_some((w + x - from[0]).max(i.size * 3.5));
+                    let height = (handle != Handle::Width).then_some((h + y - from[1]).max(0.));
+                    if i.reflow(width, height).is_ok() {
+                        b.doc.items[*n] = i
+                    }
+                    return;
+                }
+                let Some([l, t, w, h]) = bounds(items.iter().map(|&n| before[n].bounds)) else {
+                    return;
+                };
+                let (dx, dy) = (x - from[0], y - from[1]);
+                let (k, dx, dy) = if handle == Handle::Body {
+                    (1., dx, dy)
+                } else {
+                    let k = 1. + (dx * w + dy * h) / (w * w + h * h).max(1e-6);
+                    (k.clamp(0.02, 100.), 0., 0.)
+                };
+                let moved: Vec<Item> = items
+                    .iter()
+                    .map(|&n| {
+                        let mut i = before[n].clone();
+                        let [ix, iy, ..] = i.bounds;
+                        i.transform(l + dx + (ix - l) * k, t + dy + (iy - t) * k, k);
+                        i
+                    })
+                    .collect();
+                // All or nothing, so a group never comes apart at the limits.
+                if moved.iter().all(|i| i.valid().is_ok()) {
+                    for (&n, i) in items.iter().zip(moved) {
+                        b.doc.items[n] = i
+                    }
                 }
             }
             Drag::Draw(a) => {
@@ -266,8 +500,21 @@ impl Workspace {
             return Ok(());
         };
         let b = &mut self.board;
-        if matches!(d, Drag::Note(_)) {
-            return Ok(());
+        match &d {
+            Drag::Note(_) => return Ok(()),
+            Drag::Marquee { base, .. } => {
+                if cancel {
+                    b.selection = base.clone()
+                }
+                return Ok(());
+            }
+            Drag::Crop { keep, .. } => {
+                if let (true, Some(k)) = (cancel, &mut self.cropping) {
+                    k.keep = *keep
+                }
+                return Ok(());
+            }
+            _ => {}
         }
         if let Drag::Pan(old, _) = d {
             if cancel {
@@ -276,7 +523,19 @@ impl Workspace {
             return b.save();
         }
         let prev = std::mem::take(&mut self.before);
-        if cancel || matches!(d,Drag::Move(n,_,_) if prev[n].bounds==b.doc.items[n].bounds) {
+        if let Drag::Move { items, click, .. } = &d
+            && (cancel
+                || items
+                    .iter()
+                    .all(|&n| prev[n].bounds == b.doc.items[n].bounds))
+        {
+            b.doc.items = prev;
+            if let (false, Some(id)) = (cancel, click) {
+                b.selection = vec![*id]
+            }
+            return Ok(());
+        }
+        if cancel {
             b.doc.items = prev;
             return Ok(());
         }
@@ -356,7 +615,7 @@ impl Workspace {
         let prev = b.doc.items.clone();
         b.doc.items.push(i);
         b.commit(prev)?;
-        b.selected = Some(id);
+        b.selection = vec![id];
         self.tool = Tool::Select;
         Ok(())
     }

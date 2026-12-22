@@ -27,6 +27,8 @@ button.rd-button, .rd-menu > button {
     font-weight: 500;
 }
 .rd-footer button.rd-button, .rd-footer .rd-menu > button { padding: 0 3px; min-height: 30px; font-size: 12px; }
+.rd-footer .edit > button { padding: 0 8px; background: #36393d; margin-right: 6px; }
+.rd-footer .edit > button:hover { background: #45484d; }
 .rd-footer button.zoom { min-width: 47px; font-feature-settings: "tnum"; }
 button.rd-button:disabled { opacity: 0.34; }
 button.rd-button:hover, .rd-menu > button:hover { background: #393c40; }

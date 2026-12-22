@@ -219,6 +219,134 @@ fn importing_an_empty_folder_reports_an_error() {
     assert!(error.contains("No supported images"), "{error}");
     assert!(b.doc.items.is_empty());
 }
+fn picture(id: u64, bounds: Rect) -> Item {
+    Item {
+        id,
+        bounds,
+        color: CORAL.into(),
+        size: 1.,
+        shape: Shape::Image {
+            asset: "a.png".into(),
+            name: "a".into(),
+            source: None,
+            pixels: None,
+            turns: 0,
+            mirror: false,
+            crop: None,
+        },
+    }
+}
+#[test]
+fn crop_follows_the_visible_image_and_is_reversible() {
+    for turns in 0..4 {
+        for mirror in [false, true] {
+            let mut i = picture(1, [10., 20., 200., 100.]);
+            if let Shape::Image {
+                turns: t,
+                mirror: m,
+                ..
+            } = &mut i.shape
+            {
+                (*t, *m) = (turns, mirror);
+            }
+            let original = i.clone();
+            i.crop_to(Some([10., 20., 50., 100.])).unwrap();
+            assert_eq!(i.bounds, [10., 20., 50., 100.]);
+            // The left quarter on screen, expressed in the stored file.
+            let Shape::Image { crop: Some(c), .. } = i.shape else {
+                panic!("no crop")
+            };
+            let expected = match (turns, mirror) {
+                (0, false) | (2, true) => [0., 0., 0.25, 1.],
+                (0, true) | (2, false) => [0.75, 0., 0.25, 1.],
+                (1, false) | (3, true) => [0., 0.75, 1., 0.25],
+                _ => [0., 0., 1., 0.25],
+            };
+            assert_eq!(c, expected, "turns {turns}, mirror {mirror}");
+            i.transform(110., 20., 2.);
+            i.crop_to(None).unwrap();
+            assert_eq!(i.bounds, [110., 20., 400., 200.]);
+            i.transform(10., 20., 0.5);
+            assert_eq!(i, original);
+            assert!(i.crop_to(Some([900., 900., 5., 5.])).is_err());
+            assert_eq!(i, original);
+        }
+    }
+}
+#[test]
+fn tidy_never_overlaps_and_keeps_annotations_attached() {
+    use crate::arrange::{How, plan};
+    let mut items: Vec<Item> = (0..23)
+        .map(|n| {
+            let k = (n * 7 % 5) as f64;
+            picture(n, [k * 31., n as f64 * 9., 60. + k * 90., 240. - k * 35.])
+        })
+        .collect();
+    let host = items[4].bounds;
+    let center = [host[0] + host[2] / 2., host[1] + host[3] / 2.];
+    let mark = Shape::Arrow {
+        points: [center, [center[0] + 4., center[1] + 4.]],
+    };
+    let hosts = items.iter().rposition(|i| i.hit(center, 0.)).unwrap();
+    items.push(Item::path(99, mark, CORAL.into(), 1.));
+    let refs: Vec<&Item> = items.iter().collect();
+    let placed: Vec<Item> = plan(&refs, How::Tidy)
+        .into_iter()
+        .zip(&items)
+        .map(|(([x, y], k), i)| {
+            let mut i = i.clone();
+            i.transform(x, y, k);
+            i
+        })
+        .collect();
+    for (n, a) in placed[..23].iter().enumerate() {
+        for b in &placed[n + 1..23] {
+            let ([x, y, w, h], [u, v, p, q]) = (a.bounds, b.bounds);
+            let e = 1e-6;
+            assert!(
+                x + w <= u + e || u + p <= x + e || y + h <= v + e || v + q <= y + e,
+                "{:?} overlaps {:?}",
+                a.bounds,
+                b.bounds
+            );
+        }
+        let ratio = |i: &Item| i.bounds[2] / i.bounds[3];
+        assert!((ratio(a) - ratio(&items[n])).abs() < 1e-6);
+    }
+    let [x, y, ..] = placed[23].bounds;
+    assert!(inside(placed[hosts].bounds, [x, y], 0.));
+}
+#[test]
+fn clients_can_crop_and_arrange() {
+    let t = Temp::new("arrange");
+    let mut b = t.open();
+    let path = t.0.join("in.png");
+    fs::write(&path, include_bytes!("../examples/camera.png")).unwrap();
+    let image = |x, y| json!({"op":"image","path":path,"x":x,"y":y,"width":100});
+    let ops = json!({"ops":[image(0,0), image(170,33), image(400,90)]});
+    handle(&mut b, "board_edit", &ops).unwrap();
+    let edit = json!({"ops":[
+        {"op":"crop","id":1,"bounds":[0,0,50,40]},
+        {"op":"arrange","ids":[1,2,3],"how":"top"},
+        {"op":"arrange","ids":[1,2,3],"how":"spread_x"}
+    ]});
+    handle(&mut b, "board_edit", &edit).unwrap();
+    let at: Vec<Rect> = t.open().doc.items.iter().map(|i| i.bounds).collect();
+    assert!(at.iter().all(|r| r[1] == 0.));
+    assert_eq!(at[0], [0., 0., 50., 40.]);
+    assert_eq!(at[1][0] - 50., at[2][0] - at[1][0] - 100.);
+    for bad in [
+        json!({"op":"arrange","ids":[],"how":"top"}),
+        json!({"op":"arrange","ids":[1,77],"how":"top"}),
+        json!({"op":"crop","id":1,"bounds":[9000,0,5,5]}),
+    ] {
+        let revision = b.doc.revision;
+        assert!(handle(&mut b, "board_edit", &json!({"ops":[bad]})).is_err());
+        assert_eq!(b.doc.revision, revision);
+    }
+    handle(&mut b, "board_edit", &json!({"ops":[{"op":"crop","id":1}]})).unwrap();
+    assert_eq!(b.doc.items[0].bounds[2], 100.);
+}
 #[test]
 fn stored_paths_are_portable() {
     let path: PathBuf = ["R02", "views", "Side.png"].iter().collect();

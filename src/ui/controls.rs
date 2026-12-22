@@ -36,6 +36,16 @@ pub enum Action {
     SaveAs,
     Save,
     Folder,
+    Gray,
+    Crop,
+    SelectAll,
+    Duplicate,
+    Arrange(How),
+    Rotate,
+    Mirror,
+    Front,
+    Back,
+    Delete,
 }
 
 fn separator() -> gtk::Separator {
@@ -117,7 +127,7 @@ fn escape(bar: &impl IsA<gtk::Widget>, area: &gtk::DrawingArea, state: &Shared) 
     });
     bar.as_ref().add_controller(keys);
 }
-fn menu(area: &gtk::DrawingArea, state: &Shared, content: &gtk::Box, tip: &str) -> gtk::MenuButton {
+fn popover(area: &gtk::DrawingArea, state: &Shared, content: &gtk::Box) -> gtk::Popover {
     let pop = gtk::Popover::builder()
         .child(content)
         .has_arrow(false)
@@ -135,8 +145,145 @@ fn menu(area: &gtk::DrawingArea, state: &Shared, content: &gtk::Box, tip: &str) 
             }
         });
     });
+    pop
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Needs {
+    Any,
+    Image,
+    OneImage,
+    Several,
+}
+/// Everything that can be done to the selection. Used by the footer button and
+/// by right-clicking the canvas, and only lists what applies.
+#[derive(Clone)]
+struct ItemMenu {
+    pop: gtk::Popover,
+    parts: Rc<Vec<(gtk::Widget, Needs)>>,
+}
+impl ItemMenu {
+    fn new(area: &gtk::DrawingArea, state: &Shared) -> Self {
+        let list = gtk::Box::new(Vertical, 1);
+        let mut parts: Vec<(gtk::Widget, Needs)> = vec![];
+        let strip = gtk::Box::new(Horizontal, 1);
+        for (how, tip) in [
+            (How::Left, "Align left"),
+            (How::CenterX, "Align centers"),
+            (How::Right, "Align right"),
+            (How::SpreadX, "Space evenly across"),
+            (How::Top, "Align top"),
+            (How::CenterY, "Align middles"),
+            (How::Bottom, "Align bottom"),
+            (How::SpreadY, "Space evenly down"),
+        ] {
+            strip.append(&button(area, state, Arrange(how), tip));
+        }
+        list.append(&strip);
+        parts.push((strip.upcast(), Needs::Several));
+        for (a, name, keys, needs) in [
+            (
+                Arrange(How::Tidy),
+                "Tidy into rows",
+                "Ctrl P",
+                Needs::Several,
+            ),
+            (Arrange(How::SameWidth), "Match widths", "", Needs::Several),
+            (
+                Arrange(How::SameHeight),
+                "Match heights",
+                "",
+                Needs::Several,
+            ),
+            (Crop, "Crop", "C", Needs::OneImage),
+            (Rotate, "Rotate", "T", Needs::Image),
+            (Mirror, "Mirror", "M", Needs::Image),
+            (Duplicate, "Duplicate", "Ctrl D", Needs::Any),
+            (Front, "Bring to front", "]", Needs::Any),
+            (Back, "Send to back", "[", Needs::Any),
+            (Delete, "Delete", "Del", Needs::Any),
+        ] {
+            let b = button(area, state, a, name);
+            b.set_child(Some(&row(name, keys)));
+            b.set_tooltip_text(None);
+            list.append(&b);
+            parts.push((b.upcast(), needs));
+            if a == Arrange(How::SameHeight) {
+                let line = gtk::Separator::new(Horizontal);
+                list.append(&line);
+                parts.push((line.upcast(), Needs::Several));
+            }
+        }
+        Self {
+            pop: popover(area, state, &list),
+            parts: Rc::new(parts),
+        }
+    }
+    fn update(&self, b: &Board) {
+        let chosen = b.chosen();
+        let images = chosen
+            .iter()
+            .filter(|&&n| matches!(b.doc.items[n].shape, Shape::Image { .. }))
+            .count();
+        for (part, needs) in self.parts.iter() {
+            part.set_visible(match needs {
+                Needs::Any => true,
+                Needs::Image => images > 0,
+                Needs::OneImage => images == 1 && chosen.len() == 1,
+                Needs::Several => chosen.len() > 1,
+            });
+        }
+    }
+    /// Right-click opens the menu; a right-drag still pans.
+    fn on_right_click(&self, area: &gtk::DrawingArea, state: &Shared) {
+        self.pop.set_parent(area);
+        let pop = self.pop.clone();
+        area.connect_unrealize(move |_| {
+            if pop.parent().is_some() {
+                pop.unparent()
+            }
+        });
+        let click = gtk::GestureClick::builder().button(3).build();
+        let start = Rc::new(std::cell::Cell::new([0.; 2]));
+        let from = start.clone();
+        click.connect_pressed(move |_, _, x, y| from.set([x, y]));
+        let (menu, st) = (self.clone(), state.clone());
+        let weak = area.downgrade();
+        click.connect_released(move |_, _, x, y| {
+            if dist(start.get(), [x, y]) > 4. {
+                return;
+            }
+            let mut u = st.borrow_mut();
+            if u.editing.is_some() || u.cropping.is_some() || u.hidden {
+                return;
+            }
+            if let Some(n) = u.item_at([x, y]) {
+                let id = u.board.doc.items[n].id;
+                if !u.board.selection.contains(&id) {
+                    u.board.selection = vec![id];
+                }
+            }
+            if u.board.selection.is_empty() {
+                return;
+            }
+            u.tool = Tool::Select;
+            menu.update(&u.board);
+            drop(u);
+            menu.pop
+                .set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+            menu.pop.popup();
+            if let Some(area) = weak.upgrade() {
+                area.queue_draw()
+            }
+        });
+        area.add_controller(click);
+    }
+}
+fn menu(area: &gtk::DrawingArea, state: &Shared, content: &gtk::Box, tip: &str) -> gtk::MenuButton {
+    menu_button(&popover(area, state, content), tip)
+}
+fn menu_button(pop: &gtk::Popover, tip: &str) -> gtk::MenuButton {
     let menu = gtk::MenuButton::builder()
-        .popover(&pop)
+        .popover(pop)
         .valign(Align::Center)
         .build();
     identify(&menu, tip);
@@ -155,6 +302,7 @@ fn project_menu(area: &gtk::DrawingArea, state: &Shared, title: &gtk::Label) -> 
         (Export, "Export PNG…", "Ctrl E"),
         (Undo, "Undo", "Ctrl Z"),
         (Redo, "Redo", "Ctrl Shift Z"),
+        (SelectAll, "Select all", "Ctrl A"),
     ] {
         if matches!(a, Import | Undo) {
             list.append(&gtk::Separator::new(Horizontal));
@@ -184,9 +332,13 @@ fn shortcuts(area: &gtk::DrawingArea, state: &Shared) -> gtk::MenuButton {
     for (name, keys) in [
         ("Select / pan", "V / H"),
         ("Pencil / arrow / rectangle / note", "P / A / R / N"),
+        ("Select several", "Drag or Shift click"),
+        ("Select all / duplicate", "Ctrl A / Ctrl D"),
+        ("Tidy selection into rows", "Ctrl P"),
+        ("Crop image", "C"),
         ("Pan / zoom", "Space + drag / wheel"),
         ("Frame all / selection", "F / Shift F"),
-        ("Actual zoom / toggle grid", "1 / G"),
+        ("Actual zoom / grid / grayscale", "1 / G / Shift G"),
         ("Edit note / frame image", "Double-click"),
         ("Finish note", "Ctrl Enter or click out"),
         ("Rotate / mirror image", "T / M"),
@@ -216,6 +368,9 @@ pub struct Controls {
     size: gtk::Button,
     status: gtk::Label,
     grid: gtk::Button,
+    gray: gtk::Button,
+    item_menus: [ItemMenu; 2],
+    edit: gtk::MenuButton,
     zoom: gtk::Button,
     pub help: gtk::MenuButton,
     last: Option<DisplayState>,
@@ -225,13 +380,15 @@ pub struct Controls {
 struct DisplayState {
     path: PathBuf,
     revision: u64,
-    selected: Option<u64>,
+    selection: Vec<u64>,
     width: i32,
     zoom: f64,
     tool: Tool,
     color: usize,
     weight: f64,
     grid: bool,
+    gray: bool,
+    cropping: bool,
     hidden: bool,
     editing: bool,
 }
@@ -317,10 +474,18 @@ impl Controls {
             .single_line_mode(true)
             .build();
         footer.append(&status);
+        let item_menus = [ItemMenu::new(area, state), ItemMenu::new(area, state)];
+        item_menus[0].on_right_click(area, state);
+        let edit = menu_button(&item_menus[1].pop, "Edit the selection");
+        edit.set_label("Edit");
+        edit.add_css_class("edit");
+        footer.append(&edit);
+        let gray = make(Gray, "View in grayscale   Shift G");
         let grid = make(Grid, "Toggle grid   G");
         let zoom = make(Actual, "Reset zoom to 100%   1");
         zoom.add_css_class("zoom");
         let help = shortcuts(area, state);
+        footer.append(&gray);
         footer.append(&grid);
         footer.append(&separator());
         footer.append(&make(Zoom(-1.), "Zoom out   −"));
@@ -348,6 +513,9 @@ impl Controls {
             size,
             status,
             grid,
+            gray,
+            item_menus,
+            edit,
             zoom,
             help,
             last: None,
@@ -361,13 +529,15 @@ impl Controls {
         let next = DisplayState {
             path: b.root.clone(),
             revision: b.doc.revision,
-            selected: b.selected,
+            selection: b.selection.clone(),
             width,
             zoom: b.doc.view.zoom,
             tool: u.tool,
             color: u.color,
             weight: u.weight,
             grid: u.grid,
+            gray: u.gray,
+            cropping: u.cropping.is_some(),
             hidden: u.hidden,
             editing: u.editing.is_some(),
         };
@@ -416,8 +586,14 @@ impl Controls {
             choose(b, i == u.color);
         }
         choose(&self.grid, u.grid);
+        choose(&self.gray, u.gray);
         let drawing = !matches!(u.tool, Tool::Select | Tool::Pan);
         self.palette.set_visible(drawing);
+        for m in &self.item_menus {
+            m.update(b);
+        }
+        self.edit
+            .set_visible(!drawing && !b.selection.is_empty() && u.cropping.is_none());
         self.status.set_visible(!drawing || width > 540);
         self.size.set_label(&format!("{} px", u.size()));
         self.size.set_visible(drawing);
@@ -430,15 +606,19 @@ impl Controls {
         let n = b.doc.items.len();
         let status = if u.editing.is_some() {
             platform::keys("Ctrl Enter to finish    /    Esc to cancel")
+        } else if u.cropping.is_some() {
+            "Drag the edges    /    Enter to crop    /    Esc to cancel".into()
         } else if drawing {
             String::new()
+        } else if b.selection.len() > 1 {
+            format!("{} selected", b.selection.len())
         } else if let Some(Shape::Image {
             name,
             source,
             pixels,
             ..
         }) = b
-            .selected
+            .selected()
             .and_then(|id| b.index(id).ok())
             .map(|i| &b.doc.items[i].shape)
         {

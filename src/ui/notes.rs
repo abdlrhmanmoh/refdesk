@@ -75,9 +75,14 @@ impl Editor {
             "board_edit" => {
                 args["fit"] == true
                     || self.id.is_some_and(|id| {
-                        args["ops"]
-                            .as_array()
-                            .is_some_and(|ops| ops.iter().any(|o| o["id"].as_u64() == Some(id)))
+                        args["ops"].as_array().is_some_and(|ops| {
+                            ops.iter().any(|o| {
+                                o["id"].as_u64() == Some(id)
+                                    || o["ids"].as_array().is_some_and(|ids| {
+                                        ids.iter().any(|v| v.as_u64() == Some(id))
+                                    })
+                            })
+                        })
                     })
             }
             _ => false,
@@ -107,7 +112,7 @@ pub(super) fn begin(area: &gtk::DrawingArea, state: &Shared, id: Option<u64>, re
         let mut u = state.borrow_mut();
         let z = u.board.doc.view.zoom;
         u.tool = Tool::Select;
-        u.board.selected = None;
+        u.board.selection.clear();
         if let Some(id) = id {
             let Ok(n) = u.board.index(id) else { return };
             let i = &u.board.doc.items[n];
@@ -237,7 +242,7 @@ pub(super) fn finish(area: &gtk::DrawingArea, state: &Shared, cancel: bool) -> b
             }
         }
     }
-    u.board.selected = selected;
+    u.board.selection = selected.into_iter().collect();
     drop(u);
     let layer = area.parent().unwrap().downcast::<gtk::Overlay>().unwrap();
     layer.remove_overlay(&e.frame);

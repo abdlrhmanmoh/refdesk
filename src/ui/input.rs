@@ -24,7 +24,10 @@ pub(super) fn keys(area: &gtk::DrawingArea, state: &Shared, help: &gtk::MenuButt
             let _ = u.release(true);
             u.hidden = false;
             u.tool = Tool::Select;
-            u.board.selected = None;
+            // The first Esc only leaves the crop and keeps the image selected.
+            if u.cropping.take().is_none() {
+                u.board.selection.clear();
+            }
             area.queue_draw();
             return glib::Propagation::Stop;
         }
@@ -41,6 +44,9 @@ pub(super) fn keys(area: &gtk::DrawingArea, state: &Shared, help: &gtk::MenuButt
                 K::s => Some(Save),
                 K::i => Some(Folder),
                 K::o => Some(Import),
+                K::a => Some(SelectAll),
+                K::d => Some(Duplicate),
+                K::p => Some(Arrange(How::Tidy)),
                 K::e => Some(Export),
                 K::v => {
                     let st = st.clone();
@@ -78,7 +84,10 @@ pub(super) fn keys(area: &gtk::DrawingArea, state: &Shared, help: &gtk::MenuButt
                     }
                     None
                 }
+                K::g if shift => Some(Gray),
                 K::g => Some(Grid),
+                K::c => Some(Crop),
+                K::Return | K::KP_Enter if u.cropping.is_some() => Some(Crop),
                 K::_1 | K::KP_1 => Some(Actual),
                 K::p => Some(Pick(Tool::Pen)),
                 K::v => Some(Pick(Tool::Select)),
@@ -87,28 +96,18 @@ pub(super) fn keys(area: &gtk::DrawingArea, state: &Shared, help: &gtk::MenuButt
                 K::r => Some(Pick(Tool::BoxTool)),
                 K::n => Some(Pick(Tool::Note)),
                 K::f if shift => {
-                    let id = u.board.selected;
-                    let r = u.board.focus(id);
-                    u.report(r);
+                    u.board.focus_selection();
+                    u.dirty = Some(Instant::now());
                     None
                 }
                 K::f => Some(Fit),
                 K::plus | K::equal => Some(Zoom(1.)),
                 K::minus => Some(Zoom(-1.)),
-                K::Delete | K::BackSpace | K::t | K::m | K::bracketleft | K::bracketright => {
-                    if let Some(id) = u.board.selected {
-                        let op = match k {
-                            K::t => Op::Rotate { id },
-                            K::m => Op::Mirror { id },
-                            K::bracketleft => Op::Back { id },
-                            K::bracketright => Op::Front { id },
-                            _ => Op::Delete { id },
-                        };
-                        let r = u.board.edit(vec![op]).map(|_| ());
-                        u.report(r)
-                    }
-                    None
-                }
+                K::Delete | K::BackSpace => Some(Delete),
+                K::t => Some(Rotate),
+                K::m => Some(Mirror),
+                K::bracketleft => Some(Back),
+                K::bracketright => Some(Front),
                 _ => return glib::Propagation::Proceed,
             }
         };
@@ -132,8 +131,17 @@ pub(super) fn pointers(area: &gtk::DrawingArea, state: &Shared) {
         u.motion([x, y]);
         let cursor = if u.space || u.tool == Tool::Pan {
             "grab"
+        } else if u.cropping.is_some() {
+            match u.crop_edges([x, y]) {
+                None => "default",
+                Some([true, true, ..] | [_, _, true, true]) => "nwse-resize",
+                Some([true, _, _, true] | [_, true, true, _]) => "nesw-resize",
+                Some([true, ..] | [_, _, true, _]) => "ew-resize",
+                Some([_, true, ..] | [.., true]) => "ns-resize",
+                _ => "move",
+            }
         } else if u.tool == Tool::Select {
-            match u.handle([x, y]).map(|h| h.1) {
+            match u.handle([x, y]) {
                 Some(Handle::Width) => "ew-resize",
                 Some(Handle::Height) => "ns-resize",
                 Some(Handle::Corner) => "nwse-resize",
@@ -167,7 +175,10 @@ pub(super) fn pointers(area: &gtk::DrawingArea, state: &Shared) {
             return;
         }
         let p = [x, y];
-        let note = u.press(p, ctl.current_button() != 1, n == 2);
+        let add = ctl
+            .current_event_state()
+            .contains(gdk::ModifierType::SHIFT_MASK);
+        let note = u.press(p, ctl.current_button() != 1, n == 2, add);
         drop(u);
         if let Some(note) = note {
             notes::begin(&area, &st, Some(note), [0.; 4])

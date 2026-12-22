@@ -269,6 +269,7 @@ impl Batch {
         let mut top = y - w * 0.35;
         let mut row = 0_f64;
         let prev = b.doc.items.clone();
+        let mut ids = vec![];
         for (n, (_, mut item)) in self.results.into_iter().enumerate() {
             let col = n % cols;
             if col == 0 && n > 0 {
@@ -279,15 +280,15 @@ impl Batch {
             item.id = b.alloc();
             item.transform(x - w / 2. + col as f64 * (w + self.gap), top, k);
             row = row.max(item.bounds[3]);
+            ids.push(item.id);
             b.doc.items.push(item);
         }
         b.commit(prev)?;
         if count > 1 {
             b.focus(None)?;
             b.save()?
-        } else {
-            b.selected = b.doc.items.last().map(|i| i.id)
         }
+        b.selection = ids;
         Ok(count)
     }
 }

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf};
+use std::{collections::HashSet, fs, path::PathBuf};
 
 pub type Pt = [f64; 2];
 pub type Rect = [f64; 4];
@@ -83,6 +83,9 @@ pub enum Shape {
         pixels: Option<[u32; 2]>,
         turns: u8,
         mirror: bool,
+        /// Visible part as fractions of the stored file, before turns and mirror.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        crop: Option<Rect>,
     },
     Note {
         text: String,
@@ -96,6 +99,18 @@ pub enum Shape {
         points: [Pt; 2],
     },
     Rect,
+}
+const WHOLE: Rect = [0., 0., 1., 1.];
+/// Rotate a rectangle inside the unit square clockwise by quarter turns.
+fn turn(mut r: Rect, turns: u8) -> Rect {
+    for _ in 0..turns % 4 {
+        let [x, y, w, h] = r;
+        r = [1. - y - h, x, h, w];
+    }
+    r
+}
+fn flip([x, y, w, h]: Rect, mirror: bool) -> Rect {
+    [if mirror { 1. - x - w } else { x }, y, w, h]
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Item {
@@ -138,8 +153,20 @@ impl Item {
             "invalid pen or font size"
         );
         match &self.shape {
-            Shape::Image { asset, .. } => {
+            Shape::Image { asset, crop, .. } => {
                 ensure!(crate::assets::valid_asset(asset), "invalid image key");
+                if let Some([x, y, w, h]) = *crop {
+                    let e = 1e-6;
+                    ensure!(
+                        x >= -e
+                            && y >= -e
+                            && w > 0.
+                            && h > 0.
+                            && x + w <= 1. + e
+                            && y + h <= 1. + e,
+                        "invalid crop"
+                    );
+                }
             }
             Shape::Note { text, .. } => ensure!(
                 !text.trim().is_empty() && text.len() <= 8192 && !text.contains('\0'),
@@ -173,6 +200,55 @@ impl Item {
             // A 5 px hit halo can cover the adjacent thumbnail at overview zoom.
             Shape::Image { .. } | Shape::Note { .. } => inside(self.bounds, p, 0.),
         }
+    }
+    /// Caught by a selection rectangle. A drawn frame around other items only
+    /// counts when its outline is reached, not when selecting inside it.
+    pub fn touches(&self, [x, y, w, h]: Rect) -> bool {
+        let [l, t, iw, ih] = self.bounds;
+        let overlap = l <= x + w && x <= l + iw && t <= y + h && y <= t + ih;
+        let within = l < x && t < y && x + w < l + iw && y + h < t + ih;
+        overlap && !(matches!(self.shape, Shape::Rect) && within)
+    }
+    /// Where the whole image would be on the board if it were not cropped.
+    pub fn full(&self) -> Option<Rect> {
+        let Shape::Image {
+            crop,
+            turns,
+            mirror,
+            ..
+        } = &self.shape
+        else {
+            return None;
+        };
+        let [x, y, w, h] = self.bounds;
+        let [cx, cy, cw, ch] = flip(turn(crop.unwrap_or(WHOLE), *turns), *mirror);
+        let (fw, fh) = (w / cw, h / ch);
+        Some([x - cx * fw, y - cy * fh, fw, fh])
+    }
+    /// Keep only the given board region. None brings the whole image back.
+    pub fn crop_to(&mut self, keep: Option<Rect>) -> Result<()> {
+        let [x, y, w, h] = self.full().context("not an image")?;
+        let [a, b, c, d] = keep.unwrap_or([x, y, w, h]);
+        let (l, t) = (a.max(x), b.max(y));
+        let (cw, ch) = ((a + c).min(x + w) - l, (b + d).min(y + h) - t);
+        ensure!(
+            cw > w * 1e-3 && ch > h * 1e-3,
+            "The crop leaves nothing of the image"
+        );
+        let Shape::Image {
+            crop,
+            turns,
+            mirror,
+            ..
+        } = &mut self.shape
+        else {
+            unreachable!()
+        };
+        let shown = [(l - x) / w, (t - y) / h, cw / w, ch / h];
+        let whole = shown[2] > 0.9999 && shown[3] > 0.9999;
+        *crop = (!whole).then(|| turn(flip(shown, *mirror), (4 - *turns % 4) % 4));
+        self.bounds = [l, t, cw, ch];
+        self.valid()
     }
     /// Width controls wrapping; height is a minimum so text never gets cropped.
     pub fn reflow(&mut self, width: Option<f64>, height: Option<f64>) -> Result<()> {
@@ -284,6 +360,15 @@ pub enum Op {
         height: Option<f64>,
         size: Option<f64>,
     },
+    /// bounds is the board region to keep; without it the whole image returns.
+    Crop {
+        id: u64,
+        bounds: Option<Rect>,
+    },
+    Arrange {
+        ids: Vec<u64>,
+        how: crate::arrange::How,
+    },
     Rotate {
         id: u64,
     },
@@ -355,7 +440,7 @@ pub struct Board {
     pub images: crate::assets::Cache,
     pub undo: Vec<Patch>,
     pub redo: Vec<Patch>,
-    pub selected: Option<u64>,
+    pub selection: Vec<u64>,
     pub screen: Pt,
 }
 impl Board {
@@ -374,7 +459,7 @@ impl Board {
             (crate::archive::Storage::Folder(root), doc)
         };
         ensure!(doc.format == format_version(), "unsupported project format");
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         for i in &doc.items {
             ensure!(seen.insert(i.id) && i.id < doc.next, "invalid item id");
             i.valid()?;
@@ -399,11 +484,11 @@ impl Board {
             images: Default::default(),
             undo: vec![],
             redo: vec![],
-            selected: None,
+            selection: vec![],
             screen: [1100., 740.],
         }
     }
-    pub fn keep_history_assets(&self, keep: &mut std::collections::HashSet<String>) {
+    pub fn keep_history_assets(&self, keep: &mut HashSet<String>) {
         for i in self.undo.iter().chain(&self.redo).flat_map(|p| &p.insert) {
             if let Shape::Image { asset, .. } = &i.shape {
                 keep.insert(asset.clone());
@@ -441,6 +526,49 @@ impl Board {
             .position(|i| i.id == id)
             .context("unknown item id")
     }
+    /// The selected item, only when there is exactly one.
+    pub fn selected(&self) -> Option<u64> {
+        match self.selection[..] {
+            [id] => Some(id),
+            _ => None,
+        }
+    }
+    /// Positions of the selected items, back to front.
+    pub fn chosen(&self) -> Vec<usize> {
+        let ids: HashSet<u64> = self.selection.iter().copied().collect();
+        if ids.is_empty() {
+            return vec![];
+        }
+        (0..self.doc.items.len())
+            .filter(|&n| ids.contains(&self.doc.items[n].id))
+            .collect()
+    }
+    fn prune_selection(&mut self) {
+        if !self.selection.is_empty() {
+            self.selection = self
+                .chosen()
+                .into_iter()
+                .map(|n| self.doc.items[n].id)
+                .collect();
+        }
+    }
+    /// Copies share the stored image file, so duplicating is cheap.
+    pub fn duplicate(&mut self, offset: f64) -> Result<()> {
+        let chosen = self.chosen();
+        ensure!(!chosen.is_empty(), "Select something first");
+        let prev = self.doc.items.clone();
+        let mut ids = vec![];
+        for n in chosen {
+            let mut i = prev[n].clone();
+            i.id = self.alloc();
+            i.transform(i.bounds[0] + offset, i.bounds[1] + offset, 1.);
+            ids.push(i.id);
+            self.doc.items.push(i);
+        }
+        self.commit(prev)?;
+        self.selection = ids;
+        Ok(())
+    }
     pub fn area(&self) -> Option<Rect> {
         bounds(self.doc.items.iter().map(|i| {
             let [x, y, w, h] = i.bounds;
@@ -461,8 +589,17 @@ impl Board {
         self.doc.view = region
             .map(|r| View::fit(r, self.screen, 48.))
             .unwrap_or_else(View::new);
-        self.selected = id;
+        if let Some(id) = id {
+            self.selection = vec![id]
+        }
         Ok(())
+    }
+    /// Frame whatever is selected, or everything.
+    pub fn focus_selection(&mut self) {
+        let items = &self.doc.items;
+        if let Some(r) = bounds(self.chosen().iter().map(|&n| items[n].bounds)).or(self.area()) {
+            self.doc.view = View::fit(r, self.screen, 48.);
+        }
     }
     pub fn commit(&mut self, prev: Vec<Item>) -> Result<()> {
         self.doc.revision += 1;
@@ -482,9 +619,7 @@ impl Board {
             self.undo.remove(0);
         }
         self.redo.clear();
-        if self.selected.is_some_and(|id| self.index(id).is_err()) {
-            self.selected = None
-        }
+        self.prune_selection();
         Ok(())
     }
     pub fn history(&mut self, redo: bool) -> Result<()> {
@@ -507,7 +642,7 @@ impl Board {
         } else {
             self.redo.push(old)
         }
-        self.selected = None;
+        self.prune_selection();
         Ok(())
     }
     fn create(&mut self, op: Op) -> Result<Item> {
@@ -570,10 +705,30 @@ impl Board {
         i.valid()?;
         Ok(i)
     }
+    fn arrange(&mut self, ids: &[u64], how: crate::arrange::How) -> Result<u64> {
+        let first = *ids.first().context("ids must not be empty")?;
+        let mut at = ids
+            .iter()
+            .map(|&id| self.index(id))
+            .collect::<Result<Vec<_>>>()?;
+        at.sort_unstable();
+        at.dedup();
+        let items = &mut self.doc.items;
+        let plan = crate::arrange::plan(&at.iter().map(|&n| &items[n]).collect::<Vec<_>>(), how);
+        for (n, ([x, y], k)) in at.into_iter().zip(plan) {
+            items[n].transform(x, y, k);
+            items[n].valid()?;
+        }
+        Ok(first)
+    }
     fn apply(&mut self, op: Op) -> Result<u64> {
+        if let Op::Arrange { ids, how } = &op {
+            return self.arrange(ids, *how);
+        }
         let id = match &op {
             Op::Transform { id, .. }
             | Op::Update { id, .. }
+            | Op::Crop { id, .. }
             | Op::Rotate { id }
             | Op::Mirror { id }
             | Op::Front { id }
@@ -629,6 +784,7 @@ impl Board {
                 }
                 i.valid()?
             }
+            Op::Crop { bounds, .. } => i.crop_to(bounds)?,
             Op::Rotate { .. } => {
                 let Shape::Image { turns, .. } = &mut i.shape else {
                     bail!("not an image")
@@ -658,7 +814,7 @@ impl Board {
         Ok(id)
     }
     pub fn edit(&mut self, ops: Vec<Op>) -> Result<Vec<u64>> {
-        ensure!((1..=512).contains(&ops.len()), "expected 1–512 operations");
+        ensure!(!ops.is_empty(), "expected at least one operation");
         let before = self.doc.items.clone();
         let next = self.doc.next;
         let mut ids = Vec::new();
@@ -704,7 +860,7 @@ impl Board {
         let first = offset.min(total);
         let last = first.saturating_add(limit).min(total);
         let packed = matches!(self.storage, crate::archive::Storage::Packed(_));
-        json!({"format":self.doc.format,"storage":if packed{"zip"}else{"directory"},"project_path":self.root,"project_dir":(!packed).then_some(&self.root),"images_dir":(!packed).then(||self.root.join("images")),"image_prefix":"images/","total":total,"offset":first,"items":self.doc.items.iter().filter(matches).skip(first).take(last-first).collect::<Vec<_>>(),"revision":self.doc.revision,"selected":self.selected,"viewport":self.doc.view.region(self.screen),"zoom":self.doc.view.zoom,"bounds":self.area()})
+        json!({"format":self.doc.format,"storage":if packed{"zip"}else{"directory"},"project_path":self.root,"project_dir":(!packed).then_some(&self.root),"images_dir":(!packed).then(||self.root.join("images")),"image_prefix":"images/","total":total,"offset":first,"items":self.doc.items.iter().filter(matches).skip(first).take(last-first).collect::<Vec<_>>(),"revision":self.doc.revision,"selected":self.selected(),"selection":self.selection,"viewport":self.doc.view.region(self.screen),"zoom":self.doc.view.zoom,"bounds":self.area()})
     }
 }
 pub fn data_dir() -> PathBuf {

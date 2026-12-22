@@ -175,7 +175,12 @@ fn draw(c: &Context, i: &Item, surface: Option<&ImageSurface>, interactive: bool
     let col = &i.color;
     let _ = c.save();
     match &i.shape {
-        Shape::Image { turns, mirror, .. } => {
+        Shape::Image {
+            turns,
+            mirror,
+            crop,
+            ..
+        } => {
             if let Some(img) = surface {
                 c.translate(x + w / 2., y + h / 2.);
                 if *mirror {
@@ -184,13 +189,16 @@ fn draw(c: &Context, i: &Item, surface: Option<&ImageSurface>, interactive: bool
                 c.rotate(*turns as f64 * FRAC_PI_2);
                 let (w, h) = if turns % 2 == 0 { (w, h) } else { (h, w) };
                 c.translate(-w / 2., -h / 2.);
-                c.scale(w / img.width() as f64, h / img.height() as f64);
+                let (iw, ih) = (img.width() as f64, img.height() as f64);
+                let [cx, cy, cw, ch] = crop.unwrap_or([0., 0., 1., 1.]);
+                c.scale(w / (cw * iw), h / (ch * ih));
+                c.translate(-cx * iw, -cy * ih);
                 let _ = c.set_source_surface(img, 0., 0.);
                 c.source().set_extend(cairo::Extend::Pad);
                 if interactive {
                     c.source().set_filter(cairo::Filter::Bilinear);
                 }
-                c.rectangle(0., 0., img.width() as f64, img.height() as f64);
+                c.rectangle(cx * iw, cy * ih, cw * iw, ch * ih);
                 let _ = c.fill();
             } else {
                 fill(c, i.bounds, 4., "#572f39");
@@ -242,8 +250,84 @@ fn draw(c: &Context, i: &Item, surface: Option<&ImageSurface>, interactive: bool
     }
     let _ = c.restore();
 }
-pub fn canvas(c: &Context, b: &mut Board, s: Pt, view: View, grid: bool, selection: bool) {
-    scene(c, b, s, view, Some((grid, selection)), None)
+/// What the window shows on top of the board itself. Exports use none of it.
+#[derive(Clone, Copy)]
+pub struct Overlays {
+    pub grid: bool,
+    pub gray: bool,
+    pub selection: bool,
+}
+pub fn canvas(c: &Context, b: &mut Board, s: Pt, view: View, overlays: Overlays) {
+    scene(c, b, s, view, Some(overlays), None)
+}
+/// Resolution needed for an image; a crop still decodes the whole file.
+fn wanted(i: &Item, scale: f64) -> f64 {
+    let [_, _, w, h] = i.full().unwrap_or(i.bounds);
+    w.max(h) * scale
+}
+/// Show the whole image, dimmed outside the part that will be kept.
+pub fn cropping(c: &Context, b: &mut Board, s: Pt, view: View, id: u64, keep: Rect, gray: bool) {
+    let Ok(n) = b.index(id) else { return };
+    let mut item = b.doc.items[n].clone();
+    if item.crop_to(None).is_err() {
+        return;
+    }
+    let Shape::Image { asset, .. } = &item.shape else {
+        return;
+    };
+    let scale = view.zoom * c.target().device_scale().0;
+    let Some(img) = b.images.get(&b.storage, asset, wanted(&item, scale), true) else {
+        return;
+    };
+    let [ox, oy] = view.screen([0., 0.], s);
+    let _ = c.save();
+    c.translate(ox, oy);
+    c.scale(view.zoom, view.zoom);
+    draw(c, &item, Some(img), true);
+    let _ = c.restore();
+    if gray {
+        desaturate(c);
+    }
+    let [x, y] = view.screen([keep[0], keep[1]], s);
+    let (w, h) = (keep[2] * view.zoom, keep[3] * view.zoom);
+    c.set_fill_rule(cairo::FillRule::EvenOdd);
+    c.rectangle(0., 0., s[0], s[1]);
+    c.rectangle(x, y, w, h);
+    c.set_source_rgba(0.06, 0.065, 0.08, 0.72);
+    let _ = c.fill();
+    c.set_fill_rule(cairo::FillRule::Winding);
+    ink(c, "#f4f4f1");
+    c.set_line_width(1.);
+    c.rectangle(x.round() + 0.5, y.round() + 0.5, w.round(), h.round());
+    let _ = c.stroke();
+    for (u, v) in [
+        (0., 0.),
+        (0.5, 0.),
+        (1., 0.),
+        (0., 0.5),
+        (1., 0.5),
+        (0., 1.),
+        (0.5, 1.),
+        (1., 1.),
+    ] {
+        fill(c, [x + w * u - 4., y + h * v - 4., 8., 8.], 1.5, "#f4f4f1");
+    }
+}
+/// Drop colour but keep brightness, for judging values.
+fn desaturate(c: &Context) {
+    let _ = c.save();
+    c.set_operator(cairo::Operator::HslSaturation);
+    c.set_source_rgb(0.5, 0.5, 0.5);
+    let _ = c.paint();
+    let _ = c.restore();
+}
+pub fn marquee(c: &Context, [a, b]: Pt, [x, y]: Pt) {
+    c.rectangle(a.min(x), b.min(y), (x - a).abs(), (y - b).abs());
+    c.set_source_rgba(1., 0.52, 0.37, 0.12);
+    let _ = c.fill_preserve();
+    ink(c, CORAL);
+    c.set_line_width(1.);
+    let _ = c.stroke();
 }
 // The interactive cache must stay asynchronous even when the UI is hidden.
 fn scene(
@@ -251,11 +335,19 @@ fn scene(
     b: &mut Board,
     s: Pt,
     view: View,
-    overlays: Option<(bool, bool)>,
+    overlays: Option<Overlays>,
     only: Option<u64>,
 ) {
     let ui = overlays.is_some();
-    let (grid, selection) = overlays.unwrap_or_default();
+    let Overlays {
+        grid,
+        gray,
+        selection,
+    } = overlays.unwrap_or(Overlays {
+        grid: false,
+        gray: false,
+        selection: false,
+    });
     let [w, h] = s;
     ink(c, BG);
     let _ = c.paint();
@@ -297,7 +389,7 @@ fn scene(
             let failed = b.images.failed(asset);
             img = b
                 .images
-                .get(&b.storage, asset, iw.max(ih) * z * pixel_ratio, ui);
+                .get(&b.storage, asset, wanted(i, z * pixel_ratio), ui);
             if img.is_none() && !failed && ui {
                 fill(c, i.bounds, 2., "#292d35");
                 continue;
@@ -307,20 +399,35 @@ fn scene(
     }
     b.images.trim();
     let _ = c.restore();
+    if gray {
+        desaturate(c);
+    }
     if selection {
-        if let Some(i) = b.doc.items.iter().find(|i| Some(i.id) == b.selected) {
-            let [x, y, iw, ih] = i.bounds;
-            let [a, d] = view.screen([x, y], s);
-            let (r, t) = (a + iw * z, d + ih * z);
-            c.rectangle(a - 4., d - 4., iw * z + 8., ih * z + 8.);
-            c.set_line_width(1.5);
+        let chosen = b.chosen();
+        let outline = |r: Rect, width: f64| {
+            let [x, y] = view.screen([r[0], r[1]], s);
+            c.rectangle(x - 4., y - 4., r[2] * z + 8., r[3] * z + 8.);
+            c.set_line_width(width);
             ink(c, CORAL);
             let _ = c.stroke();
-            fill(c, [r - 1., t - 1., 11., 11.], 3., CORAL);
-            if matches!(i.shape, Shape::Note { .. }) {
-                fill(c, [r + 1., (d + t) / 2. - 8., 6., 16.], 3., CORAL);
-                fill(c, [(a + r) / 2. - 8., t + 1., 16., 6.], 3., CORAL);
-            }
+        };
+        for &n in &chosen {
+            outline(b.doc.items[n].bounds, 1.5);
+        }
+        let Some(all) = bounds(chosen.iter().map(|&n| b.doc.items[n].bounds)) else {
+            return;
+        };
+        if chosen.len() > 1 {
+            outline(all, 0.75);
+        }
+        let [a, d] = view.screen([all[0], all[1]], s);
+        let (r, t) = (a + all[2] * z, d + all[3] * z);
+        fill(c, [r - 1., t - 1., 11., 11.], 3., CORAL);
+        if let [n] = chosen[..]
+            && matches!(b.doc.items[n].shape, Shape::Note { .. })
+        {
+            fill(c, [r + 1., (d + t) / 2. - 8., 6., 16.], 3., CORAL);
+            fill(c, [(a + r) / 2. - 8., t + 1., 16., 6.], 3., CORAL);
         }
     }
 }

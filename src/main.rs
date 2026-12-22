@@ -1,4 +1,5 @@
 mod archive;
+mod arrange;
 mod assets;
 mod board;
 mod bridge;
