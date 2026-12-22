@@ -2,9 +2,13 @@
 
 Refdesk is a reference board for artists. Gather images, compare colors and values, and sketch ideas beside your references. It works offline and saves your boards on your computer. No account required.
 
-**[Install on Linux](#install-on-linux)** · [Make your first board](#make-your-first-board) · [Save and share](#save-and-share)
+Refdesk also has a **built-in MCP server**. Connect an AI assistant to sketch, annotate and arrange references on the same board you’re working on.
+
+**[Install on Linux](#install-on-linux)** · [Make your first board](#make-your-first-board) · [Work with AI using MCP](#work-with-ai-using-mcp) · [Save and share](#save-and-share)
 
 ![A camera reference beside a sketch with a proposed deeper grip outlined in orange, an arrow and a note asking about one-handed use](preview.png)
+
+*The [camera study](examples/study.py) uses MCP to place the reference on the left and draw the grip idea on the right. The lines, arrow and note are editable board items.*
 
 ## Make your first board
 
@@ -66,11 +70,47 @@ Refdesk currently builds from source. There are no Windows or macOS installers y
    - **Ubuntu 24.04:** `sudo apt install libgtk-4-dev build-essential pkg-config`
    - **Arch Linux:** `sudo pacman -S gtk4 base-devel`
 2. On GitHub, choose **Code → Download ZIP** and extract the folder.
-3. Open a terminal in the extracted folder and run `sh install.sh`. The first build can take a few minutes.
+3. Open a terminal in the extracted folder and run `sh install.sh`. If you use Pi, run `sh install.sh --pi` instead to connect it at the same time. The first build can take a few minutes.
 4. Open **Refdesk** from your application menu. You can also double-click a `.refdesk` file.
 
-## Optional: work with an AI assistant
+## Work with AI using MCP
 
-A connected assistant can see the board on request, arrange references and add editable sketches or notes. You can undo a batch of assistant edits in one step. Only connect clients you trust: they can read and change your board and may send its contents to their provider. [Setup and privacy details](DEVELOPMENT.md#connect-an-ai-assistant)
+MCP (Model Context Protocol) lets an assistant work directly on your open board. You don’t need to export a screenshot or reimport its edits. You can move or erase the marks it adds, and **Ctrl+Z** undoes one batch of edits.
+
+### Connect Pi
+
+1. With Pi installed, run `sh install.sh --pi` from the Refdesk source folder. Skip this step if you already used `--pi` during installation.
+2. Open Refdesk and **keep the board window open**. In Pi, run `/reload`.
+3. Select a reference with **V** and ask Pi: *“What do I have selected? Describe it without changing the board.”*
+
+To disconnect, run `pi mcp remove refdesk` in a terminal, then `/reload` in Pi.
+
+<details>
+<summary>Connect another MCP client</summary>
+
+Add Refdesk as a local **stdio** server. For clients that use an `mcpServers` configuration, replace `/home/YOU` with your home directory:
+
+```json
+{
+  "mcpServers": {
+    "refdesk": {
+      "command": "/home/YOU/.local/bin/refdesk",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Reload your client and open Refdesk. The five tools are `board_read`, `board_view`, `board_edit`, `board_focus` and `board_history`. [Tool details and command-line examples](DEVELOPMENT.md#bridge)
+
+</details>
+
+### Try these prompts
+
+- **Study a pose:** “Draw the line of action over the selected figure in orange. Mark the shoulder and hip angles in blue.”
+- **Explore a design:** “Sketch a version of this camera with a deeper grip to the right of the reference. Leave the original where it is.”
+- **Organize a mood board:** “Arrange only my selected images in tidy rows. Leave space below for sketches.”
+
+**Privacy:** Refdesk shares board snapshots on request, not a continuous view of your desktop. Selecting an image doesn’t limit access to that image. Only connect clients you trust. They can read and edit the whole board, import local images and send data to their model provider. Close Refdesk to stop access through the bridge.
 
 [Technical guide](DEVELOPMENT.md) · [File format](FORMAT.md) · [Roadmap](ROADMAP.md) · [MIT license](LICENSE)
