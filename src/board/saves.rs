@@ -136,6 +136,10 @@ impl Board {
         }
     }
     pub fn save(&self) -> Result<()> {
+        // One-shot CLI operations are staged together until the final checkpoint.
+        if self.defer_saves {
+            return Ok(());
+        }
         self.submit(false)
     }
     pub fn request_save(&self) -> Result<()> {

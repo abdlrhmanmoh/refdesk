@@ -4,14 +4,18 @@ use anyhow::Context as _;
 use std::collections::HashSet;
 
 impl Workspace {
-    pub(super) fn start(mut board: Board) -> Result<Self> {
+    pub(super) fn start(session: crate::project::Session) -> Result<Self> {
+        let mut board = session.board;
         board.background_saves()?;
         board.images.background(&board.storage);
-        Ok(Self::new(board))
+        let mut workspace = Self::new(board);
+        workspace._project_lock = Some(session.lock);
+        Ok(workspace)
     }
     pub(super) fn new(board: Board) -> Self {
         Self {
             board,
+            _project_lock: None,
             pointer: [0.; 2],
             hidden: false,
             grid: false,
@@ -724,11 +728,7 @@ impl Workspace {
         Ok(())
     }
     pub(super) fn export(&mut self, path: PathBuf) -> Result<()> {
-        let b = &mut self.board;
-        let r = b.area().unwrap_or(b.doc.view.region(b.screen));
-        let scale = (3200. / r[2].max(r[3]).max(1.)).min(2.);
-        let s = [(r[2] * scale + 96.).ceil(), (r[3] * scale + 96.).ceil()];
-        let bytes = render::snapshot(b, s, View::fit(r, s, 48.))?;
+        let bytes = render::export(&mut self.board)?;
         std::fs::write(path, bytes)?;
         self.show("PNG exported");
         Ok(())

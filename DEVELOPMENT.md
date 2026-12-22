@@ -42,6 +42,38 @@ refdesk unpack ~/Projects/Vehicle.refdesk ~/Projects/Vehicle-editable
 refdesk pack ~/Projects/Vehicle-editable ~/Projects/Vehicle-v2.refdesk
 ```
 
+## Headless CLI
+
+Use `-b` (also `--background` or `--headless`) to run one job and exit. The same installed binary uses Cairo and Pango without starting GTK or connecting to a display. Its usual shared libraries and fonts must be installed. Neither headless mode changes the desktop's last-open board or requires a virtual display.
+
+```sh
+# From the repository root: run the bundled 78-item example.
+refdesk -b Camera.refdesk --run examples/study.json --render Camera.png
+
+# Import one or more images or folders, then inspect the saved project.
+refdesk -b Study.refdesk --import ~/Pictures/References --read
+refdesk -b Study.refdesk --render - > overview.png
+
+# Send one board_edit batch on stdin.
+echo '{"ops":[{"op":"note","x":30,"y":40,"text":"Check silhouette"}],"fit":true}' | refdesk -b Study.refdesk --run -
+```
+
+- **Import and edit:** `--import` is repeatable. Images are laid out to the right of existing artwork. `--run` accepts one JSON file or `-` for stdin. Use a [board_edit](#bridge) object or an array of operations. Image paths in scripts are relative to the script file, or the working directory for stdin.
+- **Order:** imports run first, then the JSON batch, then export and inspection. A script's optional `revision` guard applies after import. A missing `.refdesk` is created for edits, never for a read or render. The project is committed once after successful edits. A later PNG export failure does not roll back those edits.
+- **Inspect and render:** `--read` prints board JSON (also the default with no options). `--render FILE.png` uses the same full-board export as the desktop and refuses to overwrite files. `--render -` writes binary PNG to stdout; don't combine it with `--read`. Read-only jobs see the last saved snapshot, not an open window's pending changes.
+
+## Headless MCP
+
+Configure a local stdio server with an absolute executable path and a project path:
+
+```json
+{"mcpServers":{"refdesk-study":{"command":"/home/YOU/.local/bin/refdesk","args":["mcp","--headless","/home/YOU/Study.refdesk"]}}}
+```
+
+The server opens or creates this project, handles all five [board tools](#bridge) directly, and keeps selection and undo/redo history for the session. It saves edits before replying and refreshes the project overview on clean EOF after edits. Use absolute local image paths in MCP calls. The same client trust requirements as desktop mode apply.
+
+The desktop, headless MCP and writing CLI jobs use an exclusive project lock. A hidden `.Study.refdesk.lock` beside the project (or `.refdesk.lock` in a legacy folder) may remain after exit. The OS releases the lock when the process closes; don't delete the file to bypass an active lock. For simultaneous collaboration on the desktop board use plain `refdesk mcp`.
+
 ## Connect an AI assistant
 
 This is optional. For Pi, install with `./install.sh --pi`, run `/reload` in Pi and keep the Refdesk window open. Select a reference, then try:
@@ -56,11 +88,11 @@ To disconnect Pi, `pi mcp remove refdesk` then `/reload`. For another MCP client
 {"mcpServers":{"refdesk":{"command":"/home/YOU/.local/bin/refdesk","args":["mcp"]}}}
 ```
 
-The stdio server calls the running GUI through a Unix socket in a user-only directory. No TCP listener. Only configure trusted clients: while open, local processes running as you can read/change the board and import local images accessible to you. An AI client may send requested board data to its model provider. Close the window to stop access through the bridge. Commands are serialized on the UI thread; during a pointer drag the server asks clients to retry. The bridge waits for the background write before confirming an edit. If it reports that a change was applied in memory but not saved, retry saving in the window rather than repeating the edit. Use the background folder importer or CLI builder for large boards. MCP snapshots decode on a worker without displacing viewport thumbnails. MCP image imports, manual PNG export and Save As still run on the main thread.
+In desktop mode, the stdio server calls the running GUI through a Unix socket in a user-only directory. No TCP listener. Only configure trusted clients: while open, local processes running as you can read/change the board and import local images accessible to you. An AI client may send requested board data to its model provider. Close the window to stop access through the bridge. Commands are serialized on the UI thread; during a pointer drag the server asks clients to retry. The bridge waits for the background write before confirming an edit. If it reports that a change was applied in memory but not saved, retry saving in the window rather than repeating the edit. Use the background folder importer or CLI builder for large boards. MCP snapshots decode on a worker without displacing viewport thumbnails. MCP image imports, manual PNG export and Save As still run on the main thread.
 
 ## Bridge
 
-`refdesk mcp` implements newline-framed JSON-RPC MCP over stdio. `tools/list` describes operation fields. Same tools from a shell (JSON argument or `-` for stdin):
+`refdesk mcp` implements newline-framed JSON-RPC MCP over stdio. `tools/list` describes operation fields. Both MCP modes expose the same tools. These shell shortcuts target the **running desktop** (JSON argument or `-` for stdin):
 
 ```sh
 refdesk board_read '{"offset":0,"limit":25}'

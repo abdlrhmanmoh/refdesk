@@ -1,4 +1,4 @@
-//! The window owns the document. Both MCP and CLI submit one request per local socket connection.
+//! Shared board tools. Desktop clients use the local socket; headless MCP owns its board.
 use crate::{
     board::*,
     platform::{self, UnixListener, UnixStream},
@@ -228,7 +228,7 @@ fn tools() -> Value {
         ),
         tool(
             "board_view",
-            "See a PNG of the user's viewport, one reference image without overlays (id), the whole board (all=true), or a region. Returns the exact board region for mapping pixels back to coordinates. Does not move their camera.",
+            "See a PNG of the board viewport, one reference image without overlays (id), the whole board (all=true), or a region. Returns the exact board region for mapping pixels back to coordinates. Does not move their camera.",
             json!({"id":id,"all":{"type":"boolean"},"width":{"type":"integer","minimum":128,"maximum":2560},"region":rect}),
             &[],
             true
@@ -242,7 +242,7 @@ fn tools() -> Value {
         ),
         tool(
             "board_focus",
-            "Frame an item by id in the user's window or fit all if omitted.",
+            "Frame an item by id in the board viewport or fit all if omitted.",
             json!({"id":id}),
             &[],
             false
@@ -256,7 +256,7 @@ fn tools() -> Value {
         )
     ])
 }
-fn rpc(v: Value) -> Option<Value> {
+fn rpc(v: Value, board: Option<&mut Board>) -> Option<Value> {
     let id = v.get("id")?;
     let p = &v["params"];
     let result = match v["method"].as_str()? {
@@ -265,27 +265,39 @@ fn rpc(v: Value) -> Option<Value> {
                 Some(s @ ("2024-11-05" | "2025-03-26" | "2025-06-18")) => s,
                 _ => "2025-11-25",
             };
-            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"refdesk","version":env!("CARGO_PKG_VERSION")},"instructions":"Collaborate on the user's live Refdesk reference board. Open Refdesk first. Read and view before editing. Keep their work intact unless asked to change it."})
+            let instructions = if board.is_some() {
+                "This server owns a headless Refdesk project. No window is needed. Read and view before editing. Edits are saved directly to the project."
+            } else {
+                "Collaborate on the user's live Refdesk reference board. Open Refdesk first. Read and view before editing. Keep their work intact unless asked to change it."
+            };
+            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"refdesk","version":env!("CARGO_PKG_VERSION")},"instructions":instructions})
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":tools()}),
-        "tools/call" => match call(
-            p["name"]
+        "tools/call" => {
+            let name = p["name"]
                 .as_str()
                 .filter(|name| name.starts_with("board_"))
-                .unwrap_or(""),
-            p["arguments"].clone(),
-        ) {
-            Ok(mut val) => {
-                let mut content = vec![];
-                if let Some(data) = val.as_object_mut().and_then(|o| o.remove("png")) {
-                    content.push(json!({"type":"image","mimeType":"image/png","data":data}))
+                .unwrap_or("");
+            let args = &p["arguments"];
+            let answer = match board {
+                Some(b) => handle(b, name, args),
+                None => call(name, args.clone()),
+            };
+            match answer {
+                Ok(mut val) => {
+                    let mut content = vec![];
+                    if let Some(data) = val.as_object_mut().and_then(|o| o.remove("png")) {
+                        content.push(json!({"type":"image","mimeType":"image/png","data":data}))
+                    }
+                    content.push(json!({"type":"text","text":val.to_string()}));
+                    json!({"content":content})
                 }
-                content.push(json!({"type":"text","text":val.to_string()}));
-                json!({"content":content})
+                Err(e) => {
+                    json!({"isError":true,"content":[{"type":"text","text":format!("{e:#}")}]})
+                }
             }
-            Err(e) => json!({"isError":true,"content":[{"type":"text","text":e.to_string()}]}),
-        },
+        }
         _ => {
             return Some(
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}),
@@ -294,11 +306,11 @@ fn rpc(v: Value) -> Option<Value> {
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
-pub fn serve() -> Result<()> {
+pub fn serve(mut board: Option<&mut Board>) -> Result<()> {
     let mut out = io::stdout().lock();
     for line in io::stdin().lock().lines() {
         let response = match serde_json::from_str(&line?) {
-            Ok(v) => rpc(v),
+            Ok(v) => rpc(v, board.as_deref_mut()),
             Err(_) => Some(
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}),
             ),

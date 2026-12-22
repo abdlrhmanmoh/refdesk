@@ -1,6 +1,6 @@
 //! New projects are portable ZIPs. Directory projects remain editable in place.
 use crate::{assets, board::*, platform};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -20,7 +20,8 @@ pub fn remember(path: &Path) -> Result<()> {
     fs::write(data_dir().join("active.json"), serde_json::to_vec(path)?)?;
     Ok(())
 }
-pub fn open(path: &Path) -> Result<Board> {
+/// Normalize legacy board.json and directory paths to the same project.
+pub fn root(path: &Path) -> Result<PathBuf> {
     let mut root = platform::canonical(path)?;
     if root.file_name().is_some_and(|n| n == "board.json") && root.is_file() {
         root.pop();
@@ -29,12 +30,79 @@ pub fn open(path: &Path) -> Result<Board> {
         root.is_file() || root.join("board.json").is_file(),
         "Choose a .refdesk file or a directory project’s board.json"
     );
-    Board::open(root)
+    Ok(root)
 }
-pub fn resume() -> Result<Board> {
+
+pub fn open(path: &Path) -> Result<Board> {
+    Board::open(root(path)?)
+}
+
+/// A sibling lock survives atomic replacement of the ZIP or board.json.
+/// Never unlink it: another process may already have opened the same inode.
+pub fn lock(path: &Path) -> Result<fs::File> {
+    let target = if path.try_exists()? {
+        root(path)?
+    } else {
+        ensure!(
+            path.extension().is_some_and(|s| s == "refdesk"),
+            "New boards need a .refdesk filename"
+        );
+        platform::canonical(platform::parent(path))?.join(path.file_name().unwrap())
+    };
+    let sidecar = if target.is_dir() {
+        target.join(".refdesk.lock")
+    } else {
+        let mut name = std::ffi::OsString::from(".");
+        name.push(target.file_name().context("Invalid project path")?);
+        name.push(".lock");
+        target.with_file_name(name)
+    };
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&sidecar)
+        .with_context(|| format!("Cannot open project lock {}", sidecar.display()))?;
+    file.try_lock()
+        .with_context(|| format!("Project is already open or locked: {}", target.display()))?;
+    Ok(file)
+}
+
+/// Only editable sessions hold the lock. Offline readers can still inspect the
+/// last complete snapshot while another process has the board open.
+pub struct Session {
+    pub board: Board,
+    pub lock: fs::File,
+}
+impl Session {
+    pub fn open(path: &Path, create_missing: bool) -> Result<Self> {
+        if !create_missing {
+            ensure!(
+                path.try_exists()?,
+                "Project does not exist: {}",
+                path.display()
+            );
+        }
+        let lock = lock(path)?;
+        let board = if create_missing && !path.try_exists()? {
+            create(path, None)?
+        } else {
+            open(path)?
+        };
+        Ok(Self { board, lock })
+    }
+    pub fn create(path: &Path, copy: Option<&Board>) -> Result<Self> {
+        let path = filename(path);
+        let lock = lock(&path)?;
+        let board = create(&path, copy)?;
+        Ok(Self { board, lock })
+    }
+}
+pub fn resume() -> Result<Session> {
     let path = active();
     if path.exists() {
-        return open(&path);
+        return Session::open(&path, false);
     }
     let old = data_dir();
     let old = if old.join("board.json").is_file() {
@@ -42,8 +110,8 @@ pub fn resume() -> Result<Board> {
     } else {
         None
     };
-    let b = create(&path, old.as_ref())?;
-    remember(&b.root)?;
+    let b = Session::create(&path, old.as_ref())?;
+    remember(&b.board.root)?;
     Ok(b)
 }
 fn filename(path: &Path) -> PathBuf {
@@ -254,6 +322,24 @@ impl Batch {
         }
         self.total > 0 && self.done == self.total
     }
+    /// CLI imports use the same scan, layout and commit path as the GUI.
+    pub fn wait(mut self, b: &mut Board) -> Result<(usize, usize)> {
+        let mut reported = 0;
+        while !self.poll() {
+            if self.done >= reported + 100 {
+                reported = self.done;
+                eprintln!("{reported}/{}", self.total);
+            }
+            thread::sleep(std::time::Duration::from_millis(15));
+        }
+        // Position the first row just beyond existing artwork.
+        if let Some([x, y, w, _]) = b.area() {
+            self.origin = [x + w + self.gap + self.width / 2., y + self.width * 0.35];
+        }
+        let total = self.total;
+        let n = self.finish(b)?;
+        Ok((n, total - n))
+    }
     pub fn finish(mut self, b: &mut Board) -> Result<usize> {
         let count = self.results.len();
         ensure!(
@@ -305,18 +391,9 @@ pub fn build(out: PathBuf, dir: PathBuf) -> Result<()> {
                 .unwrap_or(Path::new(".")),
         )?;
     let mut b = Board::open(staging.path().to_owned())?;
-    let mut job = Batch::start(&b.root, vec![platform::canonical(&dir)?], [0., 0.], 1.)?;
-    let mut reported = 0;
-    while !job.poll() {
-        if job.done >= reported + 100 {
-            reported = job.done;
-            eprintln!("{reported}/{}", job.total)
-        }
-        thread::sleep(std::time::Duration::from_millis(15))
-    }
-    let total = job.total;
-    let n = job.finish(&mut b)?;
+    let job = Batch::start(&b.root, vec![platform::canonical(&dir)?], [0., 0.], 1.)?;
+    let (n, skipped) = job.wait(&mut b)?;
     crate::archive::create(&out, &b)?;
-    println!("{n} imported, {} skipped: {}", total - n, out.display());
+    println!("{n} imported, {skipped} skipped: {}", out.display());
     Ok(())
 }

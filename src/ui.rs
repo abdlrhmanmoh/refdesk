@@ -71,6 +71,7 @@ struct WheelZoom {
 struct Workspace {
     wheel: Option<WheelZoom>,
     board: Board,
+    _project_lock: Option<std::fs::File>,
     pointer: Pt,
     hidden: bool,
     grid: bool,
@@ -111,8 +112,8 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
         }
     };
     let board = if let Some(path) = project {
-        let b = crate::project::open(&path)?;
-        crate::project::remember(&b.root)?;
+        let b = crate::project::Session::open(&path, false)?;
+        crate::project::remember(&b.board.root)?;
         b
     } else {
         crate::project::resume()?
@@ -190,9 +191,9 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
                     let mut run=||->Result<()>{
                         ensure!(u.batch.is_none() && u.drag.is_none() && u.editing.is_none(),"Finish the current edit or import first");
                         let path:PathBuf=serde_json::from_value(req.args["path"].clone())?;
-                        if path!=u.board.root{
+                        if crate::project::root(&path)? != u.board.root {
                             u.checkpoint()?;
-                            let mut next = Workspace::start(crate::project::open(&path)?)?;
+                            let mut next = Workspace::start(crate::project::Session::open(&path, false)?)?;
                             crate::project::remember(&next.board.root)?;
                             next.board.screen = u.board.screen;
                             *u = next;

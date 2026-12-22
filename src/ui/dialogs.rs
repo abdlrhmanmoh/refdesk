@@ -76,9 +76,10 @@ pub(super) fn projects(area: &gtk::DrawingArea, state: &Shared, action: Action) 
                 u.checkpoint()?;
             }
             let b = match action {
-                Open => crate::project::open(&path)?,
-                New => crate::project::create(&path, None)?,
-                _ => crate::project::create(&path, Some(&u.board))?,
+                Open if crate::project::root(&path)? == u.board.root => return Ok(()),
+                Open => crate::project::Session::open(&path, false)?,
+                New => crate::project::Session::create(&path, None)?,
+                _ => crate::project::Session::create(&path, Some(&u.board))?,
             };
             let mut next = Workspace::start(b)?;
             crate::project::remember(&next.board.root)?;

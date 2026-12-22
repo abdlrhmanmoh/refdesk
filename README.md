@@ -2,7 +2,7 @@
 
 Refdesk is a reference board for artists. Gather images, compare colors and values, and sketch ideas beside your references. It works offline and saves your boards on your computer. No account required.
 
-Refdesk also has a **built-in MCP server**. Connect an AI assistant to sketch, annotate and arrange references on the same board you’re working on.
+Refdesk also has a **built-in MCP server**. Connect an AI assistant to your open board, or have it prepare a separate project without opening a window.
 
 **[Install on Linux](#install-on-linux)** · [Make your first board](#make-your-first-board) · [Work with AI using MCP](#work-with-ai-using-mcp) · [Save and share](#save-and-share)
 
@@ -75,7 +75,10 @@ Refdesk currently builds from source. There are no Windows or macOS installers y
 
 ## Work with AI using MCP
 
-MCP (Model Context Protocol) lets an assistant work directly on your open board. You don’t need to export a screenshot or reimport its edits. You can move or erase the marks it adds, and **Ctrl+Z** undoes one batch of edits.
+MCP (Model Context Protocol) lets an assistant work directly on a board. You don’t need to export a screenshot or reimport its edits.
+
+- **Work together:** `refdesk mcp` connects to the desktop. Watch changes appear and press **Ctrl+Z** to undo a batch.
+- **Prepare a board in the background:** `refdesk mcp --headless Study.refdesk` opens or creates a separate project. Stop that server before opening the project in Refdesk. The marks stay editable, but undo history ends with the session.
 
 ### Connect Pi
 
@@ -101,7 +104,9 @@ Add Refdesk as a local **stdio** server. For clients that use an `mcpServers` co
 }
 ```
 
-Reload your client and open Refdesk. The five tools are `board_read`, `board_view`, `board_edit`, `board_focus` and `board_history`. [Tool details and command-line examples](DEVELOPMENT.md#bridge)
+For a headless project, replace the `args` line with `"args": ["mcp", "--headless", "/home/YOU/Study.refdesk"]` instead. Reload your client. Only the desktop connection needs a Refdesk window.
+
+The five tools are `board_read`, `board_view`, `board_edit`, `board_focus` and `board_history`. [Tool details and command-line examples](DEVELOPMENT.md#bridge)
 
 </details>
 
@@ -111,6 +116,16 @@ Reload your client and open Refdesk. The five tools are `board_read`, `board_vie
 - **Explore a design:** “Sketch a version of this camera with a deeper grip to the right of the reference. Leave the original where it is.”
 - **Organize a mood board:** “Arrange only my selected images in tidy rows. Leave space below for sketches.”
 
-**Privacy:** Refdesk shares board snapshots on request, not a continuous view of your desktop. Selecting an image doesn’t limit access to that image. Only connect clients you trust. They can read and edit the whole board, import local images and send data to their model provider. Close Refdesk to stop access through the bridge.
+**Privacy:** Refdesk shares board snapshots on request, not a continuous view of your desktop. Selecting an image doesn’t limit access to that image. Only connect clients you trust. They can read and edit the whole board, import local images and send data to their model provider. Close the Refdesk window to stop desktop access, or disconnect the headless server in your client.
+
+## Build a board without opening a window
+
+You can turn a folder of references into an editable project and a PNG in one command. No AI assistant or display is required.
+
+```sh
+refdesk -b Study.refdesk --import ~/Pictures/References --render Study.png
+```
+
+Use a new PNG filename. To edit the result, open `Study.refdesk` in the desktop app. [More CLI examples, including JSON scripts](DEVELOPMENT.md#headless-cli)
 
 [Technical guide](DEVELOPMENT.md) · [File format](FORMAT.md) · [Roadmap](ROADMAP.md) · [MIT license](LICENSE)

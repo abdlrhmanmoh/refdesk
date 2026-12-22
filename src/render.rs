@@ -448,6 +448,13 @@ fn scene(c: &Context, b: &mut Board, s: Pt, view: View, pass: Pass) {
         }
     }
 }
+/// Whole-board export shared by the desktop and headless CLI.
+pub fn export(b: &mut Board) -> Result<Vec<u8>> {
+    let r = b.area().unwrap_or(b.doc.view.region(b.screen));
+    let scale = (3200. / r[2].max(r[3]).max(1.)).min(2.);
+    let s = [(r[2] * scale + 96.).ceil(), (r[3] * scale + 96.).ceil()];
+    snapshot(b, s, View::fit(r, s, 48.))
+}
 pub fn snapshot(b: &mut Board, s: Pt, v: View) -> Result<Vec<u8>> {
     capture(b, s, v, None)
 }

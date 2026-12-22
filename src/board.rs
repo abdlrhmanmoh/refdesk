@@ -464,6 +464,7 @@ pub struct Board {
     pub selection: Vec<u64>,
     pub screen: Pt,
     writer: Option<saves::Writer>,
+    pub(crate) defer_saves: bool,
 }
 impl Board {
     pub fn open(root: PathBuf) -> Result<Self> {
@@ -516,6 +517,7 @@ impl Board {
             selection: vec![],
             screen: [1100., 740.],
             writer: None,
+            defer_saves: false,
         }
     }
     pub fn keep_history_assets(&self, keep: &mut HashSet<String>) {
