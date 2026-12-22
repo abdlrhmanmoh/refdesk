@@ -16,6 +16,8 @@ is in the repository; it does not mean a download has been published.
 - [x] Browse images with a return point, search references and notes, and save
   views and nested selection groups. Expose named focus through MCP.
 - [x] Show a quiet loading indicator for visible previews that take over 250 ms.
+- [x] Draw the board on the GPU through GTK, with a setting to turn it off and
+  the Cairo path as a fallback.
 - [ ] Check frame pacing on real mixed boards at 1080p and 4K on Windows and Linux.
 - [ ] Prepare a Windows portable build early for hands-on testing. Verify image
   import, drawing, MCP and repeated saves of a packed board (`platform::replace`).

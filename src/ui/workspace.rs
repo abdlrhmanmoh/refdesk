@@ -22,6 +22,10 @@ impl Workspace {
             gray: false,
             cropping: None,
             overview: None,
+            layers: Default::default(),
+            gpu: false,
+            gpu_available: false,
+            scale: 1.,
             navigation: Default::default(),
             wheel: None,
             tool: Tool::Select,
@@ -101,15 +105,16 @@ impl Workspace {
         let overlays = render::Overlays {
             grid: self.grid && !self.hidden,
             selection: !self.hidden && self.cropping.is_none(),
+            scale: self.scale,
         };
         let pan =
             matches!(self.drag, Some(Drag::Pan(..))) && !overlays.grid && self.cropping.is_none();
-        if !pan || !render::Overview::pan(&mut self.overview, c, b, s) {
+        if !pan || !render::Overview::pan(&mut self.overview, c, b, s, overlays) {
             self.overview = None;
             render::canvas(c, b, s, v, overlays);
         }
         if let Some(k) = &self.cropping {
-            render::cropping(c, b, s, v, k.id, k.keep);
+            render::cropping(c, b, s, v, overlays, k.id, k.keep);
         }
         b.images.finish_frame();
         if let Some(Drag::Move { ref guides, .. }) = self.drag {
@@ -120,11 +125,7 @@ impl Workspace {
         if let Some(Drag::Marquee { from, .. }) = self.drag {
             render::marquee(c, v.screen(from, s), self.pointer);
         }
-        if !self.hidden
-            && b.doc.items.is_empty()
-            && self.editing.is_none()
-            && matches!(self.tool, Tool::Select | Tool::Pan)
-        {
+        if self.blank() {
             welcome::draw(c, s);
         }
         if let Some(Drag::Note(origin)) = self.drag {
@@ -137,19 +138,91 @@ impl Workspace {
                 let _ = c.stroke();
             }
         }
-        if let Some((_, message)) = &self.toast {
-            render::notice(c, s[0], message);
-        } else if self.saving {
-            render::notice(c, s[0], "Saving…");
-        } else if let Some(message) = &self.save_error {
+        if let Some(message) = self.message() {
             render::notice(c, s[0], message);
         }
+    }
+    fn blank(&self) -> bool {
+        !self.hidden
+            && self.board.doc.items.is_empty()
+            && self.editing.is_none()
+            && matches!(self.tool, Tool::Select | Tool::Pan)
+    }
+    fn message(&self) -> Option<&str> {
+        let toast = self.toast.as_ref().map(|(_, message)| message.as_str());
+        toast
+            .or(self.saving.then_some("Saving…"))
+            .or(self.save_error.as_deref())
+    }
+    /// The same picture as `paint`, for GTK's GPU renderers. False, with nothing
+    /// drawn, if this board needs Cairo.
+    pub(super) fn paint_gpu(&mut self, snap: &gtk::Snapshot, s: Pt, origin: Pt) -> bool {
+        use gtk::graphene::Rect as Bounds;
+        use render::gpu;
+        let last = [self.board.doc.items.len().saturating_sub(1)];
+        let busy = match &self.drag {
+            Some(Drag::Move { items, .. }) => &items[..],
+            Some(Drag::Draw(_)) => &last,
+            _ => &[],
+        };
+        let frame = gpu::Frame {
+            overlays: render::Overlays {
+                grid: self.grid && !self.hidden,
+                selection: !self.hidden && self.cropping.is_none(),
+                scale: self.scale,
+            },
+            origin,
+            busy,
+        };
+        let b = &mut self.board;
+        b.screen = s;
+        b.images.gpu = true;
+        self.overview = None;
+        if !gpu::canvas(snap, &mut self.layers, b, s, &frame) {
+            return false;
+        }
+        let v = b.doc.view;
+        if let Some(k) = &self.cropping {
+            gpu::cropping(snap, b, s, self.scale, k.id, k.keep);
+        }
+        b.images.finish_frame();
+        if let Some(Drag::Move { ref guides, .. }) = self.drag {
+            for &[a, b] in guides.iter().flatten() {
+                let ([x, y], [r, e]) = (v.screen(a, s), v.screen(b, s));
+                let (l, t) = (x.min(r) - 9., y.min(e) - 9.);
+                let (w, h) = ((x - r).abs() + 18., (y - e).abs() + 18.);
+                let c = snap.append_cairo(&Bounds::new(l as f32, t as f32, w as f32, h as f32));
+                render::guide(&c, [x, y], [r, e]);
+            }
+        }
+        if let Some(Drag::Marquee { from, .. }) = self.drag {
+            gpu::marquee(snap, v.screen(from, s), self.pointer);
+        }
+        if self.blank() {
+            welcome::draw(
+                &snap.append_cairo(&Bounds::new(0., 0., s[0] as f32, s[1] as f32)),
+                s,
+            );
+        }
+        if let Some(Drag::Note(origin)) = self.drag {
+            let [x, y] = v.screen(origin, s);
+            let [a, d] = self.pointer;
+            if (a - x).abs() + (d - y).abs() > 6. {
+                let r = [a.min(x), d.min(y), (a - x).abs(), (d - y).abs()];
+                gpu::outline(snap, r, 2., &self.color);
+            }
+        }
+        if let Some(message) = self.message() {
+            let c = snap.append_cairo(&Bounds::new(0., 0., s[0] as f32, 64.));
+            render::notice(&c, s[0], message);
+        }
+        true
     }
     pub(super) fn action(&mut self, a: Action) -> Result<()> {
         self.wheel = None;
         self.navigation.first_click = None;
         // View changes are fine while cropping; anything else abandons the crop.
-        if !matches!(a, Zoom(_) | Actual | Fit | Grid | Gray | Crop) {
+        if !matches!(a, Zoom(_) | Actual | Fit | Grid | Gray | Gpu | Crop) {
             self.cropping = None;
         }
         let b = &mut self.board;
@@ -189,6 +262,11 @@ impl Workspace {
             }
             Grid => self.grid = !self.grid,
             Gray => self.gray = !self.gray,
+            Gpu => {
+                self.gpu = !self.gpu;
+                self.layers = Default::default();
+                crate::settings::save(crate::settings::Settings { gpu: self.gpu })?;
+            }
             Crop if self.cropping.is_some() => self.finish_crop()?,
             Crop => {
                 let id = b.selected().context("Select one image to crop")?;

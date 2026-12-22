@@ -1,8 +1,14 @@
 //! Original files stay portable. Only decoded pixels and disposable thumbnails
-//! are cached. Workers never touch GTK widgets or Cairo surfaces.
-use crate::{archive::Storage, board::*, render::ImageLevels};
+//! are cached, as Cairo surfaces or GTK textures depending on how the board is
+//! drawn. Workers never touch GTK widgets, textures or Cairo surfaces.
+use crate::{
+    archive::Storage,
+    board::*,
+    render::{ImageLevels, halve, oversized},
+};
 use anyhow::{Context as _, Result, ensure};
 use cairo::{Format, ImageSurface};
+use gtk::{gdk, glib, prelude::*};
 use image::{DynamicImage, ImageFormat};
 use std::{
     collections::{HashMap, HashSet},
@@ -132,6 +138,31 @@ impl Pixels {
             self.w * 4,
         )?)
     }
+    fn texture(self) -> gdk::Texture {
+        texture(self.w, self.h, glib::Bytes::from_owned(self.bytes))
+    }
+}
+/// Wrap tightly packed Cairo ARGB32 pixels without copying them.
+fn texture(w: i32, h: i32, bytes: glib::Bytes) -> gdk::Texture {
+    let format = if cfg!(target_endian = "little") {
+        gdk::MemoryFormat::B8g8r8a8Premultiplied
+    } else {
+        gdk::MemoryFormat::A8r8g8b8Premultiplied
+    };
+    gdk::MemoryTexture::new(w, h, format, &bytes, w as usize * 4).upcast()
+}
+/// A Cairo copy of pixels that were decoded for GTK.
+pub fn surface(t: &gdk::Texture) -> Result<ImageSurface> {
+    let (w, h) = (t.width(), t.height());
+    let mut bytes = vec![0; 4 * w as usize * h as usize];
+    t.download(&mut bytes, 4 * w as usize);
+    Pixels { w, h, bytes }.surface()
+}
+/// Hand a finished drawing to GTK. Fails only if something still draws on it.
+pub fn upload(surface: ImageSurface) -> Result<gdk::Texture> {
+    let (w, h) = (surface.width(), surface.height());
+    let bytes = glib::Bytes::from_owned(surface.take_data()?);
+    Ok(texture(w, h, bytes))
 }
 fn load(root: &Storage, key: &str, tier: u32) -> Result<Pixels> {
     let small = if tier <= 128 {
@@ -165,10 +196,25 @@ fn load(root: &Storage, key: &str, tier: u32) -> Result<Pixels> {
     }
     Ok(Pixels { w, h, bytes })
 }
+/// Pixels live in one form at a time, except while the color picker needs
+/// Cairo to read an image that GTK is drawing.
 struct Entry {
-    levels: ImageLevels,
+    levels: Option<ImageLevels>,
+    /// The same halved sizes as `levels`. GTK could filter one texture for every
+    /// zoom, but some of its renderers then rebuild the mipmaps on every frame.
+    textures: Vec<gdk::Texture>,
     tier: u32,
     used: u64,
+}
+impl Entry {
+    fn bytes(&self) -> usize {
+        self.levels.as_ref().map_or(0, ImageLevels::bytes)
+            + self
+                .textures
+                .iter()
+                .map(|t| 4 * t.width() as usize * t.height() as usize)
+                .sum::<usize>()
+    }
 }
 struct Job {
     key: String,
@@ -193,6 +239,8 @@ fn tier_for(target: f64, interactive: bool) -> u32 {
 }
 const QUEUE_LEN: usize = 256;
 const QUEUE_BYTES: usize = 128 * 1024 * 1024;
+/// GTK uploads new textures while drawing the next frame. Spread them out.
+const UPLOAD_BYTES: usize = 16 * 1024 * 1024;
 fn cost(tier: u32) -> usize {
     4 * (tier as usize).pow(2)
 }
@@ -232,6 +280,8 @@ pub struct Cache {
     workers: Option<Workers>,
     clock: u64,
     bytes: usize,
+    /// Decode straight to textures. Drawing with Cairo still works, but copies.
+    pub gpu: bool,
 }
 impl Cache {
     pub fn background(&mut self, root: &Storage) {
@@ -246,25 +296,27 @@ impl Cache {
         self.entries.get(key).map_or(0, |entry| entry.tier)
     }
     fn insert(&mut self, key: String, tier: u32, img: Result<Pixels>) {
-        let img = match img.and_then(Pixels::surface) {
-            Ok(i) => i,
-            Err(_) => {
-                self.failed.insert(key);
-                return;
-            }
+        let img = img.and_then(|pixels| {
+            Ok(if self.gpu {
+                (None, vec![pixels.texture()])
+            } else {
+                (Some(ImageLevels::new(pixels.surface()?)), vec![])
+            })
+        });
+        let Ok((levels, textures)) = img else {
+            self.failed.insert(key);
+            return;
         };
         self.clock += 1;
-        let levels = ImageLevels::new(img);
-        self.bytes += levels.bytes();
-        if let Some(old) = self.entries.insert(
-            key,
-            Entry {
-                levels,
-                tier,
-                used: self.clock,
-            },
-        ) {
-            self.bytes -= old.levels.bytes()
+        let entry = Entry {
+            levels,
+            textures,
+            tier,
+            used: self.clock,
+        };
+        self.bytes += entry.bytes();
+        if let Some(old) = self.entries.insert(key, entry) {
+            self.bytes -= old.bytes()
         }
         self.trim();
     }
@@ -283,13 +335,14 @@ impl Cache {
                 break;
             }
             if let Some(e) = self.entries.remove(&k) {
-                self.bytes -= e.levels.bytes()
+                self.bytes -= e.bytes()
             }
         }
     }
     pub fn pump(&mut self) -> bool {
         let start = Instant::now();
         let mut changed = false;
+        let mut uploads = 0;
         while let Some((job, img)) = self
             .workers
             .as_ref()
@@ -301,10 +354,13 @@ impl Cache {
                 && !job.cancelled.load(Ordering::Relaxed)
                 && self.entries.get(&job.key).is_none_or(|e| e.tier < job.tier)
             {
+                if let (true, Ok(pixels)) = (self.gpu, &img) {
+                    uploads += pixels.bytes.len();
+                }
                 self.insert(job.key, job.tier, img);
             }
             changed = true;
-            if start.elapsed().as_millis() >= 3 {
+            if start.elapsed().as_millis() >= 3 || uploads >= UPLOAD_BYTES {
                 break;
             }
         }
@@ -358,19 +414,17 @@ impl Cache {
             .values()
             .any(|job| !job.cancelled.load(Ordering::Relaxed))
     }
+    pub fn waiting(&self) -> bool {
+        !self.pending.is_empty()
+    }
     pub fn settled(&self) -> bool {
         self.pending.is_empty() && self.failed.is_empty()
     }
     pub fn failed(&self, key: &str) -> bool {
         self.failed.contains(key)
     }
-    pub fn get(
-        &mut self,
-        root: &Storage,
-        key: &str,
-        target: f64,
-        ui: bool,
-    ) -> Option<&ImageSurface> {
+    /// Ask for enough detail, then return whatever is resident now.
+    fn fetch(&mut self, root: &Storage, key: &str, target: f64, ui: bool) -> Option<&mut Entry> {
         let tier = tier_for(target, ui);
         let resident = self.entries.get(key).map_or(0, |e| e.tier);
         if resident < tier && !self.failed.contains(key) {
@@ -383,10 +437,53 @@ impl Cache {
         self.clock += 1;
         let entry = self.entries.get_mut(key)?;
         entry.used = self.clock;
-        let old = entry.levels.bytes();
-        let index = entry.levels.prepare(target);
-        self.bytes += entry.levels.bytes() - old;
-        Some(entry.levels.at(index))
+        Some(entry)
+    }
+    pub fn get(
+        &mut self,
+        root: &Storage,
+        key: &str,
+        target: f64,
+        ui: bool,
+    ) -> Option<&ImageSurface> {
+        let gpu = self.gpu;
+        let entry = self.fetch(root, key, target, ui)?;
+        let old = entry.bytes();
+        if let (None, Some(full)) = (&entry.levels, entry.textures.first()) {
+            entry.levels = Some(ImageLevels::new(surface(full).ok()?));
+        }
+        if !gpu {
+            entry.textures.clear();
+        }
+        let index = entry.levels.as_mut()?.prepare(target);
+        let new = entry.bytes();
+        self.bytes = self.bytes + new - old;
+        Some(self.entries.get(key)?.levels.as_ref()?.at(index))
+    }
+    /// For the GTK renderer, which uploads the texture and keeps that copy in
+    /// video memory until the texture is dropped or has gone unused for a while.
+    pub fn texture(&mut self, root: &Storage, key: &str, target: f64) -> Option<gdk::Texture> {
+        let entry = self.fetch(root, key, target, true)?;
+        let old = entry.bytes();
+        if let Some(levels) = entry.levels.take()
+            && entry.textures.is_empty()
+        {
+            entry.textures.extend(upload(levels.into_full()).ok());
+        }
+        let mut level = 0;
+        while let Some(t) = entry.textures.get(level)
+            && oversized(t.width(), t.height(), target)
+        {
+            if level + 1 == entry.textures.len() {
+                let half = surface(t).and_then(|full| upload(halve(&full)?));
+                let Ok(half) = half else { break };
+                entry.textures.push(half);
+            }
+            level += 1;
+        }
+        let (new, texture) = (entry.bytes(), entry.textures.get(level).cloned());
+        self.bytes = self.bytes + new - old;
+        texture
     }
 }
 

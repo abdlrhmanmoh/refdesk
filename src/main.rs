@@ -7,6 +7,7 @@ mod headless;
 mod platform;
 mod project;
 mod render;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod ui;

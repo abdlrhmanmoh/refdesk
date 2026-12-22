@@ -4,6 +4,7 @@ use cairo::{Context, Format, ImageSurface};
 use gtk::pango;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+pub mod gpu;
 mod overview;
 pub use overview::Overview;
 
@@ -126,6 +127,23 @@ pub fn note_ink(color: &str) -> &'static str {
         "#ffffff"
     }
 }
+/// Bilinear filtering is good enough down to half size, but no further.
+pub fn oversized(w: i32, h: i32, target: f64) -> bool {
+    w.max(h) > 32 && w.max(h) as f64 >= target * 2.
+}
+pub fn halve(src: &ImageSurface) -> Result<ImageSurface> {
+    let (w, h) = (src.width(), src.height());
+    let (a, b) = ((w + 1) / 2, (h + 1) / 2);
+    let next = ImageSurface::create(Format::ARgb32, a, b)?;
+    let ctx = Context::new(&next)?;
+    ctx.scale(a as f64 / w as f64, b as f64 / h as f64);
+    ctx.set_source_surface(src, 0., 0.)?;
+    ctx.source().set_filter(cairo::Filter::Bilinear);
+    ctx.set_operator(cairo::Operator::Source);
+    ctx.paint()?;
+    drop(ctx);
+    Ok(next)
+}
 /// Lazily build a mip chain once per imported asset, not once per frame.
 /// Halving each axis costs at most about 1/3 extra pixel storage for typical images.
 pub struct ImageLevels(Vec<ImageSurface>);
@@ -135,6 +153,9 @@ impl ImageLevels {
     }
     pub fn at(&self, n: usize) -> &ImageSurface {
         &self.0[n]
+    }
+    pub fn into_full(mut self) -> ImageSurface {
+        self.0.swap_remove(0)
     }
     pub fn bytes(&self) -> usize {
         self.0
@@ -147,24 +168,11 @@ impl ImageLevels {
         loop {
             let src = &self.0[level];
             let (w, h) = (src.width(), src.height());
-            if w.max(h) <= 32 || (w.max(h) as f64) < target * 2. {
+            if !oversized(w, h, target) {
                 break;
             }
             if level + 1 == self.0.len() {
-                let (a, b) = ((w + 1) / 2, (h + 1) / 2);
-                let Ok(next) = ImageSurface::create(Format::ARgb32, a, b) else {
-                    break;
-                };
-                let Ok(ctx) = Context::new(&next) else { break };
-                ctx.scale(a as f64 / w as f64, b as f64 / h as f64);
-                if ctx.set_source_surface(src, 0., 0.).is_err() {
-                    break;
-                }
-                ctx.source().set_filter(cairo::Filter::Bilinear);
-                ctx.set_operator(cairo::Operator::Source);
-                if ctx.paint().is_err() {
-                    break;
-                }
+                let Ok(next) = halve(src) else { break };
                 self.0.push(next);
             }
             level += 1;
@@ -254,6 +262,14 @@ fn draw(c: &Context, i: &Item, surface: Option<&ImageSurface>, interactive: bool
 pub struct Overlays {
     pub grid: bool,
     pub selection: bool,
+    /// Device pixels per logical pixel, if the target does not know. GTK records
+    /// widget drawing at 1x and replays it at the scale of the monitor.
+    pub scale: f64,
+}
+impl Overlays {
+    fn pixel_ratio(self, c: &Context) -> f64 {
+        c.target().device_scale().0.max(self.scale)
+    }
 }
 pub fn canvas(c: &Context, b: &mut Board, s: Pt, view: View, overlays: Overlays) {
     scene(c, b, s, view, Pass::Canvas(overlays))
@@ -277,7 +293,7 @@ fn wanted(i: &Item, scale: f64) -> f64 {
     w.max(h) * scale
 }
 /// Show the whole image, dimmed outside the part that will be kept.
-pub fn cropping(c: &Context, b: &mut Board, s: Pt, view: View, id: u64, keep: Rect) {
+pub fn cropping(c: &Context, b: &mut Board, s: Pt, view: View, overlays: Overlays, id: u64, keep: Rect) {
     let Ok(n) = b.index(id) else { return };
     let mut item = b.doc.items[n].clone();
     if item.crop_to(None).is_err() {
@@ -286,7 +302,7 @@ pub fn cropping(c: &Context, b: &mut Board, s: Pt, view: View, id: u64, keep: Re
     let Shape::Image { asset, .. } = &item.shape else {
         return;
     };
-    let scale = view.zoom * c.target().device_scale().0;
+    let scale = view.zoom * overlays.pixel_ratio(c);
     let Some(img) = b.images.get(&b.storage, asset, wanted(&item, scale), true) else {
         return;
     };
@@ -347,6 +363,10 @@ pub fn marquee(c: &Context, [a, b]: Pt, [x, y]: Pt) {
     c.set_line_width(1.);
     let _ = c.stroke();
 }
+fn grid_step(zoom: f64) -> f64 {
+    let step = 26. * 2f64.powf(zoom.log2().fract());
+    if step < 19. { step * 2. } else { step }
+}
 enum Pass {
     Canvas(Overlays),
     Sample,
@@ -356,10 +376,13 @@ fn scene(c: &Context, b: &mut Board, s: Pt, view: View, pass: Pass) {
     // Only exports can block on image loading.
     let ui = !matches!(pass, Pass::Export(_));
     let sampling = matches!(pass, Pass::Sample);
-    let Overlays { grid, selection } = match pass {
+    let overlays = match pass {
         Pass::Canvas(o) => o,
         _ => Overlays::default(),
     };
+    let Overlays {
+        grid, selection, ..
+    } = overlays;
     let [w, h] = s;
     ink(c, BG);
     let _ = c.paint();
@@ -367,10 +390,9 @@ fn scene(c: &Context, b: &mut Board, s: Pt, view: View, pass: Pass) {
     c.set_line_cap(cairo::LineCap::Round);
     let [ox, oy] = view.screen([0., 0.], s);
     let z = view.zoom;
-    let pixel_ratio = c.target().device_scale().0;
+    let pixel_ratio = overlays.pixel_ratio(c);
     if grid {
-        let step = 26. * 2f64.powf(z.log2().fract());
-        let step = if step < 19. { step * 2. } else { step };
+        let step = grid_step(z);
         let mut x = ox.rem_euclid(step);
         ink(c, "#30333a");
         while x < w {

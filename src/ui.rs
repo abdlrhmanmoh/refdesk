@@ -1,6 +1,9 @@
 use crate::{arrange::How, board::*, bridge, platform, render};
 #[cfg(test)]
 mod bench;
+#[cfg(test)]
+mod gpu_tests;
+mod canvas;
 mod controls;
 mod dialogs;
 mod icons;
@@ -72,6 +75,12 @@ struct WheelZoom {
 }
 struct Workspace {
     overview: Option<render::Overview>,
+    layers: render::gpu::Layers,
+    /// The setting; `gpu_available` is whether GTK found a driver to draw with.
+    gpu: bool,
+    gpu_available: bool,
+    /// Device pixels per logical pixel of the window.
+    scale: f64,
     navigation: navigation::Navigation,
     wheel: Option<WheelZoom>,
     board: Board,
@@ -122,7 +131,9 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
     } else {
         crate::project::resume()?
     };
-    let state = Rc::new(RefCell::new(Workspace::start(board)?));
+    let mut workspace = Workspace::start(board)?;
+    workspace.gpu = crate::settings::load().gpu;
+    let state = Rc::new(RefCell::new(workspace));
     let app = gtk::Application::builder()
         .application_id("io.refdesk.Refdesk")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -130,13 +141,7 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
     let rx = RefCell::new(Some(rx));
     app.connect_activate(move |app| {
         let Some(rx) = rx.take() else { return };
-        let area = gtk::DrawingArea::builder()
-            .focusable(true)
-            .width_request(500)
-            .height_request(450)
-            .build();
-        let st = state.clone();
-        area.set_draw_func(move |_, c, w, h| st.borrow_mut().paint(c, [w as f64, h as f64]));
+        let area = canvas::new(&state);
         pointers(&area, &state);
 
         let win = gtk::ApplicationWindow::builder()
@@ -170,7 +175,7 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
                 return glib::ControlFlow::Break;
             };
             let mut u = st.borrow_mut();
-            if u.board.images.pump() | u.poll_import() | u.poll_saves() { area.queue_draw() }
+            if u.board.images.pump() | u.poll_import() | u.poll_saves() | u.layers.unsettled() { area.queue_draw() }
             controls.sync(&u);
             if u.toast
                 .as_ref()

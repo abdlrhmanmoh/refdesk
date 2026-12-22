@@ -39,6 +39,7 @@ pub enum Action {
     Save,
     Folder,
     Gray,
+    Gpu,
     Crop,
     SelectAll,
     Duplicate,
@@ -95,7 +96,7 @@ fn canvas_button(
 fn button(area: &gtk::DrawingArea, state: &Shared, a: Action, tip: &str) -> gtk::Button {
     let b = canvas_button(area, state, move |area, state| dispatch(area, state, a));
     identify(&b, tip);
-    if !matches!(a, Actual | Size | Import) {
+    if !matches!(a, Actual | Size | Import | Gpu) {
         b.set_child(Some(&icons::glyph(a)));
     }
     b
@@ -326,7 +327,11 @@ fn menu_button(pop: &gtk::Popover, tip: &str) -> gtk::MenuButton {
     menu.add_css_class("rd-menu");
     menu
 }
-fn project_menu(area: &gtk::DrawingArea, state: &Shared, title: &gtk::Label) -> gtk::MenuButton {
+fn project_menu(
+    area: &gtk::DrawingArea,
+    state: &Shared,
+    title: &gtk::Label,
+) -> (gtk::MenuButton, gtk::Button) {
     let list = gtk::Box::new(Vertical, 1);
     for (a, name, keys) in [
         (New, "New board…", "Ctrl Shift N"),
@@ -351,6 +356,10 @@ fn project_menu(area: &gtk::DrawingArea, state: &Shared, title: &gtk::Label) -> 
     let find = canvas_button(area, state, navigator::open);
     find.set_child(Some(&row("Navigate board…", "Ctrl F")));
     list.append(&find);
+    list.append(&gtk::Separator::new(Horizontal));
+    // Its on/off state is filled in by `sync`.
+    let gpu = button(area, state, Gpu, "GPU acceleration");
+    list.append(&gpu);
     let file = menu(area, state, &list, "Board menu");
     let name = gtk::Box::new(Horizontal, 8);
     let bytes = glib::Bytes::from_static(include_bytes!("../../assets/io.refdesk.Refdesk.svg"));
@@ -363,7 +372,7 @@ fn project_menu(area: &gtk::DrawingArea, state: &Shared, title: &gtk::Label) -> 
     name.append(title);
     name.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
     file.set_child(Some(&name));
-    file
+    (file, gpu)
 }
 fn shortcuts(area: &gtk::DrawingArea, state: &Shared) -> gtk::MenuButton {
     let list = gtk::Box::new(Vertical, 8);
@@ -417,6 +426,7 @@ pub struct Controls {
     canvas: gtk::DrawingArea,
     grid: gtk::Button,
     gray: gtk::Button,
+    gpu: gtk::Button,
     item_menus: [ItemMenu; 2],
     edit: gtk::MenuButton,
     zoom: gtk::Button,
@@ -436,6 +446,7 @@ struct DisplayState {
     weight: f64,
     grid: bool,
     gray: bool,
+    gpu: (bool, bool),
     cropping: bool,
     hidden: bool,
     editing: bool,
@@ -458,7 +469,8 @@ impl Controls {
             .ellipsize(pango::EllipsizeMode::End)
             .max_width_chars(20)
             .build();
-        header.pack_start(&project_menu(area, state, &title));
+        let (file, gpu) = project_menu(area, state, &title);
+        header.pack_start(&file);
         let history = gtk::Box::new(Horizontal, 1);
         let undo = make(Undo, "Undo   Ctrl Z");
         let redo = make(Redo, "Redo   Ctrl Shift Z");
@@ -579,6 +591,7 @@ impl Controls {
             canvas: area.clone(),
             grid,
             gray,
+            gpu,
             item_menus,
             edit,
             zoom,
@@ -616,6 +629,7 @@ impl Controls {
             weight: u.weight,
             grid: u.grid,
             gray: u.gray,
+            gpu: (u.gpu, u.gpu_available),
             cropping: u.cropping.is_some(),
             hidden: u.hidden,
             editing: u.editing.is_some(),
@@ -627,6 +641,18 @@ impl Controls {
             self.custom
                 .set_child(Some(&icons::custom_color(u.color.clone())));
             identify(&self.custom, &format!("Choose custom color…   {}", u.color));
+        }
+        if self.last.as_ref().is_none_or(|last| last.gpu != next.gpu) {
+            let state = match next.gpu {
+                (false, _) => "Off",
+                (true, true) => "On",
+                (true, false) => "On, no driver",
+            };
+            self.gpu.set_child(Some(&row("GPU acceleration", state)));
+            identify(&self.gpu, &format!("GPU acceleration: {state}"));
+            self.gpu.set_tooltip_text(Some(
+                "Draw images with the graphics card. Turn off if the board looks wrong.",
+            ));
         }
         self.last = Some(next);
         self.header.set_visible(!u.hidden);

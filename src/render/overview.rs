@@ -48,9 +48,15 @@ impl Overview {
         })
     }
 
-    pub fn pan(layer: &mut Option<Self>, c: &Context, b: &mut Board, screen: Pt) -> bool {
+    pub fn pan(
+        layer: &mut Option<Self>,
+        c: &Context,
+        b: &mut Board,
+        screen: Pt,
+        overlays: Overlays,
+    ) -> bool {
         let view = b.doc.view;
-        let scale = c.target().device_scale();
+        let scale = [overlays.pixel_ratio(c); 2].into();
         if b.doc.items.len() < MIN_ITEMS || !b.selection.is_empty() {
             *layer = None;
             return false;

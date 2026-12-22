@@ -22,13 +22,7 @@ fn studio() {
         .default_width(1280)
         .default_height(800)
         .build();
-    let area = gtk::DrawingArea::builder()
-        .focusable(true)
-        .width_request(500)
-        .height_request(450)
-        .build();
-    let st = state.clone();
-    area.set_draw_func(move |_, c, w, h| st.borrow_mut().paint(c, [w as f64, h as f64]));
+    let area = canvas::new(&state);
     let mut controls = Controls::attach(&win, &area, &state);
     pointers(&area, &state);
     keys(&area, &state, &controls.help);

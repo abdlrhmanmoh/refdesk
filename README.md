@@ -28,6 +28,8 @@ Press **Ctrl+F** or click the magnifying glass at the bottom. Type part of a fil
 
 A small spinner appears if visible references take more than a quarter second to load. You can keep navigating while detail arrives.
 
+Refdesk draws the board with your graphics card when it can. If images look wrong or the board flickers, open the board menu at the top left and turn off **GPU acceleration**. **On, no driver** means GTK found no usable graphics driver, so your processor does the drawing. The setting applies to this computer, not to a board.
+
 ## Study a reference
 
 | What you want to do | How |

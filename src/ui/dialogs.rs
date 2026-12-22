@@ -78,6 +78,7 @@ pub(super) fn switch_project(
     let mut next = Workspace::start(session)?;
     crate::project::remember(&next.board.root)?;
     next.board.screen = u.board.screen;
+    (next.gpu, next.gpu_available, next.scale) = (u.gpu, u.gpu_available, u.scale);
     if let Some(win) = area.root().and_downcast::<gtk::Window>() {
         let file = next.board.root.file_name().unwrap_or_default().to_string_lossy();
         win.set_title(Some(&format!("Refdesk — {file}")));

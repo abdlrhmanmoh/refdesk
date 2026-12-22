@@ -112,7 +112,8 @@ fn overview_matches_integer_pan_and_invalidates_on_edit() -> Result<()> {
         &mut layer,
         &Context::new(&cached)?,
         &mut b,
-        screen
+        screen,
+        Overlays::default()
     ));
     assert!(layer.is_some());
     b.doc.view.center[0] += 10.;
@@ -120,7 +121,8 @@ fn overview_matches_integer_pan_and_invalidates_on_edit() -> Result<()> {
         &mut layer,
         &Context::new(&cached)?,
         &mut b,
-        screen
+        screen,
+        Overlays::default()
     ));
     let view = b.doc.view;
     canvas(
@@ -138,7 +140,8 @@ fn overview_matches_integer_pan_and_invalidates_on_edit() -> Result<()> {
         &mut layer,
         &Context::new(&cached)?,
         &mut b,
-        screen
+        screen,
+        Overlays::default()
     ));
     assert!(layer.is_none());
     Ok(())

@@ -2,7 +2,7 @@
 
 [Artist guide](README.md) · [File format and offline reader](FORMAT.md) · [Roadmap](ROADMAP.md)
 
-Refdesk is a native Rust application using GTK 4.10+, Cairo and Pango. Python is only needed for the example scripts and benchmark fixtures.
+Refdesk is a native Rust application using GTK 4.10+, Cairo and Pango. GTK draws the board on the GPU where possible. Python is only needed for the example scripts and benchmark fixtures.
 
 ## Build and install on Linux
 
@@ -159,10 +159,34 @@ Use a fresh test directory and at least 500 images. The generator needs Pillow a
 - `stress_render` measures manifest open, thumbnail residency and CPU painting while panning at three zoom levels. The first ten frames at each zoom are warm-up, including any overview capture.
 - `stress_jump` starts loading a busy region, waits 16 ms, then jumps to a distant reference at 480 screen pixels. It reports when that reference first has pixels and when its 512-pixel tier arrives. It pumps results at roughly 1 ms intervals for measurement; GTK normally polls every 16 ms.
 
+- `gpu_benchmark` compares the GPU canvas with the Cairo one, including the replay, upload and drawing that GTK does afterwards. It needs a display but shows no window. Choose a renderer with `GSK_RENDERER=vulkan` or `gl` (`ngl` before GTK 4.18), and a smaller board with `REFDESK_STRESS_ITEMS=1000`.
+
+```sh
+GSK_RENDERER=gl REFDESK_STRESS_PROJECT=/tmp/refdesk-bench/Scale.refdesk \
+  cargo test --release gpu_benchmark -- --ignored --nocapture
+```
+
 These are not display or end-to-end input timings. Compare release builds on the same fixture. Production images, cold disks, the graphics backend and viewport size affect results.
+
+### How the board is drawn
+
+There are two paths, and they must look the same:
+
+- `render/gpu.rs` builds GTK render nodes for the window. Each image is a texture. Neighboring notes and ink are drawn by Cairo into layers, which are reused until an item or the zoom changes and capped at 192 MiB. While zooming, old layers are scaled and then redrawn after 120 ms. Above 1,000 visible images, the whole view becomes a single picture, because some OpenGL drivers are slow to switch textures.
+- `render::scene` draws everything with Cairo. Exports, headless mode, MCP views and the color picker always use it. The window uses it when **GPU acceleration** is off, when GTK has only its Cairo renderer, or when the layers would exceed their cap.
+
+The setting is stored in `settings.json` in the data directory. After changing how anything is drawn, compare both paths on each renderer:
+
+```sh
+for r in vulkan gl cairo; do
+  GSK_RENDERER=$r cargo test gpu_and_cairo -- --ignored --nocapture
+done
+```
+
+It needs a display but shows no window. Set `REFDESK_SAVE_FRAMES=1` to write both versions of every frame to `target/`. CI has no display and skips it.
 
 ### How interactive loading works
 
 The canvas culls by viewport before requesting pixels. On a cache miss it asks for a small preview first, then upgrades to the zoom level needed on screen (including display scale and crop). At the end of each frame it drops requests for images that moved off screen or no longer need that much detail. Already-running decodes may finish; their obsolete results are discarded. Recently used images stay cached for panning back. Exports and MCP snapshots do not wait for progressive previews.
 
-When panning a fully visible board of at least 500 images, Refdesk can slide a single raster until the drag ends. It falls back to normal drawing for annotations, selection, grid, cropping, pending loads or a clipped starting view. The raster is capped at 32 MiB. The decoded cache target (256 MiB) and in-flight pixel budget (128 MiB) are not process memory caps.
+Without the GPU, when panning a fully visible board of at least 500 images, Refdesk can slide a single raster until the drag ends. It falls back to normal drawing for annotations, selection, grid, cropping, pending loads or a clipped starting view. The raster is capped at 32 MiB. The decoded cache target (256 MiB) and in-flight pixel budget (128 MiB) are not process memory caps.
