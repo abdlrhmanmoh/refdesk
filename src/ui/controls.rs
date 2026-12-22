@@ -16,6 +16,8 @@ pub enum Tool {
     Arrow,
     BoxTool,
     Note,
+    Eraser,
+    Picker,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
@@ -61,16 +63,16 @@ fn identify(w: &impl IsA<gtk::Widget>, tip: &str) {
     w.as_ref()
         .update_property(&[gtk::accessible::Property::Label(tip)]);
 }
-fn button(area: &gtk::DrawingArea, state: &Shared, a: Action, tip: &str) -> gtk::Button {
+fn canvas_button(
+    area: &gtk::DrawingArea,
+    state: &Shared,
+    activate: impl Fn(&gtk::DrawingArea, &Shared) + 'static,
+) -> gtk::Button {
     let b = gtk::Button::builder()
         .focus_on_click(false)
         .valign(Align::Center)
         .build();
     b.add_css_class("rd-button");
-    identify(&b, tip);
-    if !matches!(a, Actual | Size | Import) {
-        b.set_child(Some(&icons::glyph(a)));
-    }
     let weak = area.downgrade();
     let st = state.clone();
     b.connect_clicked(move |b| {
@@ -85,10 +87,44 @@ fn button(area: &gtk::DrawingArea, state: &Shared, a: Action, tip: &str) -> gtk:
                 return;
             }
             area.grab_focus();
-            dispatch(&area, &st, a);
+            activate(&area, &st);
         }
     });
     b
+}
+fn button(area: &gtk::DrawingArea, state: &Shared, a: Action, tip: &str) -> gtk::Button {
+    let b = canvas_button(area, state, move |area, state| dispatch(area, state, a));
+    identify(&b, tip);
+    if !matches!(a, Actual | Size | Import) {
+        b.set_child(Some(&icons::glyph(a)));
+    }
+    b
+}
+// Only an accepted dialog writes the workspace. Updating the swatch in sync
+// never emits a color-change notification while the workspace is borrowed.
+fn choose_color(area: &gtk::DrawingArea, state: &Shared) {
+    let parent = area.root().and_downcast::<gtk::Window>();
+    let initial = gdk::RGBA::parse(&state.borrow().color).ok();
+    let dialog = gtk::ColorDialog::builder()
+        .title("Choose ink color")
+        .with_alpha(false)
+        .modal(true)
+        .build();
+    let state = state.clone();
+    let area = area.clone();
+    dialog.choose_rgba(
+        parent.as_ref(),
+        initial.as_ref(),
+        gio::Cancellable::NONE,
+        move |result| {
+            if let Ok(rgb) = result {
+                let [r, g, b] = [rgb.red(), rgb.green(), rgb.blue()]
+                    .map(|channel| (channel * 255.).round() as u8);
+                state.borrow_mut().color = format!("#{r:02x}{g:02x}{b:02x}");
+                area.queue_draw();
+            }
+        },
+    );
 }
 fn row(name: &str, keys: &str) -> gtk::Box {
     let r = gtk::Box::new(Horizontal, 32);
@@ -332,7 +368,9 @@ fn shortcuts(area: &gtk::DrawingArea, state: &Shared) -> gtk::MenuButton {
     for (name, keys) in [
         ("Select / pan", "V / H"),
         ("Pencil / arrow / rectangle / note", "P / A / R / N"),
+        ("Eraser / color picker", "E / I"),
         ("Select several", "Drag or Shift click"),
+        ("Move without snapping", "Ctrl + drag"),
         ("Select all / duplicate", "Ctrl A / Ctrl D"),
         ("Tidy selection into rows", "Ctrl P"),
         ("Crop image", "C"),
@@ -365,6 +403,7 @@ pub struct Controls {
     tools: Vec<(Tool, gtk::Button)>,
     palette: gtk::Box,
     swatches: Vec<gtk::Button>,
+    custom: gtk::Button,
     size: gtk::Button,
     status: gtk::Label,
     canvas: gtk::DrawingArea,
@@ -385,7 +424,7 @@ struct DisplayState {
     width: i32,
     zoom: f64,
     tool: Tool,
-    color: usize,
+    color: String,
     weight: f64,
     grid: bool,
     gray: bool,
@@ -429,8 +468,10 @@ impl Controls {
             (Arrow, "Arrow   A"),
             (BoxTool, "Rectangle   R"),
             (Note, "Note   N"),
+            (Eraser, "Eraser   E"),
+            (Picker, "Color picker   I"),
         ] {
-            if t == Pen {
+            if matches!(t, Pen | Eraser) {
                 strip.append(&separator());
             }
             let b = make(Pick(t), tip);
@@ -466,6 +507,8 @@ impl Controls {
             palette.append(&b);
             swatches.push(b);
         }
+        let custom = canvas_button(area, state, choose_color);
+        palette.append(&custom);
         let size = make(Size, "Cycle size");
         palette.append(&size);
         footer.append(&palette);
@@ -512,6 +555,7 @@ impl Controls {
             tools,
             palette,
             swatches,
+            custom,
             size,
             status,
             canvas: area.clone(),
@@ -536,7 +580,7 @@ impl Controls {
             width,
             zoom: b.doc.view.zoom,
             tool: u.tool,
-            color: u.color,
+            color: u.color.clone(),
             weight: u.weight,
             grid: u.grid,
             gray: u.gray,
@@ -547,6 +591,11 @@ impl Controls {
         if self.last.as_ref() == Some(&next) {
             return;
         }
+        if self.last.as_ref().is_none_or(|last| last.color != u.color) {
+            self.custom
+                .set_child(Some(&icons::custom_color(u.color.clone())));
+            identify(&self.custom, &format!("Choose custom color…   {}", u.color));
+        }
         self.last = Some(next);
         self.header.set_visible(!u.hidden);
         self.footer.set_visible(!u.hidden);
@@ -555,8 +604,10 @@ impl Controls {
             .set_text(file.strip_suffix(".refdesk").unwrap_or(&file));
         if width < 750 {
             self.header.add_css_class("compact");
+            self.footer.add_css_class("compact");
         } else {
             self.header.remove_css_class("compact");
+            self.footer.remove_css_class("compact");
         }
         self.title.set_visible(width >= 650);
         self.history.set_visible(width >= 750);
@@ -586,7 +637,7 @@ impl Controls {
             choose(b, *t == u.tool);
         }
         for (i, b) in self.swatches.iter().enumerate() {
-            choose(b, i == u.color);
+            choose(b, COLORS[i] == u.color);
         }
         choose(&self.grid, u.grid);
         choose(&self.gray, u.gray);
@@ -595,13 +646,16 @@ impl Controls {
         } else {
             self.canvas.remove_css_class("gray");
         }
-        let drawing = !matches!(u.tool, Tool::Select | Tool::Pan);
+        let drawing = matches!(u.tool, Tool::Pen | Tool::Arrow | Tool::BoxTool | Tool::Note);
         self.palette.set_visible(drawing);
         for m in &self.item_menus {
             m.update(b);
         }
-        self.edit
-            .set_visible(!drawing && !b.selection.is_empty() && u.cropping.is_none());
+        self.edit.set_visible(
+            matches!(u.tool, Tool::Select | Tool::Pan)
+                && !b.selection.is_empty()
+                && u.cropping.is_none(),
+        );
         self.status.set_visible(!drawing || width > 540);
         self.size.set_label(&format!("{} px", u.size()));
         self.size.set_visible(drawing);
@@ -616,6 +670,10 @@ impl Controls {
             platform::keys("Ctrl Enter to finish    /    Esc to cancel")
         } else if u.cropping.is_some() {
             "Drag the edges    /    Enter to crop    /    Esc to cancel".into()
+        } else if u.tool == Tool::Eraser {
+            "Erase whole strokes, rectangles or arrows".into()
+        } else if u.tool == Tool::Picker {
+            "Click to sample the original color".into()
         } else if drawing {
             String::new()
         } else if b.selection.len() > 1 {

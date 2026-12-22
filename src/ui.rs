@@ -5,6 +5,7 @@ mod controls;
 mod dialogs;
 mod icons;
 mod input;
+mod snap;
 mod welcome;
 mod workspace;
 use Action::*;
@@ -29,11 +30,14 @@ enum Handle {
     Height,
     Corner,
 }
+/// Radius in logical screen pixels at every zoom level.
+const ERASER_RADIUS: f64 = 7.;
 enum Drag {
     Pan(View, Pt),
     Move {
         items: Vec<usize>,
         handle: Handle,
+        guides: snap::Guides,
         from: Pt,
         /// Pressed inside a larger selection: without a drag, select just this.
         click: Option<u64>,
@@ -50,6 +54,7 @@ enum Drag {
     },
     Note(Pt),
     Draw(Pt),
+    Erase(Pt),
 }
 /// Crop in progress, in board coordinates. The document changes on finish.
 struct Cropping {
@@ -72,7 +77,8 @@ struct Workspace {
     gray: bool,
     cropping: Option<Cropping>,
     tool: Tool,
-    color: usize,
+    after_pick: Tool,
+    color: String,
     weight: f64,
     space: bool,
     drag: Option<Drag>,

@@ -138,7 +138,7 @@ pub(super) fn begin(area: &gtk::DrawingArea, state: &Shared, id: Option<u64>, re
             let manual = (h * z >= 8.).then_some(h);
             (
                 [x, y, width, h.max(size * 3.)],
-                COLORS[u.color].to_string(),
+                u.color.clone(),
                 size,
                 manual,
                 String::new(),

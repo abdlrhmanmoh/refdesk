@@ -4,11 +4,31 @@ use crate::render::{dot, ink, line, round};
 use Tool::*;
 use cairo::Context;
 
-pub fn glyph(a: Action) -> gtk::DrawingArea {
-    let g = gtk::DrawingArea::builder()
+fn canvas() -> gtk::DrawingArea {
+    gtk::DrawingArea::builder()
         .content_width(24)
         .content_height(24)
-        .build();
+        .build()
+}
+pub fn custom_color(color: String) -> gtk::DrawingArea {
+    let g = canvas();
+    g.set_draw_func(move |_, c, w, h| {
+        let (x, y) = ((w / 2) as f64, (h / 2) as f64);
+        if !COLORS.contains(&color.as_str()) {
+            round(c, [x - 10., y - 10., 20., 20.], 5.);
+            ink(c, "#f1efe9");
+            c.set_line_width(1.5);
+            let _ = c.stroke();
+        }
+        render::fill(c, [x - 8., y - 8., 16., 16.], 3., &color);
+        let contrast = render::note_ink(&color);
+        line(c, &[[x - 4., y], [x + 4., y]], 2., contrast);
+        line(c, &[[x, y - 4.], [x, y + 4.]], 2., contrast);
+    });
+    g
+}
+pub fn glyph(a: Action) -> gtk::DrawingArea {
+    let g = canvas();
     g.set_draw_func(move |widget, c, w, h| {
         c.set_line_join(cairo::LineJoin::Round);
         c.set_line_cap(cairo::LineCap::Round);
@@ -96,6 +116,38 @@ fn icon(c: &Context, a: Action, [x, y]: Pt, col: &str) {
             ]);
             l(&[[14., 20.], [14., 14.], [20., 14.]]);
             l(&[[8., 9.], [15., 9.]])
+        }
+        Pick(Eraser) => {
+            l(&[
+                [3., 13.],
+                [12., 4.],
+                [14., 4.],
+                [20., 10.],
+                [20., 12.],
+                [12., 20.],
+                [8., 20.],
+                [3., 15.],
+                [3., 13.],
+            ]);
+            l(&[[7., 9.], [15., 17.]]);
+            l(&[[12., 20.], [21., 20.]])
+        }
+        Pick(Picker) => {
+            l(&[
+                [12., 8.],
+                [4., 16.],
+                [4., 18.],
+                [3., 21.],
+                [6., 20.],
+                [8., 20.],
+                [16., 12.],
+            ]);
+            l(&[[10., 6.], [18., 14.]]);
+            c.move_to(12., 8.);
+            c.line_to(16., 4.);
+            c.curve_to(19., 1., 23., 5., 20., 8.);
+            c.line_to(16., 12.);
+            let _ = c.fill();
         }
         Undo | Redo => {
             if a == Redo {

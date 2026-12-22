@@ -23,8 +23,8 @@ fn workspace(rects: &[Rect]) -> (tempfile::TempDir, Workspace) {
 fn drag(u: &mut Workspace, from: Pt, to: Pt, add: bool) {
     let s = |p: Pt| [p[0] + 500., p[1] + 500.];
     u.press(s(from), false, false, add);
-    u.motion(s([(from[0] + to[0]) / 2., (from[1] + to[1]) / 2.]));
-    u.motion(s(to));
+    u.motion(s([(from[0] + to[0]) / 2., (from[1] + to[1]) / 2.]), false);
+    u.motion(s(to), false);
     u.release(false).unwrap();
 }
 fn corners(u: &Workspace) -> Vec<Pt> {
@@ -69,6 +69,65 @@ fn a_group_moves_and_scales_as_one_undo_step() {
     assert_eq!(items[1].bounds, [200., 0., 160., 120.]);
     assert_eq!(items[2].bounds, ROW[2]);
 }
+fn guides(u: &Workspace) -> snap::Guides {
+    let Some(Drag::Move { guides, .. }) = u.drag else {
+        panic!("not moving a selection");
+    };
+    guides
+}
+#[test]
+fn moving_a_group_snaps_its_outer_edges_as_one_edit() {
+    let (_t, mut u) = workspace(&ROW);
+    u.board.selection = vec![1, 2];
+    u.press([510., 510.], false, false, false);
+    u.motion([628., 568.], false);
+    assert_eq!(corners(&u), [[120., 60.], [220., 60.], [300., 0.]]);
+    assert_eq!(
+        guides(&u),
+        [
+            Some([[300., 0.], [300., 120.]]),
+            Some([[120., 60.], [380., 60.]])
+        ]
+    );
+    // Releasing the modifier without moving the pointer restores both snaps.
+    u.motion([628., 568.], true);
+    assert_eq!(guides(&u), [None; 2]);
+    assert_eq!(corners(&u)[0], [118., 58.]);
+    u.motion([628., 568.], false);
+    u.release(false).unwrap();
+    assert!(u.drag.is_none());
+    assert_eq!(corners(&u)[0], [120., 60.]);
+    u.board.history(false).unwrap();
+    assert_eq!(corners(&u), [[0., 0.], [100., 0.], [300., 0.]]);
+}
+#[test]
+fn centers_snap_independently_with_a_screen_pixel_tolerance() {
+    let (_t, mut u) = workspace(&[ROW[0], [150., 100., 120., 100.]]);
+    u.board.doc.view.zoom = 2.;
+    u.press([520., 520.], false, false, false);
+    // Center is four screen pixels from the target on both axes.
+    u.motion([864., 756.], false);
+    assert_eq!(corners(&u)[0], [170., 120.]);
+    // Six pixels away on x: only the horizontal guide remains.
+    u.motion([866., 756.], false);
+    assert_eq!(corners(&u)[0], [173., 120.]);
+    assert_eq!(guides(&u), [None, Some([[150., 150.], [270., 150.]])]);
+    u.release(true).unwrap();
+    assert_eq!(corners(&u)[0], [0., 0.]);
+    assert_eq!(u.board.doc.revision, 1);
+}
+#[test]
+fn snapping_ignores_clicks_selected_items_and_offscreen_targets() {
+    let (_t, mut u) = workspace(&[ROW[0], [83., 3., 80., 60.], [42., 600., 80., 60.]]);
+    drag(&mut u, [10., 10.], [10., 10.], false);
+    assert_eq!(u.board.doc.revision, 1);
+    u.board.selection = vec![1, 2];
+    u.press([510., 510.], false, false, false);
+    // The group's left edge is near an offscreen item, its top near its old top.
+    u.motion([550., 512.], false);
+    assert_eq!(guides(&u), [None; 2]);
+    assert_eq!(corners(&u)[0], [40., 2.]);
+}
 #[test]
 fn selected_items_keep_their_order_when_sent_back() {
     let (_t, mut u) = workspace(&ROW);
@@ -101,6 +160,122 @@ fn cropping_by_dragging_an_edge_can_be_cancelled_or_applied() {
     u.action(Crop).unwrap();
     assert_eq!(u.cropping.as_ref().unwrap().full[2], 200.);
     drop(dir);
+}
+#[test]
+fn eraser_sweeps_are_atomic_and_spare_notes_and_images() {
+    let (_t, mut u) = image();
+    u.board
+        .edit(vec![
+            Op::Note {
+                x: 0.,
+                y: 0.,
+                text: "Keep".into(),
+                width: Some(100.),
+                height: Some(60.),
+                color: CORAL.into(),
+                size: 10.,
+            },
+            Op::Stroke {
+                points: vec![[20., 5.], [20., 55.]],
+                color: CORAL.into(),
+                size: 2.,
+            },
+            Op::Arrow {
+                points: [[60., 5.], [60., 55.]],
+                color: CORAL.into(),
+                size: 2.,
+            },
+            Op::Rect {
+                bounds: [110., 5., 60., 50.],
+                color: CORAL.into(),
+                size: 2.,
+            },
+        ])
+        .unwrap();
+    let original = u.board.doc.items.clone();
+    let revision = u.board.doc.revision;
+    u.action(Pick(Tool::Eraser)).unwrap();
+    // A single motion crosses three annotations without landing on any.
+    u.press([500., 530.], false, false, false);
+    u.motion([690., 530.], false);
+    assert_eq!(u.board.doc.items, original[..2]);
+    u.release(false).unwrap();
+    assert_eq!(u.board.doc.revision, revision + 1);
+    drag(&mut u, [0., 30.], [190., 30.], false);
+    assert_eq!(
+        u.board.doc.revision,
+        revision + 1,
+        "empty sweep is not an edit"
+    );
+    u.action(Undo).unwrap();
+    assert_eq!(u.board.doc.items, original);
+    u.press([520., 530.], false, false, false);
+    assert_eq!(u.board.doc.items.len(), 4, "a tap erases immediately");
+    u.release(true).unwrap();
+    assert_eq!(u.board.doc.items, original);
+    u.action(Redo).unwrap();
+    assert_eq!(u.board.doc.items, original[..2]);
+}
+#[test]
+fn eraser_radius_stays_in_screen_pixels() {
+    let (_t, mut u) = workspace(&[]);
+    u.board
+        .edit(vec![Op::Stroke {
+            points: vec![[0., 0.]],
+            color: CORAL.into(),
+            size: 1.,
+        }])
+        .unwrap();
+    u.action(Pick(Tool::Eraser)).unwrap();
+    for zoom in [0.5, 2.] {
+        u.board.doc.view.zoom = zoom;
+        u.press([500. + ERASER_RADIUS + 2., 500.], false, false, false);
+        u.release(false).unwrap();
+        assert_eq!(u.board.doc.items.len(), 1);
+        u.press([500. + ERASER_RADIUS - 1., 500.], false, false, false);
+        assert!(u.board.doc.items.is_empty());
+        u.release(true).unwrap();
+    }
+}
+#[test]
+fn picker_resumes_drawing_in_sampled_color_without_a_history_step() {
+    let (_t, mut u) = workspace(&[]);
+    u.board
+        .edit(vec![Op::Stroke {
+            points: vec![[0., 0.], [100., 0.]],
+            color: "#1267da".into(),
+            size: 10.,
+        }])
+        .unwrap();
+    u.action(Pick(Tool::Arrow)).unwrap();
+    u.action(Pick(Tool::Picker)).unwrap();
+    u.action(Gray).unwrap();
+    u.action(Grid).unwrap();
+    drag(&mut u, [40., 0.], [40., 0.], false);
+    assert_eq!(u.color, "#1267da");
+    assert_eq!(u.tool, Tool::Arrow);
+    assert_eq!(u.board.doc.revision, 1);
+    drag(&mut u, [30., 30.], [70., 80.], false);
+    assert_eq!(u.board.doc.items[1].color, "#1267da");
+    assert!(matches!(u.board.doc.items[1].shape, Shape::Arrow { .. }));
+    u.action(Color(1)).unwrap();
+    assert_eq!(u.color, COLORS[1]);
+    u.action(Undo).unwrap();
+    assert_eq!(u.board.doc.items.len(), 1);
+}
+#[test]
+fn picker_defaults_to_pencil_and_pan_does_not_sample() {
+    let (_t, mut u) = workspace(&[]);
+    u.action(Pick(Tool::Picker)).unwrap();
+    u.press([500., 500.], true, false, false);
+    u.motion([530., 530.], false);
+    u.release(false).unwrap();
+    assert_eq!(u.tool, Tool::Picker);
+    assert_eq!(u.color, CORAL);
+    drag(&mut u, [10., 10.], [10., 10.], false);
+    assert_eq!(u.color, BG);
+    assert_eq!(u.tool, Tool::Pen);
+    assert!(u.board.doc.items.is_empty());
 }
 fn image() -> (tempfile::TempDir, Workspace) {
     let (dir, mut u) = workspace(&[]);

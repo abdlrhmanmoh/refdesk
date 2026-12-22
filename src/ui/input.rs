@@ -6,6 +6,24 @@ pub(super) fn keys(area: &gtk::DrawingArea, state: &Shared, help: &gtk::MenuButt
     use gdk::Key as K;
     let ctl = gtk::EventControllerKey::new();
     let st = state.clone();
+    let weak = area.downgrade();
+    ctl.connect_modifiers(move |_, mods| {
+        // Toggle snapping even when the pointer is stationary.
+        let mut u = st.borrow_mut();
+        if matches!(
+            u.drag,
+            Some(Drag::Move {
+                handle: Handle::Body,
+                ..
+            })
+        ) {
+            let p = u.pointer;
+            u.motion(p, platform::command(mods));
+            weak.upgrade().unwrap().queue_draw();
+        }
+        glib::Propagation::Proceed
+    });
+    let st = state.clone();
     ctl.connect_key_released(move |_, k, _, _| {
         if k == K::space {
             st.borrow_mut().space = false
@@ -90,6 +108,8 @@ pub(super) fn keys(area: &gtk::DrawingArea, state: &Shared, help: &gtk::MenuButt
                 K::Return | K::KP_Enter if u.cropping.is_some() => Some(Crop),
                 K::_1 | K::KP_1 => Some(Actual),
                 K::p => Some(Pick(Tool::Pen)),
+                K::e => Some(Pick(Tool::Eraser)),
+                K::i => Some(Pick(Tool::Picker)),
                 K::v => Some(Pick(Tool::Select)),
                 K::h => Some(Pick(Tool::Pan)),
                 K::a => Some(Pick(Tool::Arrow)),
@@ -120,15 +140,36 @@ pub(super) fn keys(area: &gtk::DrawingArea, state: &Shared, help: &gtk::MenuButt
     });
     area.add_controller(ctl);
 }
+/// Show the exact brush footprint without repainting the board on every hover.
+fn eraser_cursor() -> gdk::Cursor {
+    let center = ERASER_RADIUS as i32 + 2;
+    let side = 2 * center + 1;
+    let ring = image::RgbaImage::from_fn(side as u32, side as u32, |x, y| {
+        let d = dist([x as f64, y as f64], [center as f64; 2]);
+        let edge = (d - ERASER_RADIUS).abs();
+        let white = ((1. - edge) * 255.) as u8;
+        let alpha = ((2. - edge) * 255.) as u8;
+        image::Rgba([white, white, white, alpha])
+    });
+    let texture = gdk::MemoryTexture::new(
+        side,
+        side,
+        gdk::MemoryFormat::R8g8b8a8,
+        &glib::Bytes::from_owned(ring.into_raw()),
+        side as usize * 4,
+    );
+    gdk::Cursor::from_texture(&texture, center, center, None)
+}
 pub(super) fn pointers(area: &gtk::DrawingArea, state: &Shared) {
+    let eraser = eraser_cursor();
     let motion = gtk::EventControllerMotion::new();
     let st = state.clone();
     let weak = area.downgrade();
-    motion.connect_motion(move |_, x, y| {
+    motion.connect_motion(move |ctl, x, y| {
         let area = weak.upgrade().unwrap();
         let mut u = st.borrow_mut();
         let redraw = u.drag.is_some();
-        u.motion([x, y]);
+        u.motion([x, y], platform::command(ctl.current_event_state()));
         let cursor = if u.space || u.tool == Tool::Pan {
             "grab"
         } else if u.cropping.is_some() {
@@ -152,7 +193,11 @@ pub(super) fn pointers(area: &gtk::DrawingArea, state: &Shared) {
         } else {
             "crosshair"
         };
-        if area.cursor().and_then(|c| c.name()).as_deref() != Some(cursor) {
+        if u.tool == Tool::Eraser && !u.space {
+            if area.cursor().as_ref() != Some(&eraser) {
+                area.set_cursor(Some(&eraser));
+            }
+        } else if area.cursor().and_then(|c| c.name()).as_deref() != Some(cursor) {
             area.set_cursor_from_name(Some(cursor));
         }
         if redraw {
@@ -187,9 +232,9 @@ pub(super) fn pointers(area: &gtk::DrawingArea, state: &Shared) {
     });
     let weak = area.downgrade();
     let st = state.clone();
-    click.connect_released(move |_, _, x, y| {
+    click.connect_released(move |ctl, _, x, y| {
         let mut u = st.borrow_mut();
-        u.motion([x, y]);
+        u.motion([x, y], platform::command(ctl.current_event_state()));
         let area = weak.upgrade().unwrap();
         if let Some(Drag::Note([l, t])) = u.drag {
             let [a, b] = u.board.doc.view.world([x, y], u.board.screen);
@@ -208,8 +253,12 @@ pub(super) fn pointers(area: &gtk::DrawingArea, state: &Shared) {
         area.queue_draw()
     });
     let st = state.clone();
+    let weak = area.downgrade();
     click.connect_cancel(move |_, _| {
         let _ = st.borrow_mut().release(true);
+        if let Some(area) = weak.upgrade() {
+            area.queue_draw();
+        }
     });
     area.add_controller(click);
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);

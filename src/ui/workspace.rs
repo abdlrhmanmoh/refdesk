@@ -14,7 +14,8 @@ impl Workspace {
             cropping: None,
             wheel: None,
             tool: Tool::Select,
-            color: 0,
+            after_pick: Tool::Pen,
+            color: CORAL.into(),
             weight: 3.,
             space: false,
             drag: None,
@@ -52,6 +53,11 @@ impl Workspace {
         if let Some(k) = &self.cropping {
             render::cropping(c, b, s, v, k.id, k.keep);
         }
+        if let Some(Drag::Move { ref guides, .. }) = self.drag {
+            for &[a, b] in guides.iter().flatten() {
+                render::guide(c, v.screen(a, s), v.screen(b, s));
+            }
+        }
         if let Some(Drag::Marquee { from, .. }) = self.drag {
             render::marquee(c, v.screen(from, s), self.pointer);
         }
@@ -67,7 +73,7 @@ impl Workspace {
             let [a, d] = self.pointer;
             if (a - x).abs() + (d - y).abs() > 6. {
                 c.rectangle(x, y, a - x, d - y);
-                render::ink(c, COLORS[self.color]);
+                render::ink(c, &self.color);
                 c.set_line_width(2.);
                 let _ = c.stroke();
             }
@@ -85,6 +91,12 @@ impl Workspace {
         let b = &mut self.board;
         match a {
             Pick(t) => {
+                if t == Tool::Picker && self.tool != Tool::Picker {
+                    self.after_pick = match self.tool {
+                        Tool::Arrow | Tool::BoxTool | Tool::Note => self.tool,
+                        _ => Tool::Pen,
+                    };
+                }
                 self.tool = t;
                 b.selection.clear()
             }
@@ -97,7 +109,7 @@ impl Workspace {
                 let center = b.screen.map(|n| n / 2.);
                 self.zoom(center, k)
             }
-            Color(i) => self.color = i,
+            Color(i) => self.color = COLORS[i].into(),
             Size => {
                 self.weight = match self.weight as i32 {
                     1 => 3.,
@@ -282,20 +294,37 @@ impl Workspace {
         if self.tool == Tool::Select {
             return self.pick(p, q, double, add);
         }
+        if self.tool == Tool::Picker {
+            match render::sample(&mut self.board, p) {
+                Ok(color) => {
+                    self.show(format!("Picked {color}"));
+                    self.color = color;
+                    self.tool = self.after_pick;
+                }
+                Err(e) => self.show(e.to_string()),
+            }
+            return None;
+        }
         let b = &mut self.board;
         self.before = b.doc.items.clone();
         b.selection.clear();
+        if self.tool == Tool::Eraser {
+            self.drag = Some(Drag::Erase(q));
+            self.motion(p, false);
+            return None;
+        }
         let id = b.alloc();
         let shape = match self.tool {
             Tool::Pen => Shape::Stroke { points: vec![q] },
             Tool::Arrow => Shape::Arrow { points: [q, q] },
-            _ => Shape::Rect,
+            Tool::BoxTool => Shape::Rect,
+            _ => unreachable!("only drawing tools create marks"),
         };
         b.doc.items.push(Item {
             id,
             bounds: [x, y, 0., 0.],
             shape,
-            color: COLORS[self.color].into(),
+            color: self.color.clone(),
             size: (self.weight / v.zoom).clamp(0.05, 1000.),
         });
         self.drag = Some(Drag::Draw(q));
@@ -344,24 +373,25 @@ impl Workspace {
             }
         }
         self.before = b.doc.items.clone();
+        self.pointer = p;
         self.drag = Some(Drag::Move {
             items: b.chosen(),
+            guides: [None; 2],
             handle: handle.unwrap_or(Handle::Body),
             from: q,
             click,
         });
         None
     }
-    pub(super) fn motion(&mut self, p: Pt) {
+    pub(super) fn motion(&mut self, p: Pt, free: bool) {
         self.pointer = p;
-        // Taken out so the drag can be read while the board changes.
-        let Some(drag) = self.drag.take() else {
+        let Some(mut drag) = self.drag.take() else {
             return;
         };
-        self.follow(&drag, p);
+        self.follow(&mut drag, p, free);
         self.drag = Some(drag);
     }
-    fn follow(&mut self, drag: &Drag, p: Pt) {
+    fn follow(&mut self, drag: &mut Drag, p: Pt, free: bool) {
         let b = &mut self.board;
         let v = b.doc.view;
         let q = v.world(p, b.screen);
@@ -424,6 +454,7 @@ impl Workspace {
             }
             Drag::Move {
                 ref items,
+                ref mut guides,
                 handle,
                 from,
                 ..
@@ -448,8 +479,14 @@ impl Workspace {
                     return;
                 };
                 let (dx, dy) = (x - from[0], y - from[1]);
+                *guides = [None; 2];
                 let (k, dx, dy) = if handle == Handle::Body {
-                    (1., dx, dy)
+                    // Always measure from the press, never from the last snapped position.
+                    let mut shift = [0.; 2];
+                    if !free && !self.hidden && dist(q, from) * v.zoom >= 3. {
+                        (shift, *guides) = snap::align(b, items, [l + dx, t + dy, w, h]);
+                    }
+                    (1., dx + shift[0], dy + shift[1])
                 } else {
                     let k = 1. + (dx * w + dy * h) / (w * w + h * h).max(1e-6);
                     (k.clamp(0.02, 100.), 0., 0.)
@@ -459,7 +496,11 @@ impl Workspace {
                     .map(|&n| {
                         let mut i = before[n].clone();
                         let [ix, iy, ..] = i.bounds;
-                        i.transform(l + dx + (ix - l) * k, t + dy + (iy - t) * k, k);
+                        if handle == Handle::Body {
+                            i.transform(ix + dx, iy + dy, 1.);
+                        } else {
+                            i.transform(l + (ix - l) * k, t + (iy - t) * k, k);
+                        }
                         i
                     })
                     .collect();
@@ -468,7 +509,14 @@ impl Workspace {
                     for (&n, i) in items.iter().zip(moved) {
                         b.doc.items[n] = i
                     }
+                } else {
+                    *guides = [None; 2];
                 }
+            }
+            Drag::Erase(ref mut last) => {
+                let radius = ERASER_RADIUS / v.zoom;
+                b.doc.items.retain(|i| !i.erased_by(*last, q, radius));
+                *last = q;
             }
             Drag::Draw(a) => {
                 let i = b.doc.items.last_mut().unwrap();
@@ -536,6 +584,9 @@ impl Workspace {
         }
         if cancel {
             b.doc.items = prev;
+            return Ok(());
+        }
+        if matches!(d, Drag::Erase(_)) && prev.len() == b.doc.items.len() {
             return Ok(());
         }
         if matches!(d, Drag::Draw(_)) {

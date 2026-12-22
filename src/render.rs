@@ -241,23 +241,32 @@ fn draw(c: &Context, i: &Item, surface: Option<&ImageSurface>, interactive: bool
         }
         Shape::Arrow { points } => {
             line(c, points, s, col);
-            let [a, b] = *points;
-            let ang = (b[1] - a[1]).atan2(b[0] - a[0]);
-            let len = (s * 4.5).min(dist(a, b) * 0.55);
-            let wing = |v: f64| [b[0] - len * v.cos(), b[1] - len * v.sin()];
-            line(c, &[wing(ang - 0.55), b, wing(ang + 0.55)], s, col)
+            line(c, &arrow_head(*points, s), s, col)
         }
     }
     let _ = c.restore();
 }
 /// What the window shows on top of the board itself. Exports use none of it.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct Overlays {
     pub grid: bool,
     pub selection: bool,
 }
 pub fn canvas(c: &Context, b: &mut Board, s: Pt, view: View, overlays: Overlays) {
-    scene(c, b, s, view, Some(overlays), None)
+    scene(c, b, s, view, Pass::Canvas(overlays))
+}
+/// Render just the logical pixel under the pointer, before GTK effects or overlays.
+pub fn sample(b: &mut Board, p: Pt) -> Result<String> {
+    let mut view = b.doc.view;
+    view.center = view.world(p.map(|v| v.floor() + 0.5), b.screen);
+    let mut surface = ImageSurface::create(Format::ARgb32, 1, 1)?;
+    let c = Context::new(&surface)?;
+    scene(&c, b, [1., 1.], view, Pass::Sample);
+    c.status()?;
+    drop(c);
+    let pixel = u32::from_ne_bytes(surface.data()?[..4].try_into()?);
+    anyhow::ensure!(pixel >> 24 == 255, "Image unavailable or still loading");
+    Ok(format!("#{:06x}", pixel & 0xffffff))
 }
 /// Resolution needed for an image; a crop still decodes the whole file.
 fn wanted(i: &Item, scale: f64) -> f64 {
@@ -309,6 +318,24 @@ pub fn cropping(c: &Context, b: &mut Board, s: Pt, view: View, id: u64, keep: Re
         fill(c, [x + w * u - 4., y + h * v - 4., 8., 8.], 1.5, "#f4f4f1");
     }
 }
+/// A dark halo keeps the alignment line visible over light references.
+pub fn guide(c: &Context, start: Pt, end: Pt) {
+    let [x, y] = start.map(|p| p.floor() + 0.5);
+    let [r, b] = end.map(|p| p.floor() + 0.5);
+    if x == r {
+        c.move_to(x, y - 6.);
+        c.line_to(x, b + 6.);
+    } else {
+        c.move_to(x - 6., y);
+        c.line_to(r + 6., y);
+    }
+    c.set_source_rgba(0., 0., 0., 0.45);
+    c.set_line_width(3.);
+    let _ = c.stroke_preserve();
+    ink(c, "#68e1ff");
+    c.set_line_width(1.);
+    let _ = c.stroke();
+}
 pub fn marquee(c: &Context, [a, b]: Pt, [x, y]: Pt) {
     c.rectangle(a.min(x), b.min(y), (x - a).abs(), (y - b).abs());
     c.set_source_rgba(1., 0.52, 0.37, 0.12);
@@ -317,20 +344,19 @@ pub fn marquee(c: &Context, [a, b]: Pt, [x, y]: Pt) {
     c.set_line_width(1.);
     let _ = c.stroke();
 }
-// The interactive cache must stay asynchronous even when the UI is hidden.
-fn scene(
-    c: &Context,
-    b: &mut Board,
-    s: Pt,
-    view: View,
-    overlays: Option<Overlays>,
-    only: Option<u64>,
-) {
-    let ui = overlays.is_some();
-    let Overlays { grid, selection } = overlays.unwrap_or(Overlays {
-        grid: false,
-        selection: false,
-    });
+enum Pass {
+    Canvas(Overlays),
+    Sample,
+    Export(Option<u64>),
+}
+fn scene(c: &Context, b: &mut Board, s: Pt, view: View, pass: Pass) {
+    // Only exports can block on image loading.
+    let ui = !matches!(pass, Pass::Export(_));
+    let sampling = matches!(pass, Pass::Sample);
+    let Overlays { grid, selection } = match pass {
+        Pass::Canvas(o) => o,
+        _ => Overlays::default(),
+    };
     let [w, h] = s;
     ink(c, BG);
     let _ = c.paint();
@@ -358,13 +384,17 @@ fn scene(
     c.translate(ox, oy);
     c.scale(z, z);
     for i in &b.doc.items {
-        if only.is_some_and(|id| id != i.id) {
+        if matches!(pass, Pass::Export(Some(id)) if id != i.id) {
             continue;
         }
         let [x, y, iw, ih] = i.bounds;
         let [a, d] = view.screen([x, y], s);
-        let pad = 4. * i.size * z;
-        if a > w + pad || d > h + pad || a + iw * z < -pad || d + ih * z < -pad {
+        let pad = if sampling && matches!(i.shape, Shape::Image { .. }) {
+            0.
+        } else {
+            4. * i.size * z
+        };
+        if a >= w + pad || d >= h + pad || a + iw * z <= -pad || d + ih * z <= -pad {
             continue;
         }
         let mut img = None;
@@ -373,6 +403,13 @@ fn scene(
             img = b
                 .images
                 .get(&b.storage, asset, wanted(i, z * pixel_ratio), ui);
+            if sampling && img.is_none() {
+                // Mark the pixel unknown unless later layers completely cover it.
+                c.set_operator(cairo::Operator::Clear);
+                let _ = c.paint();
+                c.set_operator(cairo::Operator::Over);
+                continue;
+            }
             if img.is_none() && !failed && ui {
                 fill(c, i.bounds, 2., "#292d35");
                 continue;
@@ -417,8 +454,11 @@ pub fn snapshot(b: &mut Board, s: Pt, v: View) -> Result<Vec<u8>> {
 pub fn capture(b: &mut Board, s: Pt, v: View, only: Option<u64>) -> Result<Vec<u8>> {
     let surface = ImageSurface::create(Format::Rgb24, s[0] as i32, s[1] as i32)?;
     let c = Context::new(&surface)?;
-    scene(&c, b, s, v, None, only);
+    scene(&c, b, s, v, Pass::Export(only));
     let mut out = Vec::new();
     surface.write_to_png(&mut out)?;
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests;

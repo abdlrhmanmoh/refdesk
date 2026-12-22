@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::HashSet, fs, path::PathBuf};
 
+mod eraser;
+
 pub type Pt = [f64; 2];
 pub type Rect = [f64; 4];
 pub const CORAL: &str = "#ff855e";
@@ -46,6 +48,14 @@ impl View {
 }
 pub fn dist(a: Pt, b: Pt) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
+}
+const ARROW_WING: f64 = 4.5;
+/// Open arrowhead polyline, with the tip in the middle.
+pub fn arrow_head([a, b]: [Pt; 2], size: f64) -> [Pt; 3] {
+    let ang = (b[1] - a[1]).atan2(b[0] - a[0]);
+    let len = (size * ARROW_WING).min(dist(a, b) * 0.55);
+    let wing = |v: f64| [b[0] - len * v.cos(), b[1] - len * v.sin()];
+    [wing(ang - 0.55), b, wing(ang + 0.55)]
 }
 pub fn inside([x, y, w, h]: Rect, p: Pt, d: f64) -> bool {
     (x - d..=x + w + d).contains(&p[0]) && (y - d..=y + h + d).contains(&p[1])
