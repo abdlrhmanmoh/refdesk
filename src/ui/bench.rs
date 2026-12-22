@@ -1,4 +1,4 @@
-//! Opt-in canvas benchmarks; see README.
+//! Opt-in canvas benchmarks; see DEVELOPMENT.md.
 use super::*;
 
 #[test]
@@ -105,6 +105,7 @@ fn stress_render() {
     ] {
         u.board.doc.view = fit;
         u.board.doc.view.zoom = z;
+        u.drag = Some(Drag::Pan(u.board.doc.view, [0.; 2]));
         let mut times = vec![];
         for n in 0..90 {
             u.board.doc.view.center[0] = fit.center[0] + ((n as f64) * 0.1).sin() * 70. / z;
@@ -121,5 +122,58 @@ fn stress_render() {
             "{label} median {:.2} ms, p95 {:.2} ms",
             times[40], times[75]
         );
+    }
+}
+
+/// Cross a busy viewport, then jump to a distant reference before its queue drains.
+/// Measure time to actual pixels, not just how quickly placeholders are painted.
+#[test]
+#[ignore = "Set REFDESK_STRESS_PROJECT to a generated board with 500+ images"]
+fn stress_jump() {
+    let root = PathBuf::from(std::env::var_os("REFDESK_STRESS_PROJECT").unwrap());
+    let screen = [1600., 1000.];
+    let surface = cairo::ImageSurface::create(cairo::Format::Rgb24, 1600, 1000).unwrap();
+    let c = cairo::Context::new(&surface).unwrap();
+    let mut u = Workspace::new(Board::open(root).unwrap());
+    let items = &u.board.doc.items;
+    assert!(items.len() >= 500);
+    let start = items[items.len() / 4].bounds;
+    let target = &items[items.len() * 3 / 4];
+    let Shape::Image { asset, .. } = &target.shape else {
+        panic!()
+    };
+    let key = asset.clone();
+    let [x, y, w, h] = target.bounds;
+    u.board.images.background(&u.board.storage);
+    u.board.doc.view.center = [start[0], start[1]];
+    u.board.doc.view.zoom = 0.40;
+    u.paint(&c, screen);
+    std::thread::sleep(Duration::from_millis(16));
+    u.board.images.pump();
+    u.paint(&c, screen);
+    assert_eq!(u.board.images.resident_tier(&key), 0);
+    u.board.doc.view.center = [x + w / 2., y + h / 2.];
+    u.board.doc.view.zoom = 480. / w.max(h);
+    let jump = Instant::now();
+    let mut first = None;
+    loop {
+        u.board.images.pump();
+        u.paint(&c, screen);
+        surface.flush();
+        let tier = u.board.images.resident_tier(&key);
+        if tier > 0 {
+            first.get_or_insert(jump.elapsed());
+        }
+        if tier >= 512 {
+            println!(
+                "Jump: first pixels {:.1?}, sharp {:.1?}, {} cached assets",
+                first.unwrap(),
+                jump.elapsed(),
+                u.board.images.len()
+            );
+            break;
+        }
+        assert!(jump.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(1));
     }
 }

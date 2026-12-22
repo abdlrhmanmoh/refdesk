@@ -1,0 +1,65 @@
+name: Linux AppImage
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: ['packaging/appimage/**', 'assets/**', '.github/workflows/appimage.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check release tag against Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev librsvg2-common dconf-gsettings-backend \
+            adwaita-icon-theme shared-mime-info desktop-file-utils squashfs-tools
+          rustup update stable && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked
+      - run: python3 packaging/appimage/build.py
+      - name: Test without system GTK or FUSE
+        run: |
+          docker run --rm -v "$PWD/target/appimage:/dist:ro" \
+            -v "$PWD/packaging/appimage:/tests:ro" ubuntu:24.04 bash -ec '
+              apt-get update
+              apt-get install -y --no-install-recommends python3 xvfb xauth fonts-dejavu-core fontconfig libgl1
+              test ! -e /usr/lib/x86_64-linux-gnu/libgtk-4.so.1
+              cd /dist
+              sha256sum -c *.sha256
+              APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a python3 /tests/smoke.py /dist/*.AppImage
+            '
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Refdesk-x86_64
+          path: target/appimage/Refdesk-*.AppImage*
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Refdesk-x86_64
+      - name: Prepare a draft release for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c *.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --draft --generate-notes Refdesk-*.AppImage Refdesk-*.sha256

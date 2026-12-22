@@ -21,6 +21,8 @@ impl Workspace {
             grid: false,
             gray: false,
             cropping: None,
+            overview: None,
+            navigation: Default::default(),
             wheel: None,
             tool: Tool::Select,
             after_pick: Tool::Pen,
@@ -100,10 +102,16 @@ impl Workspace {
             grid: self.grid && !self.hidden,
             selection: !self.hidden && self.cropping.is_none(),
         };
-        render::canvas(c, b, s, v, overlays);
+        let pan =
+            matches!(self.drag, Some(Drag::Pan(..))) && !overlays.grid && self.cropping.is_none();
+        if !pan || !render::Overview::pan(&mut self.overview, c, b, s) {
+            self.overview = None;
+            render::canvas(c, b, s, v, overlays);
+        }
         if let Some(k) = &self.cropping {
             render::cropping(c, b, s, v, k.id, k.keep);
         }
+        b.images.finish_frame();
         if let Some(Drag::Move { ref guides, .. }) = self.drag {
             for &[a, b] in guides.iter().flatten() {
                 render::guide(c, v.screen(a, s), v.screen(b, s));
@@ -139,6 +147,7 @@ impl Workspace {
     }
     pub(super) fn action(&mut self, a: Action) -> Result<()> {
         self.wheel = None;
+        self.navigation.first_click = None;
         // View changes are fine while cropping; anything else abandons the crop.
         if !matches!(a, Zoom(_) | Actual | Fit | Grid | Gray | Crop) {
             self.cropping = None;
@@ -158,7 +167,8 @@ impl Workspace {
             Undo | Redo => b.history(a == Redo)?,
             Fit => {
                 b.focus(None)?;
-                b.save()?
+                self.forget_view();
+                self.dirty = Some(Instant::now());
             }
             Zoom(k) => {
                 let center = b.screen.map(|n| n / 2.);
@@ -322,6 +332,9 @@ impl Workspace {
         let v = self.board.doc.view;
         let q = v.world(p, self.board.screen);
         let [x, y] = q;
+        if !double {
+            self.navigation.first_click = None;
+        }
         if pan || self.space || self.tool == Tool::Pan {
             self.drag = Some(Drag::Pan(v, p));
             return None;
@@ -412,16 +425,14 @@ impl Workspace {
                 }
                 return None;
             }
-            if double {
-                match b.doc.items[n].shape {
-                    Shape::Image { .. } => {
-                        let _ = b.focus(Some(id));
-                        self.dirty = Some(Instant::now());
-                        return None;
-                    }
-                    Shape::Note { .. } => return Some(id),
-                    _ => {}
+            match b.doc.items[n].shape {
+                Shape::Image { .. } if double => {
+                    self.toggle_image(id);
+                    return None;
                 }
+                Shape::Image { .. } => self.navigation.remember_click(id, &b.selection),
+                Shape::Note { .. } if double => return Some(id),
+                _ => {}
             }
             if !already {
                 b.selection = vec![id];
@@ -517,6 +528,11 @@ impl Workspace {
                 ..
             } => {
                 let before = &self.before;
+                // GTK sends a final motion on release. Don't copy the whole board
+                // for a stationary click, including the first half of a double-click.
+                if q == from && std::sync::Arc::ptr_eq(before, &b.doc.items) {
+                    return;
+                }
                 if let ([n], true) = (
                     &items[..],
                     matches!(handle, Handle::Width | Handle::Height | Handle::Corner),
@@ -622,12 +638,16 @@ impl Workspace {
             _ => {}
         }
         if let Drag::Pan(old, _) = d {
+            self.overview = None;
             if cancel {
                 b.doc.view = old
             }
             return b.save();
         }
         let prev = std::mem::take(&mut self.before);
+        if cancel {
+            self.navigation.first_click = None;
+        }
         if let Drag::Move { items, click, .. } = &d
             && (cancel
                 || items
@@ -656,6 +676,7 @@ impl Workspace {
                 return Ok(());
             }
         }
+        self.navigation.first_click = None;
         b.commit(prev)
     }
     pub(super) fn add(&mut self, paths: Vec<PathBuf>, p: Pt) -> Result<()> {
@@ -688,6 +709,11 @@ impl Workspace {
             let job = self.batch.take().unwrap();
             match job.finish(&mut self.board) {
                 Ok(n) => {
+                    if n > 1 {
+                        // Batch::finish fitted the imported board.
+                        self.wheel = None;
+                        self.forget_view();
+                    }
                     self.tool = Tool::Select;
                     self.show(if n == total {
                         platform::keys(&format!("Imported {n} · Ctrl Z to undo"))

@@ -17,9 +17,43 @@ cargo test --locked
 
 The installer runs at user level. It installs the binary in `~/.local/bin`, a desktop launcher and a file association. If `refdesk` is not on your PATH, use `~/.local/bin/refdesk` in the examples below.
 
+## Linux AppImage
+
+Build on **Ubuntu 24.04 x86-64** with stable Rust. This sets the supported
+glibc baseline (2.39); building on a newer host can silently raise it.
+
+```sh
+sudo apt install build-essential pkg-config libgtk-4-dev librsvg2-common \
+  dconf-gsettings-backend adwaita-icon-theme shared-mime-info desktop-file-utils \
+  squashfs-tools curl ca-certificates python3 xvfb xauth
+python3 packaging/appimage/build.py
+(cd target/appimage && sha256sum -c *.sha256)
+APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a python3 packaging/appimage/smoke.py \
+  target/appimage/Refdesk-0.3.0-x86_64.AppImage
+```
+
+Use the version in `Cargo.toml` in the filename. The build downloads a
+[versioned Type 2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108),
+checks its SHA-256 and appends the SquashFS payload. GTK, its schemas, the SVG
+loader, icons and library notices travel with the app. The host supplies glibc,
+the GCC and C++ runtimes, Fontconfig, FreeType, fonts and graphics drivers.
+The AppImage does not install file associations or register MCP clients.
+
+The smoke test uses a temporary home and board and checks CLI, stdio MCP and
+a live GTK window. Use `--headless-only` without Xvfb; omit
+`APPIMAGE_EXTRACT_AND_RUN=1` to test FUSE. Before publishing, also check the file
+picker, save/reopen, clipboard, drag-and-drop and an MCP client on X11 and Wayland.
+
+**Actions → Linux AppImage → Run workflow** builds a test artifact without a
+release. Pushing a tag matching `v<version>` also prepares a **draft** with the
+AppImage and checksum after the tests pass. Review it and publish manually.
+
 ## Other platforms
 
-All OS-specific code is in `src/platform.rs`: data folder, local socket, file replacement and cloning, and Cmd versus Ctrl. The app is only run and tested on Linux. macOS and Windows are type-checked and have no packages yet. The desktop file, MIME rules and `install.sh` are Linux-only. To repeat the check from Linux:
+See [Windows setup](README.md#windows) for the MSYS2 UCRT64 build. CI runs the
+test suite on Windows and Linux; macOS is manual. Windows and macOS desktop
+behavior still needs hands-on verification. The desktop file, MIME rules and
+`install.sh` are Linux-only. For an additional type check from Linux:
 
 ```sh
 rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin
@@ -104,7 +138,7 @@ refdesk board_focus '{}'
 refdesk board_history '{"direction":"undo"}'
 ```
 
-`board_read` returns IDs, stacking order, bounds, selection (`selection` lists every selected ID; `selected` is set only when there is exactly one), camera and revision. Use `revision` on edits/history to reject stale requests. `board_view` returns a PNG and its precise `[x,y,width,height]` region over MCP; the CLI writes just PNG bytes. Coordinates grow right/down. `board_edit` accepts 1–512 ordered operations: `image`, `note`, `stroke`, `arrow`, `rect`, `transform`, `update`, `crop`, `arrange`, `rotate`, `mirror`, `front`, `back`, `delete`. `board_focus` takes an optional item ID. Avoid moving the camera unless asked.
+`board_read` returns IDs, stacking order, bounds, selection (`selection` lists every selected ID; `selected` is set only when there is exactly one), camera and revision. Use `revision` on edits/history to reject stale requests. `board_view` returns a PNG and its precise `[x,y,width,height]` region over MCP; the CLI writes just PNG bytes. Coordinates grow right/down. `board_edit` accepts 1–512 ordered operations: `image`, `note`, `stroke`, `arrow`, `rect`, `transform`, `update`, `crop`, `arrange`, `rotate`, `mirror`, `front`, `back`, `delete`. Use `board_read {"limit":0}` to list saved `views` and explicit `groups` without returning individual items. `board_focus` takes **one** of `id`, `view` (exact name) or `group` (path, including descendants), or no target to fit the board. It also accepts a revision guard. Avoid moving the camera unless asked.
 
 ### Example and tests
 
@@ -116,8 +150,19 @@ With an empty open board: `python3 examples/study.py > study.png` sends the came
 cargo build --release
 python3 examples/stress.py /tmp/refdesk-bench 5000 target/release/refdesk
 REFDESK_STRESS_PROJECT=/tmp/refdesk-bench/Scale.refdesk \
-  cargo test --release stress_render -- --ignored --nocapture
+  cargo test --release stress_ -- --ignored --nocapture --test-threads=1
 cargo test --release pan_benchmark -- --ignored --nocapture
 ```
 
-Use a fresh test directory. Requires Pillow for the fixture generator, about 1.5 GB free at 5,000 images. The test generates numbered variants of the camera illustration in JPEG, PNG and WebP, up to 3840×2160. It verifies every original against the copy. Rendering times measure CPU canvas painting, not GTK presentation or input latency. A 256 MiB decoded cache target and 128 MiB in-flight pixel budget are not process memory caps. Production images, cold physical disks, the graphics backend and different viewport sizes will affect results.
+Use a fresh test directory and at least 500 images. The generator needs Pillow and about 1.5 GB free at 5,000 images. It creates numbered variants of the camera illustration in JPEG, PNG and WebP up to 3840×2160 and verifies every original against the copy.
+
+- `stress_render` measures manifest open, thumbnail residency and CPU painting while panning at three zoom levels. The first ten frames at each zoom are warm-up, including any overview capture.
+- `stress_jump` starts loading a busy region, waits 16 ms, then jumps to a distant reference at 480 screen pixels. It reports when that reference first has pixels and when its 512-pixel tier arrives. It pumps results at roughly 1 ms intervals for measurement; GTK normally polls every 16 ms.
+
+These are not display or end-to-end input timings. Compare release builds on the same fixture. Production images, cold disks, the graphics backend and viewport size affect results.
+
+### How interactive loading works
+
+The canvas culls by viewport before requesting pixels. On a cache miss it asks for a small preview first, then upgrades to the zoom level needed on screen (including display scale and crop). At the end of each frame it drops requests for images that moved off screen or no longer need that much detail. Already-running decodes may finish; their obsolete results are discarded. Recently used images stay cached for panning back. Exports and MCP snapshots do not wait for progressive previews.
+
+When panning a fully visible board of at least 500 images, Refdesk can slide a single raster until the drag ends. It falls back to normal drawing for annotations, selection, grid, cropping, pending loads or a clipped starting view. The raster is capped at 32 MiB. The decoded cache target (256 MiB) and in-flight pixel budget (128 MiB) are not process memory caps.

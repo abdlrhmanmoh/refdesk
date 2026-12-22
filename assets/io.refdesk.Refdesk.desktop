@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Refdesk
+Comment=Reference board and sketch canvas
+Exec=refdesk %f
+Icon=io.refdesk.Refdesk
+MimeType=application/x-refdesk;
+Categories=Graphics;2DGraphics;
+Terminal=false

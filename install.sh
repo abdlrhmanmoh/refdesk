@@ -10,7 +10,10 @@ install -Dm644 assets/io.refdesk.Refdesk.svg "$data/icons/hicolor/scalable/apps/
 install -Dm644 assets/io.refdesk.Refdesk.xml "$data/mime/packages/io.refdesk.Refdesk.xml"
 mkdir -p "$data/applications"
 case "$bin" in *[!a-zA-Z0-9_./-]*) launch="\"$bin\"" ;; *) launch="$bin" ;; esac
-printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Refdesk' 'Comment=Shared reference board and sketch canvas' "Exec=$launch %f" 'MimeType=application/x-refdesk;' 'Icon=io.refdesk.Refdesk' 'Categories=Graphics;2DGraphics;' 'Terminal=false' > "$data/applications/io.refdesk.Refdesk.desktop"
+while IFS= read -r line; do
+    case "$line" in Exec=*) line="Exec=$launch %f" ;; esac
+    printf '%s\n' "$line"
+done < assets/io.refdesk.Refdesk.desktop > "$data/applications/io.refdesk.Refdesk.desktop"
 if command -v update-mime-database >/dev/null; then update-mime-database "$data/mime"; fi
 if command -v update-desktop-database >/dev/null; then update-desktop-database "$data/applications"; fi
 if command -v xdg-mime >/dev/null; then xdg-mime default io.refdesk.Refdesk.desktop application/x-refdesk; fi

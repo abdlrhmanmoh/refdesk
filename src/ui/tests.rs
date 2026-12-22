@@ -144,6 +144,159 @@ fn selected_items_keep_their_order_when_sent_back() {
     assert_eq!(ids(&u), [1, 2, 3]);
     assert!(u.board.selection.is_empty());
 }
+fn double_click(u: &mut Workspace, p: Pt) -> Option<u64> {
+    for double in [false, true] {
+        let note = u.press(p, false, double, false);
+        u.motion(p, false);
+        u.release(false).unwrap();
+        if note.is_some() {
+            return note;
+        }
+    }
+    None
+}
+
+#[test]
+fn double_click_restores_the_camera_and_selection_before_the_first_press() {
+    let (_t, mut u) = image();
+    u.board.duplicate(250.).unwrap();
+    let revision = u.board.doc.revision;
+    let start = View {
+        center: [30., 10.],
+        zoom: 0.75,
+    };
+    u.board.doc.view = start;
+    for selection in [vec![], vec![2], vec![2, 1]] {
+        u.board.selection = selection.clone();
+        let p = start.screen([50., 20.], u.board.screen);
+        assert_eq!(double_click(&mut u, p), None);
+        assert_eq!(u.board.selection, [1]);
+        assert_eq!(u.board.doc.view.center[0], 100.);
+        assert!(u.board.doc.view.zoom > start.zoom);
+        assert!(u.dirty.take().is_some());
+        double_click(&mut u, [500., 500.]);
+        assert_eq!(u.board.doc.view.center, start.center);
+        assert_eq!(u.board.doc.view.zoom, start.zoom);
+        assert_eq!(u.board.selection, selection);
+        assert!(u.dirty.take().is_some());
+        assert!(!u.return_view());
+    }
+    assert_eq!(u.board.doc.revision, revision);
+    u.action(Undo).unwrap();
+    assert_eq!(u.board.doc.items.len(), 1, "undo still targets the duplicate");
+}
+
+#[test]
+fn stepping_wraps_in_stacking_order_and_shares_one_return_point_with_search() {
+    let (_t, mut u) = image();
+    u.board
+        .edit(vec![Op::Note {
+            x: -200.,
+            y: 0.,
+            text: "note".into(),
+            width: Some(100.),
+            height: Some(60.),
+            color: CORAL.into(),
+            size: 10.,
+        }])
+        .unwrap();
+    u.board.duplicate(250.).unwrap();
+    u.board.duplicate(250.).unwrap();
+    u.action(Back).unwrap(); // 4, 1, note 2, 3
+    u.board.selection.clear();
+    let start = u.board.doc.view;
+    let revision = u.board.doc.revision;
+    let wheel = || WheelZoom {
+        anchor: [10.; 2],
+        from: 1.,
+        to: 2.,
+        started: Instant::now(),
+    };
+    u.wheel = Some(wheel());
+    for (forward, id) in [(false, 3), (true, 4), (true, 1), (true, 3), (false, 1)] {
+        u.step_image(forward);
+        assert_eq!(u.board.selection, [id]);
+        let bounds = u.board.doc.items[u.board.index(id).unwrap()].bounds;
+        let expected = View::fit(bounds, u.board.screen, 48.);
+        assert_eq!(u.board.doc.view.center, expected.center);
+        assert_eq!(u.board.doc.view.zoom, expected.zoom);
+        assert!(u.wheel.is_none());
+        assert!(u.dirty.take().is_some());
+    }
+    u.visit_image(2).unwrap();
+    assert_eq!(u.board.selection, [2]);
+    assert_eq!(double_click(&mut u, [500., 500.]), Some(2));
+    assert!(u.visit_image(99).is_err());
+    assert_eq!(u.board.selection, [2]);
+    u.wheel = Some(wheel());
+    assert!(u.return_view());
+    assert!(u.wheel.is_none());
+    assert!(u.board.selection.is_empty());
+    assert_eq!(u.board.doc.view.center, start.center);
+    assert_eq!(u.board.doc.view.zoom, start.zoom);
+    assert_eq!(u.board.doc.revision, revision);
+    assert!(!u.return_view());
+}
+
+#[test]
+fn double_click_after_stepping_returns_to_a_large_original_selection() {
+    let (_t, mut u) = image();
+    let original = u.board.doc.items[0].clone();
+    for _ in 1..5000 {
+        let mut copy = original.clone();
+        copy.id = u.board.alloc();
+        copy.bounds[0] = copy.id as f64 * 250.;
+        u.board.doc.items_mut().push(copy);
+    }
+    u.action(SelectAll).unwrap();
+    let items = u.board.doc.items.clone();
+    let selection = u.board.selection.clone();
+    u.step_image(true);
+    assert_eq!(u.board.selection, [1]);
+    u.step_image(false);
+    assert_eq!(u.board.selection, [5000]);
+    double_click(&mut u, [500., 500.]);
+    assert_eq!(u.board.selection, selection);
+    assert_eq!(u.board.doc.view.center, [0., 0.]);
+    assert!(std::sync::Arc::ptr_eq(&items, &u.board.doc.items));
+    assert!(!u.return_view());
+}
+
+#[test]
+fn return_skips_deleted_ids_and_fit_ends_browsing() {
+    let (_t, mut u) = workspace(&ROW);
+    u.board.selection = vec![3, 1, 2];
+    u.step_image(true);
+    assert!(!u.return_view(), "no images to step to");
+    assert!(u.visit_image(99).is_err());
+    assert!(!u.return_view());
+    u.visit_image(2).unwrap();
+    u.action(Delete).unwrap();
+    assert!(u.return_view());
+    assert_eq!(u.board.selection, [3, 1]);
+    u.visit_image(1).unwrap();
+    u.action(Fit).unwrap();
+    assert!(!u.return_view());
+}
+
+#[test]
+fn navigation_does_not_interrupt_a_drag_or_crop() {
+    let (_t, mut u) = image();
+    u.visit_image(1).unwrap();
+    u.press([500., 500.], false, false, false);
+    assert!(u.drag.is_some());
+    assert!(!u.return_view());
+    assert!(u.visit_image(1).is_err());
+    u.release(true).unwrap();
+    u.action(Crop).unwrap();
+    assert!(!u.return_view());
+    assert!(u.visit_image(1).is_err());
+    double_click(&mut u, [500., 500.]);
+    assert!(u.cropping.is_some());
+    u.action(Crop).unwrap();
+    assert!(u.return_view());
+}
+
 #[test]
 fn cropping_by_dragging_an_edge_can_be_cancelled_or_applied() {
     let (dir, mut u) = image();

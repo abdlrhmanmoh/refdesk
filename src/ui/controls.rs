@@ -348,6 +348,9 @@ fn project_menu(area: &gtk::DrawingArea, state: &Shared, title: &gtk::Label) -> 
         b.set_tooltip_text(None);
         list.append(&b);
     }
+    let find = canvas_button(area, state, navigator::open);
+    find.set_child(Some(&row("Navigate board…", "Ctrl F")));
+    list.append(&find);
     let file = menu(area, state, &list, "Board menu");
     let name = gtk::Box::new(Horizontal, 8);
     let bytes = glib::Bytes::from_static(include_bytes!("../../assets/io.refdesk.Refdesk.svg"));
@@ -377,7 +380,10 @@ fn shortcuts(area: &gtk::DrawingArea, state: &Shared) -> gtk::MenuButton {
         ("Pan / zoom", "Space + drag / wheel"),
         ("Frame all / selection", "F / Shift F"),
         ("Actual zoom / grid / grayscale", "1 / G / Shift G"),
-        ("Edit note / frame image", "Double-click"),
+        ("Edit note / focus image or return", "Double-click"),
+        ("Previous / next image", "Page Up / Down"),
+        ("Return to previous view", "Alt Left"),
+        ("Find, save views and group selection", "Ctrl F"),
         ("Finish note", "Ctrl Enter or click out"),
         ("Rotate / mirror image", "T / M"),
         ("Send back / bring front", "[ / ]"),
@@ -406,6 +412,8 @@ pub struct Controls {
     custom: gtk::Button,
     size: gtk::Button,
     status: gtk::Label,
+    loading: gtk::Spinner,
+    loading_since: Option<Instant>,
     canvas: gtk::DrawingArea,
     grid: gtk::Button,
     gray: gtk::Button,
@@ -518,6 +526,14 @@ impl Controls {
             .ellipsize(pango::EllipsizeMode::Middle)
             .single_line_mode(true)
             .build();
+        let find = canvas_button(area, state, navigator::open);
+        find.set_icon_name("system-search-symbolic");
+        identify(&find, "Navigate board   Ctrl F");
+        footer.append(&find);
+        let loading = gtk::Spinner::new();
+        loading.set_tooltip_text(Some("Loading visible references…"));
+        loading.set_visible(false);
+        footer.append(&loading);
         footer.append(&status);
         let item_menus = [ItemMenu::new(area, state), ItemMenu::new(area, state)];
         item_menus[0].on_right_click(area, state);
@@ -558,6 +574,8 @@ impl Controls {
             custom,
             size,
             status,
+            loading,
+            loading_since: None,
             canvas: area.clone(),
             grid,
             gray,
@@ -573,6 +591,20 @@ impl Controls {
     pub fn sync(&mut self, u: &Workspace) {
         let b = &u.board;
         let width = b.screen[0] as i32;
+        // Ignore brief preview bursts. Don't count cancelled or failed requests.
+        let busy = if b.images.loading() {
+            self.loading_since
+                .get_or_insert_with(Instant::now)
+                .elapsed()
+                >= Duration::from_millis(250)
+        } else {
+            self.loading_since = None;
+            false
+        };
+        if self.loading.is_visible() != busy {
+            self.loading.set_visible(busy);
+            self.loading.set_spinning(busy);
+        }
         let next = DisplayState {
             path: b.root.clone(),
             revision: b.doc.revision,

@@ -52,6 +52,26 @@ pub(super) fn keys(area: &gtk::DrawingArea, state: &Shared, help: &gtk::MenuButt
         if u.drag.is_some() {
             return glib::Propagation::Stop;
         }
+        if ctrl && k == K::f {
+            drop(u);
+            navigator::open(&area, &st);
+            return glib::Propagation::Stop;
+        }
+        if !ctrl
+            && (k == K::Page_Up
+                || k == K::Page_Down
+                || (k == K::Left && mods.contains(gdk::ModifierType::ALT_MASK)))
+        {
+            if u.cropping.is_none() {
+                if k == K::Left {
+                    u.return_view();
+                } else {
+                    u.step_image(k == K::Page_Down);
+                }
+                area.queue_draw();
+            }
+            return glib::Propagation::Stop;
+        }
         let a = if ctrl {
             match k {
                 K::z => Some(if shift { Redo } else { Undo }),
@@ -116,6 +136,7 @@ pub(super) fn keys(area: &gtk::DrawingArea, state: &Shared, help: &gtk::MenuButt
                 K::r => Some(Pick(Tool::BoxTool)),
                 K::n => Some(Pick(Tool::Note)),
                 K::f if shift => {
+                    u.forget_view();
                     u.board.focus_selection();
                     u.dirty = Some(Instant::now());
                     None
@@ -319,13 +340,63 @@ pub(super) fn pointers(area: &gtk::DrawingArea, state: &Shared) {
         let Ok(list) = value.get::<gdk::FileList>() else {
             return false;
         };
-        let paths = list.files().iter().filter_map(|f| f.path()).collect();
-        let mut u = st.borrow_mut();
-        let r = u.add(paths, [x, y]);
-        let ok = r.is_ok();
-        u.report(r);
-        weak.upgrade().unwrap().queue_draw();
+        let Some(area) = weak.upgrade() else { return false };
+        let paths = list.files().iter().filter_map(|f| f.path()).collect::<Vec<_>>();
+        let result = match dropped_board(&paths) {
+            Ok(Some(path)) => {
+                if !notes::finish(&area, &st, false) {
+                    return false;
+                }
+                switch_project(&area, &mut st.borrow_mut(), Open, path)
+            }
+            Ok(None) => st.borrow_mut().add(paths, [x, y]),
+            Err(e) => Err(e),
+        };
+        let ok = result.is_ok();
+        st.borrow_mut().report(result);
+        area.queue_draw();
         ok
     });
     area.add_controller(dropper);
+}
+
+/// An explicit board is an open request, never an image to decode. Leave
+/// ordinary folder traversal and large image batches to the import worker.
+fn dropped_board(paths: &[PathBuf]) -> Result<Option<&std::path::Path>> {
+    ensure!(!paths.is_empty(), "Drop a local board, image or folder");
+    if paths.iter().any(|p| {
+        p.extension().is_some_and(|s| s.eq_ignore_ascii_case("refdesk"))
+            || p.ends_with("board.json")
+    }) {
+        ensure!(paths.len() == 1, "Drop one board on its own to open it");
+        return Ok(Some(&paths[0]));
+    }
+    if let [path] = paths && path.is_dir() && path.join("board.json").is_file() {
+        return Ok(Some(path));
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn board_drops_open_while_images_and_folders_import() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().to_owned();
+        let image = folder.join("study.jpg");
+        let board = folder.join("Study board.REFDESK");
+        let manifest = folder.join("board.json");
+        for path in [&board, &manifest] {
+            assert_eq!(dropped_board(std::slice::from_ref(path))?, Some(path.as_path()));
+        }
+        assert!(dropped_board(&[image.clone(), folder.clone()])?.is_none());
+        assert!(dropped_board(std::slice::from_ref(&folder))?.is_none());
+        assert!(dropped_board(&[image, board.clone()]).is_err());
+        assert!(dropped_board(&[board, manifest.clone()]).is_err());
+        std::fs::write(manifest, "{}")?;
+        assert_eq!(dropped_board(std::slice::from_ref(&folder))?, Some(folder.as_path()));
+        Ok(())
+    }
 }

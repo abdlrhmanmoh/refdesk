@@ -4,6 +4,9 @@ use cairo::{Context, Format, ImageSurface};
 use gtk::pango;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+mod overview;
+pub use overview::Overview;
+
 pub fn ink(c: &Context, col: &str) {
     let v = u32::from_str_radix(&col[1..], 16).unwrap_or_default();
     c.set_source_rgb(

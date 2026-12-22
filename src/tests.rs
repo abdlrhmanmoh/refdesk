@@ -44,6 +44,41 @@ fn atomic_batch_and_revision_guard() {
     assert_eq!(t.open().doc.items.len(), 2);
 }
 #[test]
+fn bridge_focuses_named_views_and_nested_groups_without_editing() {
+    let t = Temp::new("navigator");
+    let mut b = t.open();
+    b.edit(vec![Op::Rect {
+        bounds: [40., 20., 8., 4.],
+        color: CORAL.into(),
+        size: 1.,
+    }])
+    .unwrap();
+    b.selection = vec![1];
+    b.save_group("Props/Lamps").unwrap();
+    b.doc.view.center = [-10., 5.];
+    b.save_view("Before").unwrap();
+    let mut b = t.open();
+    let state = handle(&mut b, "board_read", &json!({"limit":0})).unwrap();
+    assert_eq!(state["views"], json!(["Before"]));
+    assert_eq!(state["groups"], json!(["Props/Lamps"]));
+    let revision = b.doc.revision;
+    handle(&mut b, "board_focus", &json!({"group":"Props"})).unwrap();
+    assert_eq!(b.selection, vec![1]);
+    assert_eq!(b.doc.view.center, [44., 22.]);
+    handle(&mut b, "board_focus", &json!({"view":"Before"})).unwrap();
+    for invalid in [
+        json!({"group":"Missing"}),
+        json!({"id":1,"view":"Before"}),
+        json!({"view":false}),
+    ] {
+        assert!(handle(&mut b, "board_focus", &invalid).is_err());
+    }
+    assert_eq!(b.doc.view.center, [-10., 5.]);
+    assert_eq!(t.open().doc.view.center, [-10., 5.]);
+    assert_eq!(b.doc.revision, revision);
+}
+
+#[test]
 fn image_survives_original_removal() {
     let t = Temp::new("image");
     let mut b = t.open();

@@ -50,6 +50,43 @@ pub(super) fn dispatch(area: &gtk::DrawingArea, state: &Shared, a: Action) {
         area.queue_draw()
     }
 }
+/// Menu, file manager and canvas drops all use the same save-and-switch path.
+pub(super) fn switch_project(
+    area: &gtk::DrawingArea,
+    u: &mut Workspace,
+    action: Action,
+    path: &std::path::Path,
+) -> Result<()> {
+    ensure!(
+        u.batch.is_none() && u.drag.is_none() && u.editing.is_none() && u.cropping.is_none(),
+        "Finish the current edit or import first"
+    );
+    if action == Open && crate::project::root(path)? == u.board.root {
+        return Ok(());
+    }
+    if action == SaveAs {
+        u.before_save_as();
+    } else {
+        u.checkpoint()?;
+    }
+    let session = match action {
+        Open => crate::project::Session::open(path, false)?,
+        New => crate::project::Session::create(path, None)?,
+        SaveAs => crate::project::Session::create(path, Some(&u.board))?,
+        _ => unreachable!(),
+    };
+    let mut next = Workspace::start(session)?;
+    crate::project::remember(&next.board.root)?;
+    next.board.screen = u.board.screen;
+    if let Some(win) = area.root().and_downcast::<gtk::Window>() {
+        let file = next.board.root.file_name().unwrap_or_default().to_string_lossy();
+        win.set_title(Some(&format!("Refdesk — {file}")));
+    }
+    *u = next;
+    area.queue_draw();
+    Ok(())
+}
+
 pub(super) fn projects(area: &gtk::DrawingArea, state: &Shared, action: Action) {
     let win = area.root().unwrap().downcast::<gtk::Window>().unwrap();
     let dialog = gtk::FileDialog::new();
@@ -61,41 +98,12 @@ pub(super) fn projects(area: &gtk::DrawingArea, state: &Shared, action: Action) 
             return;
         };
         let mut u = state.borrow_mut();
-        let operation = || -> Result<()> {
-            ensure!(
-                u.batch.is_none() && u.drag.is_none(),
-                "Finish the current import first"
-            );
+        let r = if action == Folder {
             let center = u.board.screen.map(|a| a / 2.);
-            if action == Folder {
-                return u.add(vec![path], center);
-            }
-            if action == SaveAs {
-                u.before_save_as();
-            } else {
-                u.checkpoint()?;
-            }
-            let b = match action {
-                Open if crate::project::root(&path)? == u.board.root => return Ok(()),
-                Open => crate::project::Session::open(&path, false)?,
-                New => crate::project::Session::create(&path, None)?,
-                _ => crate::project::Session::create(&path, Some(&u.board))?,
-            };
-            let mut next = Workspace::start(b)?;
-            crate::project::remember(&next.board.root)?;
-            next.board.screen = u.board.screen;
-            win.set_title(Some(&format!(
-                "Refdesk — {}",
-                next.board
-                    .root
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            )));
-            *u = next;
-            Ok(())
+            u.add(vec![path], center)
+        } else {
+            switch_project(&area, &mut u, action, &path)
         };
-        let r = operation();
         u.report(r);
         area.queue_draw()
     };

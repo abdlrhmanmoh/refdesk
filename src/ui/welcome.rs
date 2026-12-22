@@ -142,7 +142,7 @@ pub fn draw(c: &cairo::Context, [w, h]: Pt) {
     label(
         c,
         [0., 109.],
-        "Drop images here",
+        "Drop images or a board here",
         22.,
         true,
         true,

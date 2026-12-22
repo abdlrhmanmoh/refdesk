@@ -69,3 +69,77 @@ fn pending_image_only_blocks_pixels_that_depend_on_it() -> Result<()> {
     assert_eq!(b.images.len(), 0);
     Ok(())
 }
+
+#[test]
+fn offscreen_references_wait_until_they_enter_the_viewport() -> Result<()> {
+    let (_dir, mut b) = board()?;
+    let screen = b.screen;
+    let mut view = b.doc.view;
+    let visible = view.center;
+    let surface = ImageSurface::create(Format::Rgb24, 120, 100)?;
+    let c = Context::new(&surface)?;
+    b.images.background(&b.storage);
+    view.center = [1000., 1000.];
+    canvas(&c, &mut b, screen, view, Overlays::default());
+    b.images.finish_frame();
+    assert!(b.images.settled());
+    assert_eq!(b.images.len(), 0);
+    view.center = visible;
+    canvas(&c, &mut b, screen, view, Overlays::default());
+    b.images.finish_frame();
+    assert!(
+        !b.images.settled(),
+        "visible image should have queued a preview"
+    );
+    Ok(())
+}
+
+#[test]
+fn overview_matches_integer_pan_and_invalidates_on_edit() -> Result<()> {
+    let (_dir, mut b) = board()?;
+    let mut item = b.doc.items[0].clone();
+    b.doc.items_mut().clear();
+    b.selection.clear();
+    for id in 1..=500 {
+        item.id = id;
+        b.doc.items_mut().push(item.clone());
+    }
+    let mut layer = None;
+    let screen = [120., 100.];
+    let mut cached = ImageSurface::create(Format::Rgb24, 120, 100)?;
+    let mut direct = ImageSurface::create(Format::Rgb24, 120, 100)?;
+    assert!(Overview::pan(
+        &mut layer,
+        &Context::new(&cached)?,
+        &mut b,
+        screen
+    ));
+    assert!(layer.is_some());
+    b.doc.view.center[0] += 10.;
+    assert!(Overview::pan(
+        &mut layer,
+        &Context::new(&cached)?,
+        &mut b,
+        screen
+    ));
+    let view = b.doc.view;
+    canvas(
+        &Context::new(&direct)?,
+        &mut b,
+        screen,
+        view,
+        Overlays::default(),
+    );
+    assert_eq!(&*cached.data()?, &*direct.data()?);
+
+    // Same item count and view, but now one reference extends past the screen.
+    b.doc.items_mut()[0].bounds[0] = 500.;
+    assert!(!Overview::pan(
+        &mut layer,
+        &Context::new(&cached)?,
+        &mut b,
+        screen
+    ));
+    assert!(layer.is_none());
+    Ok(())
+}

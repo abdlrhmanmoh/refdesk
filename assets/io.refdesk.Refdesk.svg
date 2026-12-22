@@ -1,1 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="120" height="120" x="4" y="4" rx="30" fill="#23262e"/><rect x="26" y="24" width="60" height="72" rx="10" fill="#ffbd99" transform="rotate(-14 56 60)"/><g transform="rotate(9 75 70)"><rect x="43" y="30" width="67" height="79" rx="11" stroke="#23262e" stroke-width="6" fill="#ff855e"/><path d="m55 87 17-21 12 15 6-7 8 12" stroke="#23262e" fill="none" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="89" cy="52" r="7" fill="#23262e"/></g></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Refdesk</title>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="#23262e"/>
+  <!-- The pencil forms the diagonal stroke of the R. -->
+  <path fill="#ff855e" d="M27 104V35a12 12 0 0 1 12-12h29c21 0 33 13 33 29S88 81 68 81H49v15a8 8 0 0 1-8 8Z"/>
+  <path fill="#23262e" d="M49 42h18a10 10 0 0 1 0 20H49Zm0 39 30-23 23 41-23 10Z"/>
+  <path fill="#fff1d9" d="m58 82 17-13 19 24-17 13Z"/>
+  <path fill="#ff855e" d="m83 108 14-11 5 11q1 3-2 3Z"/>
+</svg>

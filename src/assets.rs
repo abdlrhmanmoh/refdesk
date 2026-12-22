@@ -9,7 +9,11 @@ use std::{
     fs,
     io::{Cursor, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -169,6 +173,23 @@ struct Entry {
 struct Job {
     key: String,
     tier: u32,
+    cancelled: Arc<AtomicBool>,
+}
+struct Pending {
+    tier: u32,
+    wanted: u32,
+    cancelled: Arc<AtomicBool>,
+}
+fn tier_for(target: f64, interactive: bool) -> u32 {
+    // Avoid a 16x pixel jump just above thumbnail size while navigating.
+    // Keep the established source resolution for exports and MCP snapshots.
+    if interactive && target > 128. && target <= 256. {
+        return 256;
+    }
+    [48, 128, 512, 1024, 2048]
+        .into_iter()
+        .find(|&size| target <= f64::from(size))
+        .unwrap_or(4096)
 }
 const QUEUE_LEN: usize = 256;
 const QUEUE_BYTES: usize = 128 * 1024 * 1024;
@@ -177,7 +198,7 @@ fn cost(tier: u32) -> usize {
 }
 struct Workers {
     tx: mpsc::SyncSender<Job>,
-    rx: mpsc::Receiver<(Job, Result<Pixels>)>,
+    rx: mpsc::Receiver<(Job, Option<Result<Pixels>>)>,
 }
 impl Workers {
     fn start(root: &Storage) -> Self {
@@ -190,7 +211,9 @@ impl Workers {
                 loop {
                     let job = jobs.lock().unwrap().recv();
                     let Ok(job) = job else { break };
-                    let pixels = load(&root, &job.key, job.tier);
+                    // Even skipped jobs return a receipt to release their queue budget.
+                    let pixels = (!job.cancelled.load(Ordering::Relaxed))
+                        .then(|| load(&root, &job.key, job.tier));
                     if results.send((job, pixels)).is_err() {
                         break;
                     }
@@ -203,7 +226,7 @@ impl Workers {
 #[derive(Default)]
 pub struct Cache {
     entries: HashMap<String, Entry>,
-    pending: HashSet<String>,
+    pending: HashMap<String, Pending>,
     queued_bytes: usize,
     failed: HashSet<String>,
     workers: Option<Workers>,
@@ -217,6 +240,10 @@ impl Cache {
     #[cfg(test)]
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+    #[cfg(test)]
+    pub fn resident_tier(&self, key: &str) -> u32 {
+        self.entries.get(key).map_or(0, |entry| entry.tier)
     }
     fn insert(&mut self, key: String, tier: u32, img: Result<Pixels>) {
         let img = match img.and_then(Pixels::surface) {
@@ -270,7 +297,10 @@ impl Cache {
         {
             self.pending.remove(&job.key);
             self.queued_bytes -= cost(job.tier);
-            if self.entries.get(&job.key).is_none_or(|e| e.tier < job.tier) {
+            if let Some(img) = img
+                && !job.cancelled.load(Ordering::Relaxed)
+                && self.entries.get(&job.key).is_none_or(|e| e.tier < job.tier)
+            {
                 self.insert(job.key, job.tier, img);
             }
             changed = true;
@@ -279,6 +309,57 @@ impl Cache {
             }
         }
         changed
+    }
+    /// Called after all canvas layers (including the crop overlay) have requested
+    /// their images. Sampling a pixel or exporting must never cancel a canvas job.
+    pub fn finish_frame(&mut self) {
+        for job in self.pending.values_mut() {
+            let wanted = std::mem::take(&mut job.wanted);
+            if wanted == 0 || (job.tier > 128 && job.tier > wanted) {
+                job.cancelled.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    fn request(&mut self, key: &str, wanted: u32, cold: bool) {
+        let Some(pool) = &self.workers else { return };
+        if let Some(job) = self.pending.get_mut(key) {
+            // Several placements can share one asset at different sizes.
+            job.wanted = job.wanted.max(wanted);
+            return;
+        }
+        // Read the small embedded preview before decoding an original. The next
+        // repaint upgrades it if the reference is still visible at this zoom.
+        let tier = if cold { wanted.min(128) } else { wanted };
+        if self.pending.len() >= QUEUE_LEN || self.queued_bytes + cost(tier) > QUEUE_BYTES {
+            return;
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let job = Job {
+            key: key.into(),
+            tier,
+            cancelled: cancelled.clone(),
+        };
+        if pool.tx.try_send(job).is_ok() {
+            self.queued_bytes += cost(tier);
+            self.pending.insert(
+                key.into(),
+                Pending {
+                    tier,
+                    wanted,
+                    cancelled,
+                },
+            );
+        }
+    }
+
+    pub fn loading(&self) -> bool {
+        self.pending
+            .values()
+            .any(|job| !job.cancelled.load(Ordering::Relaxed))
+    }
+    pub fn settled(&self) -> bool {
+        self.pending.is_empty() && self.failed.is_empty()
     }
     pub fn failed(&self, key: &str) -> bool {
         self.failed.contains(key)
@@ -290,35 +371,11 @@ impl Cache {
         target: f64,
         ui: bool,
     ) -> Option<&ImageSurface> {
-        let tier = if target <= 48. {
-            48
-        } else if target <= 128. {
-            128
-        } else if target <= 512. {
-            512
-        } else if target <= 1024. {
-            1024
-        } else if target <= 2048. {
-            2048
-        } else {
-            4096
-        };
-        if self.entries.get(key).is_none_or(|e| e.tier < tier) && !self.failed.contains(key) {
-            if let Some(pool) = self.workers.as_ref().filter(|_| ui) {
-                if !self.pending.contains(key)
-                    && self.pending.len() < QUEUE_LEN
-                    && self.queued_bytes + cost(tier) <= QUEUE_BYTES
-                    && pool
-                        .tx
-                        .try_send(Job {
-                            key: key.into(),
-                            tier,
-                        })
-                        .is_ok()
-                {
-                    self.queued_bytes += cost(tier);
-                    self.pending.insert(key.into());
-                }
+        let tier = tier_for(target, ui);
+        let resident = self.entries.get(key).map_or(0, |e| e.tier);
+        if resident < tier && !self.failed.contains(key) {
+            if ui && self.workers.is_some() {
+                self.request(key, tier, resident == 0);
             } else {
                 self.insert(key.into(), tier, load(root, key, tier))
             }
@@ -332,3 +389,6 @@ impl Cache {
         Some(entry.levels.at(index))
     }
 }
+
+#[cfg(test)]
+mod tests;

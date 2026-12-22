@@ -4,7 +4,10 @@ use serde_json::{Value, json};
 use std::{collections::HashSet, fs, path::PathBuf, sync::Arc};
 
 mod eraser;
+mod navigation;
 mod saves;
+
+pub use navigation::Navigation;
 
 pub type Pt = [f64; 2];
 pub type Rect = [f64; 4];
@@ -406,6 +409,8 @@ pub struct Document {
     /// The writer and renderers keep immutable snapshots. Only an edit which
     /// shares its predecessor (e.g. with undo) needs to copy the list.
     pub items: Arc<Vec<Item>>,
+    #[serde(default, skip_serializing_if = "Navigation::is_empty")]
+    pub navigation: Arc<Navigation>,
     pub next: u64,
     pub view: View,
     pub revision: u64,
@@ -416,10 +421,12 @@ impl Document {
     }
 }
 /// Undo stores only the changed span, not a copy of thousands of unchanged items.
+#[derive(Default)]
 pub struct Patch {
     start: usize,
     remove: usize,
     insert: Vec<Item>,
+    navigation: Option<Arc<Navigation>>,
 }
 impl Patch {
     fn between(before: Arc<Vec<Item>>, after: &[Item]) -> Self {
@@ -440,18 +447,23 @@ impl Patch {
             start,
             remove: after.len() - start - tail,
             insert,
+            navigation: None,
         }
     }
-    fn apply(self, items: &mut Vec<Item>) -> Self {
-        let remove = self.insert.len();
-        let insert = items
-            .splice(self.start..self.start + self.remove, self.insert)
-            .collect();
-        Self {
-            start: self.start,
-            remove,
-            insert,
+    fn apply(mut self, doc: &mut Document) -> Self {
+        if let Some(previous) = &mut self.navigation {
+            std::mem::swap(previous, &mut doc.navigation);
         }
+        // Never break sharing of the item snapshot for a metadata-only edit.
+        if self.remove != 0 || !self.insert.is_empty() {
+            let remove = self.insert.len();
+            self.insert = doc
+                .items_mut()
+                .splice(self.start..self.start + self.remove, self.insert)
+                .collect();
+            self.remove = remove;
+        }
+        self
     }
 }
 pub struct Board {
@@ -495,12 +507,14 @@ impl Board {
             i.valid()?;
         }
         ensure!(doc.view.zoom > 0., "invalid viewport");
+        doc.navigation.validate(&seen)?;
         Ok(Self::from_document(storage, doc))
     }
     pub fn empty() -> Document {
         Document {
             format: format_version(),
             items: Arc::default(),
+            navigation: Arc::default(),
             next: 1,
             view: View::new(),
             revision: 0,
@@ -615,34 +629,38 @@ impl Board {
         }
     }
     pub fn commit(&mut self, prev: Arc<Vec<Item>>) -> Result<()> {
-        self.doc.revision += 1;
-        if let Err(e) = self
-            .doc
-            .items
-            .iter()
-            .try_for_each(Item::valid)
-            .and_then(|_| self.save())
-        {
+        if let Err(e) = self.doc.items.iter().try_for_each(Item::valid) {
             self.doc.items = prev;
-            self.doc.revision -= 1;
             return Err(e);
         }
-        self.undo.push(Patch::between(prev, &self.doc.items));
+        let mut undo = Patch::between(prev, &self.doc.items);
+        self.doc.prune_groups(&mut undo);
+        self.record(undo)?;
+        self.prune_selection();
+        Ok(())
+    }
+    fn record(&mut self, undo: Patch) -> Result<()> {
+        self.doc.revision += 1;
+        if let Err(e) = self.save() {
+            self.doc.revision -= 1;
+            undo.apply(&mut self.doc);
+            return Err(e);
+        }
+        self.undo.push(undo);
         if self.undo.len() > 60 {
             self.undo.remove(0);
         }
         self.redo.clear();
-        self.prune_selection();
         Ok(())
     }
     pub fn history(&mut self, redo: bool) -> Result<()> {
         let stack = if redo { &mut self.redo } else { &mut self.undo };
         let next = stack.pop().context("Nothing to restore")?;
-        let old = next.apply(self.doc.items_mut());
+        let old = next.apply(&mut self.doc);
         self.doc.revision += 1;
         if let Err(e) = self.save() {
             self.doc.revision -= 1;
-            let failed = old.apply(self.doc.items_mut());
+            let failed = old.apply(&mut self.doc);
             if redo {
                 self.redo.push(failed)
             } else {
@@ -873,7 +891,17 @@ impl Board {
         let first = offset.min(total);
         let last = first.saturating_add(limit).min(total);
         let packed = matches!(self.storage, crate::archive::Storage::Packed(_));
-        json!({"format":self.doc.format,"storage":if packed{"zip"}else{"directory"},"project_path":self.root,"project_dir":(!packed).then_some(&self.root),"images_dir":(!packed).then(||self.root.join("images")),"image_prefix":"images/","total":total,"offset":first,"items":self.doc.items.iter().filter(matches).skip(first).take(last-first).collect::<Vec<_>>(),"revision":self.doc.revision,"selected":self.selected(),"selection":self.selection,"viewport":self.doc.view.region(self.screen),"zoom":self.doc.view.zoom,"bounds":self.area()})
+        json!({
+            "format": self.doc.format, "storage": if packed {"zip"} else {"directory"},
+            "project_path": self.root, "project_dir": (!packed).then_some(&self.root),
+            "images_dir": (!packed).then(|| self.root.join("images")), "image_prefix": "images/",
+            "total": total, "offset": first,
+            "items": self.doc.items.iter().filter(matches).skip(first).take(last-first).collect::<Vec<_>>(),
+            "revision": self.doc.revision, "selected": self.selected(), "selection": self.selection,
+            "viewport": self.doc.view.region(self.screen), "zoom": self.doc.view.zoom, "bounds": self.area(),
+            "views": self.doc.navigation.views.keys().collect::<Vec<_>>(),
+            "groups": self.doc.navigation.groups.keys().collect::<Vec<_>>(),
+        })
     }
 }
 pub fn data_dir() -> PathBuf {

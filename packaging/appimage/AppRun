@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+# Keep the caller's working directory and stdio (relative board paths, MCP).
+usr="${APPDIR:-$(dirname "$0")}/usr"
+export LD_LIBRARY_PATH="$usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export XDG_DATA_DIRS="$usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+export GDK_PIXBUF_MODULE_FILE="$usr/lib/loaders.cache"
+export GIO_MODULE_DIR="$usr/lib/gio/modules"
+exec "$usr/bin/refdesk" "$@"

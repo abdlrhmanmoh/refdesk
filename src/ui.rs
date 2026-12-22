@@ -5,6 +5,8 @@ mod controls;
 mod dialogs;
 mod icons;
 mod input;
+mod navigator;
+mod navigation;
 mod snap;
 mod welcome;
 mod workspace;
@@ -69,6 +71,8 @@ struct WheelZoom {
     started: Instant,
 }
 struct Workspace {
+    overview: Option<render::Overview>,
+    navigation: navigation::Navigation,
     wheel: Option<WheelZoom>,
     board: Board,
     _project_lock: Option<std::fs::File>,
@@ -189,18 +193,10 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
             if let Ok(req) = rx.try_recv() {
                 if req.name=="open_project" {
                     let mut run=||->Result<()>{
-                        ensure!(u.batch.is_none() && u.drag.is_none() && u.editing.is_none(),"Finish the current edit or import first");
-                        let path:PathBuf=serde_json::from_value(req.args["path"].clone())?;
-                        if crate::project::root(&path)? != u.board.root {
-                            u.checkpoint()?;
-                            let mut next = Workspace::start(crate::project::Session::open(&path, false)?)?;
-                            crate::project::remember(&next.board.root)?;
-                            next.board.screen = u.board.screen;
-                            *u = next;
-                            area.queue_draw();
-                        }
-                        if let Some(win)=area.root().and_downcast::<gtk::Window>(){
-                            win.set_title(Some(&format!("Refdesk — {}",u.board.root.file_name().unwrap_or_default().to_string_lossy())));win.present()
+                        let path: PathBuf = serde_json::from_value(req.args["path"].clone())?;
+                        switch_project(&area, &mut u, Open, &path)?;
+                        if let Some(win) = area.root().and_downcast::<gtk::Window>() {
+                            win.present();
                         }
                         Ok(())
                     };
@@ -223,9 +219,14 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
                 } else if u.drag.is_some() {
                     json!({"error":"User is drawing or dragging; retry shortly"})
                 } else {
-                    if req.name=="board_focus"||req.args["fit"]==true {u.wheel=None;}
                     match bridge::handle(&mut u.board, &req.name, &req.args) {
                         Ok(v) => {
+                            if req.name == "board_focus"
+                                || (req.name == "board_edit" && req.args["fit"] == true)
+                            {
+                                u.wheel = None;
+                                u.forget_view();
+                            }
                             if matches!(req.name.as_str(), "board_edit" | "board_history") {
                                 u.show(platform::keys("Shared edit   ·   Ctrl Z to undo"))
                             }
