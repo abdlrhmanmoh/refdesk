@@ -140,7 +140,7 @@ fn load(root: &Storage, key: &str, tier: u32) -> Result<Pixels> {
     } else {
         let img = decode(&root.image(key)?)?;
         if tier <= 128
-            && let Storage::Folder(dir) = root
+            && let Storage::Folder(dir, _) = root
         {
             save_preview(dir, key, &img)
         }

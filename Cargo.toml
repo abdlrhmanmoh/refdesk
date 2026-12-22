@@ -9,7 +9,7 @@ description = "A local reference board and sketch surface for artists and MCP cl
 gtk = { package = "gtk4", version = "0.10", features = ["v4_10"] }
 cairo-rs = { version = "0.21", features = ["png"] }
 pangocairo = "0.21"
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 base64 = "0.22"
 anyhow = "1"

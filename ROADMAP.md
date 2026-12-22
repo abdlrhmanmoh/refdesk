@@ -1,9 +1,8 @@
 # Roadmap
 
 ## Next
-1. Save off the UI thread. Every edit clones the item list and writes the file synchronously; without copy-on-write (Windows, ext4) that copies the whole archive.
-2. GIF and video playback.
-3. Always on top and a see-through window. GTK 4 has no API for always on top, so it needs per-platform code or a compositor rule.
+1. GIF and video playback.
+2. Always on top and a see-through window. GTK 4 has no API for always on top, so it needs per-platform code or a compositor rule.
 
 ## Before shipping on macOS and Windows
 - CI runs the tests on Linux and Windows. The macOS job is manual (Actions > CI > Run workflow) and has not run yet: no runner was available.

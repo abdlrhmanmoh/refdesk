@@ -198,7 +198,7 @@ fn eraser_sweeps_are_atomic_and_spare_notes_and_images() {
     // A single motion crosses three annotations without landing on any.
     u.press([500., 530.], false, false, false);
     u.motion([690., 530.], false);
-    assert_eq!(u.board.doc.items, original[..2]);
+    assert_eq!(u.board.doc.items[..], original[..2]);
     u.release(false).unwrap();
     assert_eq!(u.board.doc.revision, revision + 1);
     drag(&mut u, [0., 30.], [190., 30.], false);
@@ -214,7 +214,7 @@ fn eraser_sweeps_are_atomic_and_spare_notes_and_images() {
     u.release(true).unwrap();
     assert_eq!(u.board.doc.items, original);
     u.action(Redo).unwrap();
-    assert_eq!(u.board.doc.items, original[..2]);
+    assert_eq!(u.board.doc.items[..], original[..2]);
 }
 #[test]
 fn eraser_radius_stays_in_screen_pixels() {
@@ -276,6 +276,35 @@ fn picker_defaults_to_pencil_and_pan_does_not_sample() {
     assert_eq!(u.color, BG);
     assert_eq!(u.tool, Tool::Pen);
     assert!(u.board.doc.items.is_empty());
+}
+#[test]
+fn manual_save_confirmation_waits_for_the_latest_write() {
+    let (_dir, mut u) = workspace(&ROW);
+    u.board.background_saves().unwrap();
+    u.action(Save).unwrap();
+    let (release, wait) = std::sync::mpsc::channel();
+    let (started, ready) = std::sync::mpsc::channel();
+    u.board.after_save(move |_| {
+        started.send(()).unwrap();
+        wait.recv_timeout(Duration::from_secs(10)).unwrap();
+    });
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    u.board.doc.view.zoom = 2.;
+    u.action(Save).unwrap();
+    u.poll_saves();
+    assert!(u.saving);
+    assert!(
+        u.toast.is_none(),
+        "the previous completion arrived too soon"
+    );
+    release.send(()).unwrap();
+    let (done, ready) = std::sync::mpsc::channel();
+    u.board.after_save(move |_| done.send(()).unwrap());
+    ready.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(u.poll_saves());
+    assert!(!u.saving);
+    assert_eq!(u.toast.unwrap().1, "Board saved");
+    assert_eq!(Board::open(u.board.root).unwrap().doc.view.zoom, 2.);
 }
 fn image() -> (tempfile::TempDir, Workspace) {
     let (dir, mut u) = workspace(&[]);

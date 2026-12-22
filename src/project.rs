@@ -56,7 +56,7 @@ fn filename(path: &Path) -> PathBuf {
 pub fn create(path: &Path, copy: Option<&Board>) -> Result<Board> {
     let path = filename(path);
     let blank = Board::from_document(
-        crate::archive::Storage::Folder(PathBuf::new()),
+        crate::archive::Storage::Folder(PathBuf::new(), Default::default()),
         Board::empty(),
     );
     crate::archive::create(&path, copy.unwrap_or(&blank))?;
@@ -76,7 +76,7 @@ pub fn convert(src: &Path, dst: &Path, unpack: bool) -> Result<()> {
         let tmp = tempfile::tempdir_in(dir)?;
         let mut out = Board::open(tmp.path().to_path_buf())?;
         fs::create_dir_all(tmp.path().join(".previews"))?;
-        for item in &b.doc.items {
+        for item in b.doc.items.iter() {
             if let Shape::Image { asset, .. } = &item.shape {
                 let target = tmp.path().join("images").join(asset);
                 if !target.exists() {
@@ -281,7 +281,7 @@ impl Batch {
             item.transform(x - w / 2. + col as f64 * (w + self.gap), top, k);
             row = row.max(item.bounds[3]);
             ids.push(item.id);
-            b.doc.items.push(item);
+            b.doc.items_mut().push(item);
         }
         b.commit(prev)?;
         if count > 1 {

@@ -17,7 +17,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    thread,
 };
 use tempfile::{NamedTempFile, TempDir};
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -39,20 +38,20 @@ type Writer<'a> = ZipWriter<&'a mut File>;
 
 #[derive(Clone)]
 pub enum Storage {
-    Folder(PathBuf),
+    Folder(PathBuf, Arc<Mutex<Option<Stamp>>>),
     Packed(Arc<Package>),
 }
 impl Storage {
     pub fn path(&self) -> &Path {
         match self {
-            Self::Folder(dir) => dir,
+            Self::Folder(dir, _) => dir,
             Self::Packed(p) => &p.path,
         }
     }
     /// Only fresh imports are staged here. Existing members are never unpacked.
     pub fn staging(&self) -> &Path {
         match self {
-            Self::Folder(dir) => dir,
+            Self::Folder(dir, _) => dir,
             Self::Packed(p) => p.stage.path(),
         }
     }
@@ -65,8 +64,20 @@ impl Storage {
             }
         }
         let path = self.staging().join("images").join(key);
-        ensure!(path.symlink_metadata()?.is_file(), "not a regular image");
-        assets::read(&path)
+        let staged = || -> Result<Vec<u8>> {
+            ensure!(path.symlink_metadata()?.is_file(), "not a regular image");
+            assets::read(&path)
+        };
+        staged().or_else(|error| {
+            // A reader can miss the old index, then race publication and cleanup.
+            if let Self::Packed(p) = self {
+                let s = p.index();
+                if s.images.contains(key) {
+                    return s.read(&format!("images/{key}"), MAX_IMAGE);
+                }
+            }
+            Err(error)
+        })
     }
     pub fn thumb(&self, key: &str) -> Option<Vec<u8>> {
         if !assets::valid_asset(key) {
@@ -289,7 +300,6 @@ pub struct Package {
     path: PathBuf,
     stage: TempDir,
     current: Mutex<Arc<Index>>,
-    maintenance: AtomicBool,
     dirty: AtomicBool,
 }
 impl Package {
@@ -311,7 +321,6 @@ impl Package {
                 path,
                 stage,
                 current: Mutex::new(Arc::new(index)),
-                maintenance: AtomicBool::new(false),
                 dirty: AtomicBool::new(dirty),
             })),
             doc,
@@ -385,7 +394,7 @@ impl Package {
             let changed = old.document != data;
             let needs_preview = doc.revision != old.preview_revision;
             if !changed && !(refresh && needs_preview) {
-                return Ok(());
+                return self.unchanged(&old);
             }
             let png = if refresh && needs_preview {
                 Some(preview(src, doc)?)
@@ -394,7 +403,7 @@ impl Package {
             };
             let out = match self.update(&old, src, doc, &data, png.as_deref()) {
                 Ok(out) => out,
-                // Idle compaction can finish while a foreground edit is being prepared.
+                // Retry if another publisher advanced the index while we prepared this copy.
                 Err(_) if !Arc::ptr_eq(&old, &self.index()) => continue,
                 Err(e) => return Err(e),
             };
@@ -411,44 +420,30 @@ impl Package {
             }
         }
     }
-    /// Work on a generation snapshot. A newer foreground save always wins.
-    pub fn idle(self: &Arc<Self>, b: &Board) {
-        if self.maintenance.load(Ordering::Acquire) || !self.dirty.swap(false, Ordering::AcqRel) {
-            return;
-        }
+    pub fn take_dirty(&self) -> bool {
+        self.dirty.swap(false, Ordering::AcqRel)
+    }
+    /// Serialized with normal saves by the board's writer. A pending view change
+    /// or failed edit must never enter the archive through idle maintenance.
+    pub fn maintain(&self, src: &Storage, doc: &Document, mut keep: HashSet<String>) -> Result<()> {
         let old = self.index();
-        let mut keep = keys(&b.doc);
-        b.keep_history_assets(&mut keep);
+        keep.retain(|key| old.images.contains(key));
+        keep.extend(keys(doc));
         let compact = keep.len() < old.images.len();
-        if !compact && old.preview_revision == b.doc.revision {
-            return;
+        if !compact && old.preview_revision == doc.revision {
+            return Ok(());
         }
-        if serde_json::to_vec(&b.doc).ok().as_deref() != Some(old.document.as_slice()) {
+        if serde_json::to_vec(doc)? != old.document {
             self.dirty.store(true, Ordering::Release);
-            return;
+            return Ok(());
         }
-        self.maintenance.store(true, Ordering::Release);
-        let p = self.clone();
-        let src = b.storage.clone();
-        let doc = b.doc.clone();
-        thread::spawn(move || {
-            let run = || -> Result<()> {
-                let png = preview(&src, &doc)?;
-                if !Arc::ptr_eq(&old, &p.index()) {
-                    return Ok(());
-                }
-                let out = if compact {
-                    complete(&p.path, &src, &doc, &keep, &png)?
-                } else {
-                    p.update(&old, &src, &doc, &old.document, Some(&png))?
-                };
-                p.publish(&old, out)?;
-                Ok(())
-            };
-            if let Err(e) = run() {
-                eprintln!("Refdesk background preview/compaction: {e:#}")
-            }
-            p.maintenance.store(false, Ordering::Release);
-        });
+        let png = preview(src, doc)?;
+        let out = if compact {
+            complete(&self.path, src, doc, &keep, &png)?
+        } else {
+            self.update(&old, src, doc, &old.document, Some(&png))?
+        };
+        self.publish(&old, out)?;
+        Ok(())
     }
 }

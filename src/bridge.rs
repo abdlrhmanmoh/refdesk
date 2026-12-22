@@ -20,6 +20,27 @@ pub struct Request {
     pub args: Value,
     pub reply: mpsc::Sender<Value>,
 }
+impl Request {
+    pub fn respond(self, board: &Board, value: Value) {
+        if value.get("error").is_none()
+            && matches!(
+                self.name.as_str(),
+                "board_edit" | "board_focus" | "board_history"
+            )
+        {
+            let revision = board.doc.revision;
+            board.after_save(move |error| {
+                let response = match error {
+                    None => value,
+                    Some(e) => json!({"error":format!("Applied in memory at revision {revision}, but not saved: {e}. Do not repeat the edit; retry saving or use Save As.")}),
+                };
+                let _ = self.reply.send(response);
+            });
+        } else {
+            let _ = self.reply.send(value);
+        }
+    }
+}
 /// Take a consistent copy on the UI thread; PNG encoding and original
 /// image decoding belong on a worker, never in the window frame callback.
 pub struct Views(mpsc::Sender<(Request, crate::archive::Storage, Document, Pt)>);
@@ -51,7 +72,8 @@ impl Views {
                     .find(|item| item.id == id)
                     .cloned()
                     .into_iter()
-                    .collect(),
+                    .collect::<Vec<_>>()
+                    .into(),
             }
         } else {
             b.doc.clone()

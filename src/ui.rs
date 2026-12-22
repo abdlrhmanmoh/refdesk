@@ -84,8 +84,10 @@ struct Workspace {
     drag: Option<Drag>,
     editing: Option<notes::Editor>,
     batch: Option<crate::project::Batch>,
-    before: Vec<Item>,
+    before: std::sync::Arc<Vec<Item>>,
     toast: Option<(Instant, String)>,
+    saving: bool,
+    save_error: Option<String>,
     dirty: Option<Instant>,
 }
 type Shared = Rc<RefCell<Workspace>>;
@@ -108,15 +110,14 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
             return Err(e);
         }
     };
-    let mut board = if let Some(path) = project {
+    let board = if let Some(path) = project {
         let b = crate::project::open(&path)?;
         crate::project::remember(&b.root)?;
         b
     } else {
         crate::project::resume()?
     };
-    board.images.background(&board.storage);
-    let state = Rc::new(RefCell::new(Workspace::new(board)));
+    let state = Rc::new(RefCell::new(Workspace::start(board)?));
     let app = gtk::Application::builder()
         .application_id("io.refdesk.Refdesk")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -147,9 +148,10 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
             if let Some(area)=weak.upgrade(){if !notes::finish(&area,&st,false){return glib::Propagation::Stop}}
             let mut u = st.borrow_mut();
             if u.batch.is_some(){u.show("Please wait for import to finish");return glib::Propagation::Stop}
-            let _ = u.release(false);
-            if let Err(e) = u.board.checkpoint() {
-                u.show(format!("Save failed: {e}"));if let Some(a)=weak.upgrade(){a.queue_draw()}return glib::Propagation::Stop
+            if let Err(e) = u.release(false).and_then(|_| u.checkpoint()) {
+                u.show(format!("Save failed: {e}"));
+                if let Some(a) = weak.upgrade() { a.queue_draw() }
+                return glib::Propagation::Stop
             }
             glib::Propagation::Proceed
         });
@@ -163,7 +165,7 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
                 return glib::ControlFlow::Break;
             };
             let mut u = st.borrow_mut();
-            if u.board.images.pump() | u.poll_import(){area.queue_draw()}
+            if u.board.images.pump() | u.poll_import() | u.poll_saves() { area.queue_draw() }
             controls.sync(&u);
             if u.toast
                 .as_ref()
@@ -180,7 +182,7 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
             if seen!=Some(u.board.doc.revision) || u.drag.is_some() {
                 seen=Some(u.board.doc.revision);idle=Instant::now()
             }else if idle.elapsed()>Duration::from_secs(1) {
-                if let crate::archive::Storage::Packed(p)=&u.board.storage {p.idle(&u.board)}
+                u.board.idle();
                 idle=Instant::now()
             }
             if let Ok(req) = rx.try_recv() {
@@ -189,11 +191,12 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
                         ensure!(u.batch.is_none() && u.drag.is_none() && u.editing.is_none(),"Finish the current edit or import first");
                         let path:PathBuf=serde_json::from_value(req.args["path"].clone())?;
                         if path!=u.board.root{
-                            u.board.checkpoint()?;
-                            let mut b=crate::project::open(&path)?;
-                            crate::project::remember(&b.root)?;
-                            b.images.background(&b.storage);b.screen=u.board.screen;
-                            *u=Workspace::new(b);area.queue_draw();
+                            u.checkpoint()?;
+                            let mut next = Workspace::start(crate::project::open(&path)?)?;
+                            crate::project::remember(&next.board.root)?;
+                            next.board.screen = u.board.screen;
+                            *u = next;
+                            area.queue_draw();
                         }
                         if let Some(win)=area.root().and_downcast::<gtk::Window>(){
                             win.set_title(Some(&format!("Refdesk — {}",u.board.root.file_name().unwrap_or_default().to_string_lossy())));win.present()
@@ -230,8 +233,8 @@ pub fn run(project: Option<PathBuf>) -> Result<()> {
                         Err(e) => json!({"error":format!("{e:#}")}),
                     }
                 };
-                let _ = req.reply.send(value);
                 if !matches!(req.name.as_str(), "board_read" | "board_view") { area.queue_draw() }
+                req.respond(&u.board, value);
             }
             glib::ControlFlow::Continue
         });

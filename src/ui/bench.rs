@@ -12,7 +12,7 @@ fn pan_benchmark() {
         .resize_exact(2040, 3154, image::imageops::FilterType::Nearest)
         .save(&path)
         .unwrap();
-    u.board.doc.items.push(Item {
+    u.board.doc.items_mut().push(Item {
         id: 1,
         bounds: [-275., -425., 550., 850.],
         size: 1.,

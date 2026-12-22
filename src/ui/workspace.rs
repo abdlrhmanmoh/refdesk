@@ -4,6 +4,11 @@ use anyhow::Context as _;
 use std::collections::HashSet;
 
 impl Workspace {
+    pub(super) fn start(mut board: Board) -> Result<Self> {
+        board.background_saves()?;
+        board.images.background(&board.storage);
+        Ok(Self::new(board))
+    }
     pub(super) fn new(board: Board) -> Self {
         Self {
             board,
@@ -21,8 +26,10 @@ impl Workspace {
             drag: None,
             editing: None,
             batch: None,
-            before: vec![],
+            before: Default::default(),
             toast: None,
+            saving: false,
+            save_error: None,
             dirty: None,
         }
     }
@@ -32,6 +39,46 @@ impl Workspace {
     pub(super) fn report(&mut self, r: Result<()>) {
         if let Err(e) = r {
             self.show(e.to_string())
+        }
+    }
+    fn unsaved(&mut self, error: &anyhow::Error) {
+        self.toast = None;
+        self.saving = false;
+        self.save_error = Some(format!("Not saved: {error:#}  ·  Retry or use Save As"));
+    }
+    pub(super) fn poll_saves(&mut self) -> bool {
+        let mut redraw = false;
+        while let Some(result) = self.board.poll_save() {
+            match result {
+                Ok(manual) => {
+                    redraw |= self.save_error.take().is_some();
+                    self.saving |= manual;
+                    if self.saving && !self.board.save_pending() {
+                        self.saving = false;
+                        self.show("Board saved");
+                        redraw = true;
+                    }
+                }
+                Err(e) => {
+                    self.unsaved(&e);
+                    redraw = true;
+                }
+            }
+        }
+        redraw
+    }
+    pub(super) fn checkpoint(&mut self) -> Result<()> {
+        self.board.checkpoint().inspect_err(|e| self.unsaved(e))?;
+        self.save_error = None;
+        self.saving = false;
+        self.dirty = None;
+        Ok(())
+    }
+    /// A failed write to the old project must not prevent rescuing a copy.
+    pub(super) fn before_save_as(&mut self) {
+        self.saving = false;
+        if let Err(e) = self.board.flush_saves() {
+            self.unsaved(&e);
         }
     }
     pub(super) fn size(&self) -> f64 {
@@ -79,6 +126,10 @@ impl Workspace {
             }
         }
         if let Some((_, message)) = &self.toast {
+            render::notice(c, s[0], message);
+        } else if self.saving {
+            render::notice(c, s[0], "Saving…");
+        } else if let Some(message) = &self.save_error {
             render::notice(c, s[0], message);
         }
     }
@@ -170,8 +221,10 @@ impl Workspace {
                 b.edit(ops)?;
             }
             Save => {
-                b.checkpoint()?;
-                self.show("Board saved");
+                b.request_save()?;
+                self.dirty = None;
+                self.toast = None;
+                self.saving = true;
             }
             _ => unreachable!("dialog actions are handled by dispatch"),
         }
@@ -320,7 +373,7 @@ impl Workspace {
             Tool::BoxTool => Shape::Rect,
             _ => unreachable!("only drawing tools create marks"),
         };
-        b.doc.items.push(Item {
+        b.doc.items_mut().push(Item {
             id,
             bounds: [x, y, 0., 0.],
             shape,
@@ -471,7 +524,7 @@ impl Workspace {
                         (handle != Handle::Height).then_some((w + x - from[0]).max(i.size * 3.5));
                     let height = (handle != Handle::Width).then_some((h + y - from[1]).max(0.));
                     if i.reflow(width, height).is_ok() {
-                        b.doc.items[*n] = i
+                        b.doc.items_mut()[*n] = i
                     }
                     return;
                 }
@@ -506,8 +559,9 @@ impl Workspace {
                     .collect();
                 // All or nothing, so a group never comes apart at the limits.
                 if moved.iter().all(|i| i.valid().is_ok()) {
+                    let current = b.doc.items_mut();
                     for (&n, i) in items.iter().zip(moved) {
-                        b.doc.items[n] = i
+                        current[n] = i
                     }
                 } else {
                     *guides = [None; 2];
@@ -515,11 +569,11 @@ impl Workspace {
             }
             Drag::Erase(ref mut last) => {
                 let radius = ERASER_RADIUS / v.zoom;
-                b.doc.items.retain(|i| !i.erased_by(*last, q, radius));
+                b.doc.items_mut().retain(|i| !i.erased_by(*last, q, radius));
                 *last = q;
             }
             Drag::Draw(a) => {
-                let i = b.doc.items.last_mut().unwrap();
+                let i = b.doc.items_mut().last_mut().unwrap();
                 match &mut i.shape {
                     Shape::Stroke { points } => {
                         if dist(*points.last().unwrap(), q) * v.zoom > 0.65 {
@@ -663,7 +717,7 @@ impl Workspace {
         i.bounds[0] = x - i.bounds[2] / 2.;
         i.bounds[1] = y - i.bounds[3] / 2.;
         let prev = b.doc.items.clone();
-        b.doc.items.push(i);
+        b.doc.items_mut().push(i);
         b.commit(prev)?;
         b.selection = vec![id];
         self.tool = Tool::Select;

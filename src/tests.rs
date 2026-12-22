@@ -110,7 +110,7 @@ fn note_width_wraps_without_scaling_and_persists() {
     assert_eq!(t.open().doc.items[0].bounds, [1., 2., 100., 130.]);
     b.history(false).unwrap();
     b.history(false).unwrap();
-    assert_eq!(b.doc.items, [initial]);
+    assert_eq!(b.doc.items.as_slice(), [initial]);
     b.history(true).unwrap();
     b.history(true).unwrap();
     assert_eq!(b.doc.items[0].bounds[2], 100.);

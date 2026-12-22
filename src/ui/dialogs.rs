@@ -70,22 +70,28 @@ pub(super) fn projects(area: &gtk::DrawingArea, state: &Shared, action: Action) 
             if action == Folder {
                 return u.add(vec![path], center);
             }
-            if action != SaveAs {
-                u.board.checkpoint()?;
+            if action == SaveAs {
+                u.before_save_as();
+            } else {
+                u.checkpoint()?;
             }
-            let mut b = match action {
+            let b = match action {
                 Open => crate::project::open(&path)?,
                 New => crate::project::create(&path, None)?,
                 _ => crate::project::create(&path, Some(&u.board))?,
             };
-            crate::project::remember(&b.root)?;
-            b.images.background(&b.storage);
-            b.screen = u.board.screen;
+            let mut next = Workspace::start(b)?;
+            crate::project::remember(&next.board.root)?;
+            next.board.screen = u.board.screen;
             win.set_title(Some(&format!(
                 "Refdesk — {}",
-                b.root.file_name().unwrap_or_default().to_string_lossy()
+                next.board
+                    .root
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
             )));
-            *u = Workspace::new(b);
+            *u = next;
             Ok(())
         };
         let r = operation();

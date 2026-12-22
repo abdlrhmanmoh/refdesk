@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashSet, fs, path::PathBuf};
+use std::{collections::HashSet, fs, path::PathBuf, sync::Arc};
 
 mod eraser;
+mod saves;
 
 pub type Pt = [f64; 2];
 pub type Rect = [f64; 4];
@@ -402,10 +403,17 @@ fn format_version() -> String {
 pub struct Document {
     #[serde(default = "format_version")]
     pub format: String,
-    pub items: Vec<Item>,
+    /// The writer and renderers keep immutable snapshots. Only an edit which
+    /// shares its predecessor (e.g. with undo) needs to copy the list.
+    pub items: Arc<Vec<Item>>,
     pub next: u64,
     pub view: View,
     pub revision: u64,
+}
+impl Document {
+    pub fn items_mut(&mut self) -> &mut Vec<Item> {
+        Arc::make_mut(&mut self.items)
+    }
 }
 /// Undo stores only the changed span, not a copy of thousands of unchanged items.
 pub struct Patch {
@@ -414,7 +422,7 @@ pub struct Patch {
     insert: Vec<Item>,
 }
 impl Patch {
-    fn between(before: Vec<Item>, after: &[Item]) -> Self {
+    fn between(before: Arc<Vec<Item>>, after: &[Item]) -> Self {
         let start = before.iter().zip(after).take_while(|(a, b)| a == b).count();
         let tail = before[start..]
             .iter()
@@ -424,7 +432,10 @@ impl Patch {
             .count();
         let len = before.len() - start - tail;
         let mut insert = Vec::with_capacity(len);
-        insert.extend(before.into_iter().skip(start).take(len));
+        match Arc::try_unwrap(before) {
+            Ok(items) => insert.extend(items.into_iter().skip(start).take(len)),
+            Err(items) => insert.extend_from_slice(&items[start..start + len]),
+        }
         Self {
             start,
             remove: after.len() - start - tail,
@@ -452,6 +463,7 @@ pub struct Board {
     pub redo: Vec<Patch>,
     pub selection: Vec<u64>,
     pub screen: Pt,
+    writer: Option<saves::Writer>,
 }
 impl Board {
     pub fn open(root: PathBuf) -> Result<Self> {
@@ -460,17 +472,24 @@ impl Board {
         } else {
             fs::create_dir_all(root.join("images"))?;
             let file = root.join("board.json");
-            let doc = if file.try_exists()? {
-                serde_json::from_slice(&fs::read(&file)?)
-                    .context("Cannot read board; original left intact")?
+            let (doc, stamp) = if file.try_exists()? {
+                let mut input = fs::File::open(file)?;
+                let stamp = crate::platform::stamp(&input.metadata()?);
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut input, &mut bytes)?;
+                let doc = serde_json::from_slice(&bytes)
+                    .context("Cannot read board; original left intact")?;
+                (doc, Some(stamp))
             } else {
-                Self::empty()
+                (Self::empty(), None)
             };
-            (crate::archive::Storage::Folder(root), doc)
+            let storage =
+                crate::archive::Storage::Folder(root, Arc::new(std::sync::Mutex::new(stamp)));
+            (storage, doc)
         };
         ensure!(doc.format == format_version(), "unsupported project format");
         let mut seen = HashSet::new();
-        for i in &doc.items {
+        for i in doc.items.iter() {
             ensure!(seen.insert(i.id) && i.id < doc.next, "invalid item id");
             i.valid()?;
         }
@@ -480,7 +499,7 @@ impl Board {
     pub fn empty() -> Document {
         Document {
             format: format_version(),
-            items: vec![],
+            items: Arc::default(),
             next: 1,
             view: View::new(),
             revision: 0,
@@ -496,6 +515,7 @@ impl Board {
             redo: vec![],
             selection: vec![],
             screen: [1100., 740.],
+            writer: None,
         }
     }
     pub fn keep_history_assets(&self, keep: &mut HashSet<String>) {
@@ -504,25 +524,6 @@ impl Board {
                 keep.insert(asset.clone());
             }
         }
-    }
-    pub fn checkpoint(&self) -> Result<()> {
-        if let crate::archive::Storage::Packed(p) = &self.storage {
-            return p.save(&self.storage, &self.doc, true);
-        }
-        self.save()
-    }
-    pub fn save(&self) -> Result<()> {
-        if let crate::archive::Storage::Packed(p) = &self.storage {
-            return p.save(&self.storage, &self.doc, false);
-        }
-        let tmp = self.root.join(format!(".board-{}.tmp", std::process::id()));
-        let mut f = fs::File::create_new(&tmp)?;
-        if let Err(e) = std::io::Write::write_all(&mut f, &serde_json::to_vec(&self.doc)?) {
-            let _ = fs::remove_file(&tmp);
-            return Err(e.into());
-        }
-        fs::rename(tmp, self.root.join("board.json"))?;
-        Ok(())
     }
     pub fn alloc(&mut self) -> u64 {
         let id = self.doc.next;
@@ -573,7 +574,7 @@ impl Board {
             i.id = self.alloc();
             i.transform(i.bounds[0] + offset, i.bounds[1] + offset, 1.);
             ids.push(i.id);
-            self.doc.items.push(i);
+            self.doc.items_mut().push(i);
         }
         self.commit(prev)?;
         self.selection = ids;
@@ -611,7 +612,7 @@ impl Board {
             self.doc.view = View::fit(r, self.screen, 48.);
         }
     }
-    pub fn commit(&mut self, prev: Vec<Item>) -> Result<()> {
+    pub fn commit(&mut self, prev: Arc<Vec<Item>>) -> Result<()> {
         self.doc.revision += 1;
         if let Err(e) = self
             .doc
@@ -635,11 +636,11 @@ impl Board {
     pub fn history(&mut self, redo: bool) -> Result<()> {
         let stack = if redo { &mut self.redo } else { &mut self.undo };
         let next = stack.pop().context("Nothing to restore")?;
-        let old = next.apply(&mut self.doc.items);
+        let old = next.apply(self.doc.items_mut());
         self.doc.revision += 1;
         if let Err(e) = self.save() {
             self.doc.revision -= 1;
-            let failed = old.apply(&mut self.doc.items);
+            let failed = old.apply(self.doc.items_mut());
             if redo {
                 self.redo.push(failed)
             } else {
@@ -723,7 +724,7 @@ impl Board {
             .collect::<Result<Vec<_>>>()?;
         at.sort_unstable();
         at.dedup();
-        let items = &mut self.doc.items;
+        let items = self.doc.items_mut();
         let plan = crate::arrange::plan(&at.iter().map(|&n| &items[n]).collect::<Vec<_>>(), how);
         for (n, ([x, y], k)) in at.into_iter().zip(plan) {
             items[n].transform(x, y, k);
@@ -747,12 +748,12 @@ impl Board {
             _ => {
                 let a = self.create(op)?;
                 let id = a.id;
-                self.doc.items.push(a);
+                self.doc.items_mut().push(a);
                 return Ok(id);
             }
         };
         let n = self.index(id)?;
-        let items = &mut self.doc.items;
+        let items = self.doc.items_mut();
         let i = &mut items[n];
         let [x, y, w, h] = i.bounds;
         match op {
@@ -832,7 +833,7 @@ impl Board {
             match self.apply(op) {
                 Ok(id) => ids.push(id),
                 Err(e) => {
-                    for item in &self.doc.items {
+                    for item in self.doc.items.iter() {
                         if item.id >= next {
                             if let Shape::Image { asset, .. } = &item.shape {
                                 let _ = fs::remove_file(

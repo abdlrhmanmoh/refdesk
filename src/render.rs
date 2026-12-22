@@ -383,7 +383,7 @@ fn scene(c: &Context, b: &mut Board, s: Pt, view: View, pass: Pass) {
     let _ = c.save();
     c.translate(ox, oy);
     c.scale(z, z);
-    for i in &b.doc.items {
+    for i in b.doc.items.iter() {
         if matches!(pass, Pass::Export(Some(id)) if id != i.id) {
             continue;
         }

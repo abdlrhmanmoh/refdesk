@@ -1,6 +1,9 @@
 use super::*;
 use crate::{board::Op, bridge::handle, project};
-use std::time::{Duration, Instant};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
 
 const IMAGE: &[u8] = include_bytes!("../../examples/camera.png");
 fn fixture() -> (TempDir, Board) {
@@ -24,14 +27,11 @@ fn package(b: &Board) -> &Arc<Package> {
     };
     p
 }
-fn wait(b: &Board) {
-    let p = package(b);
-    p.idle(b);
-    let now = Instant::now();
-    while p.maintenance.load(Ordering::Acquire) {
-        assert!(now.elapsed() < Duration::from_secs(10));
-        thread::sleep(Duration::from_millis(5));
-    }
+fn maintain(b: &mut Board) {
+    b.background_saves().unwrap();
+    b.idle();
+    b.flush_saves().unwrap();
+    assert_eq!(package(b).index().preview_revision, b.doc.revision);
 }
 #[test]
 fn tail_update_and_offline_roundtrip() {
@@ -121,7 +121,7 @@ fn interrupted_and_conflicting_saves_keep_previous_commit() {
 fn compaction_respects_undo_then_reclaims_unused_images() {
     let (_dir, mut b) = fixture();
     b.edit(vec![Op::Delete { id: 1 }]).unwrap();
-    wait(&b);
+    maintain(&mut b);
     assert_eq!(package(&b).index().images.len(), 1);
     b.history(false).unwrap();
     assert_eq!(
@@ -131,8 +131,9 @@ fn compaction_respects_undo_then_reclaims_unused_images() {
         IMAGE
     );
     b.history(true).unwrap();
-    let clean = project::open(&b.root).unwrap();
-    wait(&clean);
+    b.flush_saves().unwrap();
+    let mut clean = project::open(&b.root).unwrap();
+    maintain(&mut clean);
     assert!(package(&clean).index().images.is_empty());
     assert_eq!(
         ZipArchive::new(File::open(&clean.root).unwrap())
@@ -158,3 +159,5 @@ fn reject_unsafe_zip_names_and_corrupt_archives() {
     assert!(project::open(&path).is_err());
     assert_eq!(path.metadata().unwrap().len(), 50);
 }
+
+mod background;
