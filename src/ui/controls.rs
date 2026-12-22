@@ -367,6 +367,7 @@ pub struct Controls {
     swatches: Vec<gtk::Button>,
     size: gtk::Button,
     status: gtk::Label,
+    canvas: gtk::DrawingArea,
     grid: gtk::Button,
     gray: gtk::Button,
     item_menus: [ItemMenu; 2],
@@ -395,6 +396,7 @@ struct DisplayState {
 impl Controls {
     pub fn attach(win: &impl IsA<gtk::Window>, area: &gtk::DrawingArea, state: &Shared) -> Self {
         win.as_ref().add_css_class("rd-window");
+        area.add_css_class("rd-canvas");
         let style = gtk::CssProvider::new();
         style.load_from_data(include_str!("controls.css"));
         gtk::style_context_add_provider_for_display(
@@ -512,6 +514,7 @@ impl Controls {
             swatches,
             size,
             status,
+            canvas: area.clone(),
             grid,
             gray,
             item_menus,
@@ -587,6 +590,11 @@ impl Controls {
         }
         choose(&self.grid, u.grid);
         choose(&self.gray, u.gray);
+        if u.gray {
+            self.canvas.add_css_class("gray");
+        } else {
+            self.canvas.remove_css_class("gray");
+        }
         let drawing = !matches!(u.tool, Tool::Select | Tool::Pan);
         self.palette.set_visible(drawing);
         for m in &self.item_menus {

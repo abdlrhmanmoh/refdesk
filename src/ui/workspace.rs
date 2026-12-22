@@ -46,12 +46,11 @@ impl Workspace {
         let v = b.doc.view;
         let overlays = render::Overlays {
             grid: self.grid && !self.hidden,
-            gray: self.gray,
             selection: !self.hidden && self.cropping.is_none(),
         };
         render::canvas(c, b, s, v, overlays);
         if let Some(k) = &self.cropping {
-            render::cropping(c, b, s, v, k.id, k.keep, self.gray);
+            render::cropping(c, b, s, v, k.id, k.keep);
         }
         if let Some(Drag::Marquee { from, .. }) = self.drag {
             render::marquee(c, v.screen(from, s), self.pointer);

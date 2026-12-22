@@ -29,8 +29,7 @@ fn pan_benchmark() {
     });
     let surface = cairo::ImageSurface::create(cairo::Format::Rgb24, 1140, 1030).unwrap();
     let c = cairo::Context::new(&surface).unwrap();
-    for (z, gray) in [(0.9, false), (0.3, false), (1.8, false), (0.9, true)] {
-        u.gray = gray;
+    for z in [0.9, 0.3, 1.8] {
         u.board.doc.view.zoom = z;
         let mut times = Vec::new();
         for n in 0..45 {
@@ -44,7 +43,7 @@ fn pan_benchmark() {
         }
         times.sort_by(f64::total_cmp);
         println!(
-            "zoom {z} gray {gray} — median {:.2} ms, p95 {:.2} ms",
+            "zoom {z} — median {:.2} ms, p95 {:.2} ms",
             times[20], times[37]
         );
     }

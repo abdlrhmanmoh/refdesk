@@ -254,7 +254,6 @@ fn draw(c: &Context, i: &Item, surface: Option<&ImageSurface>, interactive: bool
 #[derive(Clone, Copy)]
 pub struct Overlays {
     pub grid: bool,
-    pub gray: bool,
     pub selection: bool,
 }
 pub fn canvas(c: &Context, b: &mut Board, s: Pt, view: View, overlays: Overlays) {
@@ -266,7 +265,7 @@ fn wanted(i: &Item, scale: f64) -> f64 {
     w.max(h) * scale
 }
 /// Show the whole image, dimmed outside the part that will be kept.
-pub fn cropping(c: &Context, b: &mut Board, s: Pt, view: View, id: u64, keep: Rect, gray: bool) {
+pub fn cropping(c: &Context, b: &mut Board, s: Pt, view: View, id: u64, keep: Rect) {
     let Ok(n) = b.index(id) else { return };
     let mut item = b.doc.items[n].clone();
     if item.crop_to(None).is_err() {
@@ -285,9 +284,6 @@ pub fn cropping(c: &Context, b: &mut Board, s: Pt, view: View, id: u64, keep: Re
     c.scale(view.zoom, view.zoom);
     draw(c, &item, Some(img), true);
     let _ = c.restore();
-    if gray {
-        desaturate(c);
-    }
     let [x, y] = view.screen([keep[0], keep[1]], s);
     let (w, h) = (keep[2] * view.zoom, keep[3] * view.zoom);
     c.set_fill_rule(cairo::FillRule::EvenOdd);
@@ -313,14 +309,6 @@ pub fn cropping(c: &Context, b: &mut Board, s: Pt, view: View, id: u64, keep: Re
         fill(c, [x + w * u - 4., y + h * v - 4., 8., 8.], 1.5, "#f4f4f1");
     }
 }
-/// Drop colour but keep brightness, for judging values.
-fn desaturate(c: &Context) {
-    let _ = c.save();
-    c.set_operator(cairo::Operator::HslSaturation);
-    c.set_source_rgb(0.5, 0.5, 0.5);
-    let _ = c.paint();
-    let _ = c.restore();
-}
 pub fn marquee(c: &Context, [a, b]: Pt, [x, y]: Pt) {
     c.rectangle(a.min(x), b.min(y), (x - a).abs(), (y - b).abs());
     c.set_source_rgba(1., 0.52, 0.37, 0.12);
@@ -339,13 +327,8 @@ fn scene(
     only: Option<u64>,
 ) {
     let ui = overlays.is_some();
-    let Overlays {
-        grid,
-        gray,
-        selection,
-    } = overlays.unwrap_or(Overlays {
+    let Overlays { grid, selection } = overlays.unwrap_or(Overlays {
         grid: false,
-        gray: false,
         selection: false,
     });
     let [w, h] = s;
@@ -399,9 +382,6 @@ fn scene(
     }
     b.images.trim();
     let _ = c.restore();
-    if gray {
-        desaturate(c);
-    }
     if selection {
         let chosen = b.chosen();
         let outline = |r: Rect, width: f64| {
