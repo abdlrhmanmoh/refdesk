@@ -75,7 +75,7 @@ impl Allowed {
 
     /// Open exactly the file that was decided on.
     pub fn open(&self, path: &Path) -> Result<File> {
-        let real = self.resolve(path)?;
+        let real = self.resolve(path)?; std::fs::metadata(&real)?;
         let shown = path.display();
         if !self.covers(&real) {
             match self.person {

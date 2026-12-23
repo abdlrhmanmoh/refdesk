@@ -776,6 +776,7 @@ impl BoardApp {
         self.widget.forget_return();
         let mut board = lock(&self.board);
         let old = std::mem::replace(&mut *board, *fresh);
+        self.gate.forget();
         drop(board);
         self.releases.add(move || drop(old));
         self.refuse.store(false, Ordering::SeqCst);
