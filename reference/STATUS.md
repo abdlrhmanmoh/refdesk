@@ -13,7 +13,7 @@ may have committed something newer on `pi-agent-<id>`; compare before continuing
 | --- | --- | --- |
 | `wip/engine` | d73e1028 | `refdesk-engine`, and the rest of `refdesk-core` (geometry, zip/2, arranging) |
 | `wip/text-render` | 1bea7785 | `refdesk-text`, `refdesk-render`: worker says finished with tests passing; needs review and merging |
-| `wip/canvas` | 249fbd68 | `refdesk-canvas` |
+| `wip/canvas` | 249fbd68 | `refdesk-canvas`: feature code written, its 27 tests passed. Fix `examples/bench.rs` line 329 (use `0..200u32`) or `cargo test` fails to build; then run the benchmarks (no speed numbers exist), `cargo fmt`, and test with the real `refdesk_render::note`. Missing: text on failed placeholders, mips for live pictures |
 | `wip/model3d` | 649d45ff | `refdesk-model`: never compiled. Loaders, posing, picking and the shader are written; `render/mod.rs` (Renderer, Gpu, readback), tests and benchmarks are missing, so it cannot build |
 | `wip/media` | 522d87ae | `refdesk-media` (barely started: under 700 lines) |
 
