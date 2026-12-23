@@ -312,7 +312,10 @@ fn halve(src: &[u8], [w, h]: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
             ];
             let o = (y * a + x) as usize * 4;
             for c in 0..4 {
-                let sum = [p, q, r, s].map(|i| u32::from(src[i + c])).iter().sum::<u32>();
+                let sum = [p, q, r, s]
+                    .map(|i| u32::from(src[i + c]))
+                    .iter()
+                    .sum::<u32>();
                 out[o + c] = ((sum + 2) / 4) as u8;
             }
         }
@@ -386,7 +389,11 @@ mod tests {
     #[test]
     fn slots_are_padded_and_mipmapped() {
         let image = RgbaImage::from_fn(40, 10, |x, _| {
-            image::Rgba(if x < 20 { [255, 0, 0, 255] } else { [0, 0, 255, 255] })
+            image::Rgba(if x < 20 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            })
         });
         let p = pack(image, 64, true, 0.);
         assert_eq!((p.size, p.slot, p.levels.len()), ([40, 10], Some(64), 6));

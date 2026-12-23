@@ -30,7 +30,9 @@ pub(crate) struct Slots {
 
 /// Bytes of one layer with its mip chain.
 pub(crate) fn layer_bytes(size: u32) -> usize {
-    (0..LEVELS).map(|l| 4 * (size >> l) as usize * (size >> l) as usize).sum()
+    (0..LEVELS)
+        .map(|l| 4 * (size >> l) as usize * (size >> l) as usize)
+        .sum()
 }
 
 impl Slots {
@@ -83,7 +85,8 @@ impl Slots {
     pub fn free(&mut self, slot: Slot) {
         let per_row = self.size / slot.side;
         let page = &mut self.pages[slot.layer as usize];
-        page.free.push(slot.y / slot.side * per_row + slot.x / slot.side);
+        page.free
+            .push(slot.y / slot.side * per_row + slot.x / slot.side);
         page.used -= 1;
     }
     /// Drop empty layers at the end, so that the texture can shrink.

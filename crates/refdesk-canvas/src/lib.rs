@@ -524,9 +524,10 @@ impl Canvas {
             scratch: &mut self.scratch,
         };
         let moved = frame.moved;
-        self.rescan |= self
-            .scene
-            .restore(|id| moved.is_some_and(|m| m.contains_key(&id)), &mut encoder);
+        self.rescan |= self.scene.restore(
+            |id| moved.is_some_and(|m| m.contains_key(&id)),
+            &mut encoder,
+        );
         if encoder.store.changed || !self.live_changed.is_empty() {
             self.rescan |= !self.live_changed.is_empty();
             encoder.store.changed = false;
@@ -560,13 +561,10 @@ impl Canvas {
             out.top.push(encoder.entry(item, &mut self.dynamic));
         }
         if let Some(crop) = frame.crop
-            && let Some(item) = frame
-                .moved
-                .and_then(|m| m.get(&crop.id))
-                .or_else(|| {
-                    let (c, e) = self.scene.find(crop.id)?;
-                    Some(self.scene.item(c, e))
-                })
+            && let Some(item) = frame.moved.and_then(|m| m.get(&crop.id)).or_else(|| {
+                let (c, e) = self.scene.find(crop.id)?;
+                Some(self.scene.item(c, e))
+            })
             && let Some([x, y, w, h]) = item.full()
         {
             let pivot = item.center();
@@ -663,9 +661,7 @@ impl Canvas {
                 }
                 match overlay.replaced.get(&entry.id) {
                     Some(e) => layout.entry(Buffer::Dynamic, e, None),
-                    None => {
-                        layout.entry(Buffer::Chunk(c), entry, Some(&chunk.data[entry.range()]))
-                    }
+                    None => layout.entry(Buffer::Chunk(c), entry, Some(&chunk.data[entry.range()])),
                 }
             }
         }

@@ -133,9 +133,7 @@ pub(crate) fn flatten(points: &[Pt], out: &mut Vec<Pt>) {
         out.push(s);
         for n in 1..=steps {
             let t = n as f64 / steps as f64;
-            let q = |i: usize| {
-                (1. - t) * (1. - t) * s[i] + 2. * t * (1. - t) * b[i] + t * t * e[i]
-            };
+            let q = |i: usize| (1. - t) * (1. - t) * s[i] + 2. * t * (1. - t) * b[i] + t * t * e[i];
             out.push([q(0), q(1)]);
         }
     }

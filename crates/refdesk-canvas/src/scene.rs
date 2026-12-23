@@ -81,16 +81,16 @@ impl Encoder<'_> {
         let [_, _, w, h] = item.bounds;
         let (source, full) = match &item.shape {
             Shape::Image(p) => {
-                let source = self.store.source(key((0, &p.asset)), || {
-                    Data::Image(p.asset.as_str().into())
-                });
+                let source = self
+                    .store
+                    .source(key((0, &p.asset)), || Data::Image(p.asset.as_str().into()));
                 let [_, _, fw, fh] = item.full().unwrap_or(item.bounds);
                 (source, fw.max(fh))
             }
             Shape::Video(p) => {
-                let source = self.store.source(key((1, &p.asset)), || {
-                    Data::Poster(Arc::new(item.clone()))
-                });
+                let source = self
+                    .store
+                    .source(key((1, &p.asset)), || Data::Poster(Arc::new(item.clone())));
                 let [_, _, fw, fh] = item.full().unwrap_or(item.bounds);
                 (source, fw.max(fh))
             }
@@ -98,11 +98,9 @@ impl Encoder<'_> {
                 // Whatever changes the rendered picture, but not where it is.
                 let looks = serde_json::to_vec(m).unwrap_or_default();
                 let shape = ((w / h.max(1e-9)) * 1000.).round() as u64;
-                let source = self
-                    .store
-                    .source(key((2, looks, shape)), || {
-                        Data::Poster(Arc::new(item.clone()))
-                    });
+                let source = self.store.source(key((2, looks, shape)), || {
+                    Data::Poster(Arc::new(item.clone()))
+                });
                 (source, w.max(h))
             }
             Shape::Note { text, min_height } => {
@@ -213,9 +211,7 @@ impl Scene {
         self.chunks.iter().map(|c| c.data.len()).sum()
     }
     pub fn find(&self, id: u64) -> Option<(usize, usize)> {
-        self.index
-            .get(&id)
-            .map(|&(c, e)| (c as usize, e as usize))
+        self.index.get(&id).map(|&(c, e)| (c as usize, e as usize))
     }
     pub fn item(&self, chunk: usize, entry: usize) -> &Item {
         &self.items[self.chunks[chunk].base + entry]
@@ -323,7 +319,12 @@ impl Scene {
         if self.patched.iter().all(|&id| keep(id)) {
             return false;
         }
-        let gone: Vec<u64> = self.patched.iter().copied().filter(|&id| !keep(id)).collect();
+        let gone: Vec<u64> = self
+            .patched
+            .iter()
+            .copied()
+            .filter(|&id| !keep(id))
+            .collect();
         let items = self.items.clone();
         for id in gone {
             self.patched.remove(&id);
@@ -359,13 +360,7 @@ impl Scene {
             let Some(dirty) = chunk.dirty.take() else {
                 continue;
             };
-            written += upload(
-                device,
-                queue,
-                &mut chunk.buffer,
-                &chunk.data,
-                dirty,
-            );
+            written += upload(device, queue, &mut chunk.buffer, &chunk.data, dirty);
         }
         written
     }

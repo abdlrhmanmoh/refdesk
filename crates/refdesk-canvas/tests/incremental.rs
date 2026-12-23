@@ -26,7 +26,12 @@ impl Random {
         let mut item = match self.below(5) {
             0 => picture(id, &format!("{}.png", self.below(6)), [x, y, 30., 24.]),
             1 => rect(id, [x, y, 20. + self.at(20), 20.], color, 3.),
-            2 => note(id, &format!("note {}", self.below(9)), [x, y, 40., 20.], color),
+            2 => note(
+                id,
+                &format!("note {}", self.below(9)),
+                [x, y, 40., 20.],
+                color,
+            ),
             3 => {
                 let mut p = vec![[x, y]];
                 for _ in 0..self.below(12) {
@@ -132,7 +137,11 @@ fn edits_look_like_a_full_rebuild() {
         let mut edited = items.clone();
         for (n, item) in edited.iter_mut().enumerate().filter(|(n, _)| n % 5 == 0) {
             let [x, y, ..] = item.bounds;
-            let k = if n % 25 == 0 { f64::from(step) * 3. } else { 1. };
+            let k = if n % 25 == 0 {
+                f64::from(step) * 3.
+            } else {
+                1.
+            };
             item.transform(x + 7. * f64::from(step), y - 3., k);
             moved.insert(item.id, item.clone());
         }

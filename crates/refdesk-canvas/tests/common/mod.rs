@@ -24,7 +24,8 @@ pub struct Gpu {
 }
 
 pub fn try_gpu(features: wgpu::Features) -> Option<Gpu> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
         ..Default::default()
@@ -158,7 +159,12 @@ pub fn options() -> Options {
 }
 
 impl Harness {
-    pub fn new(gpu: Gpu, assets: Arc<dyn Assets>, options: Options, format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        gpu: Gpu,
+        assets: Arc<dyn Assets>,
+        options: Options,
+        format: wgpu::TextureFormat,
+    ) -> Self {
         let wakes = Arc::new(AtomicUsize::new(0));
         let count = wakes.clone();
         let canvas = Canvas::new(
@@ -244,7 +250,9 @@ impl Harness {
             texture.size(),
         );
         self.gpu.queue.submit([encoder.finish()]);
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
         self.gpu
             .device
             .poll(wgpu::PollType::wait_indefinitely())

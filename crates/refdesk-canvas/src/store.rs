@@ -155,7 +155,11 @@ impl Store {
         self.atlas_bytes() + self.large_bytes
     }
     pub fn atlas_layers(&self) -> u32 {
-        if self.atlas.size == 0 { 0 } else { self.atlas.layers }
+        if self.atlas.size == 0 {
+            0
+        } else {
+            self.atlas.layers
+        }
     }
     /// (resident, resident in a texture of their own, failed)
     pub fn counts(&self) -> (usize, usize, usize) {
@@ -202,10 +206,14 @@ impl Store {
         id
     }
     pub fn get(&self, id: u32) -> &Source {
-        self.sources[id as usize].as_ref().expect("a referenced source")
+        self.sources[id as usize]
+            .as_ref()
+            .expect("a referenced source")
     }
     fn get_mut(&mut self, id: u32) -> &mut Source {
-        self.sources[id as usize].as_mut().expect("a referenced source")
+        self.sources[id as usize]
+            .as_mut()
+            .expect("a referenced source")
     }
     /// Forget sources that no item refers to and that hold nothing. Failures are
     /// remembered.
@@ -483,7 +491,9 @@ impl Store {
         let sources = &self.sources;
         let victims = self.victims.as_mut().unwrap();
         let found = victims.iter().rposition(|&id| {
-            let resident = sources[id as usize].as_ref().and_then(|s| s.resident.as_ref());
+            let resident = sources[id as usize]
+                .as_ref()
+                .and_then(|s| s.resident.as_ref());
             resident.is_some_and(&which)
         });
         let Some(n) = found else { return false };

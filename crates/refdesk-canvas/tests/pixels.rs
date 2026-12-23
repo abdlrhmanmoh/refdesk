@@ -26,7 +26,11 @@ fn harness(files: Files, items: Vec<Item>) -> Option<Harness> {
 
 /// 8 by 8 cells, all of different colors.
 fn cell_color(cx: u32, cy: u32) -> [u8; 3] {
-    [30 + 30 * cx as u8, 30 + 30 * cy as u8, if (cx + cy) % 2 == 0 { 40 } else { 220 }]
+    [
+        30 + 30 * cx as u8,
+        30 + 30 * cy as u8,
+        if (cx + cy) % 2 == 0 { 40 } else { 220 },
+    ]
 }
 fn cells(side: u32) -> RgbaImage {
     RgbaImage::from_fn(side, side, |x, y| {
@@ -81,7 +85,11 @@ fn every_transform_combination_shows_the_right_pixels() {
         let f = frame(size, 1.);
         let at = f64::from(size - side) / 2.;
         let mut checked = 0;
-        let rots: &[f64] = if side == 256 { &[0., 90., 30., -135.] } else { &[0., 30.] };
+        let rots: &[f64] = if side == 256 {
+            &[0., 90., 30., -135.]
+        } else {
+            &[0., 30.]
+        };
         for turns in 0..4 {
             for mirror in [false, true] {
                 for crop in [None, Some([0.25, 0.125, 0.5, 0.75])] {
@@ -117,7 +125,11 @@ fn every_transform_combination_shows_the_right_pixels() {
         }
         assert!(checked > 10_000, "only {checked} pixels checked");
         let large = h.canvas.stats().large;
-        assert_eq!(large > 0, side == 1024, "atlas and separate textures both used");
+        assert_eq!(
+            large > 0,
+            side == 1024,
+            "atlas and separate textures both used"
+        );
     }
 }
 
@@ -139,7 +151,11 @@ fn opacity_gray_and_hidden() {
     let mut f = frame(128, 1.);
     let image = h.draw(&f);
     let half = |fg: u8, bg: u8| ((u32::from(fg) * 128 + u32::from(bg) * 127) / 255) as u8;
-    assert_pixel(&image, [20, 20], [half(200, 24), half(40, 26), half(20, 31)]);
+    assert_pixel(
+        &image,
+        [20, 20],
+        [half(200, 24), half(40, 26), half(20, 31)],
+    );
     let luma = (200. * 0.2126 + 40. * 0.7152 + 20. * 0.0722f64).round() as u8;
     assert_pixel(&image, [60, 20], [luma; 3]);
     assert_pixel(&image, [100, 20], DARK);
@@ -196,7 +212,13 @@ fn translucent_strokes_do_not_darken_where_they_overlap() {
     let mut loop_ = stroke(
         1,
         // Crosses itself at (100, 100) and has sharp and gentle joints.
-        &[[40., 100.], [160., 100.], [160., 40.], [100., 40.], [100., 170.]],
+        &[
+            [40., 100.],
+            [160., 100.],
+            [160., 40.],
+            [100., 40.],
+            [100., 170.],
+        ],
         "#ffffff",
         20.,
     );
@@ -217,7 +239,14 @@ fn translucent_strokes_do_not_darken_where_they_overlap() {
     let image = h.draw(&f);
     assert_eq!(h.canvas.stats().masks, 3);
     let half = [128; 3];
-    for p in [[60, 100], [100, 100], [160, 100], [160, 40], [100, 40], [100, 150]] {
+    for p in [
+        [60, 100],
+        [100, 100],
+        [160, 100],
+        [160, 40],
+        [100, 40],
+        [100, 150],
+    ] {
         assert_pixel(&image, p, half);
     }
     for x in 30..180 {
@@ -233,7 +262,11 @@ fn translucent_strokes_do_not_darken_where_they_overlap() {
     assert_pixel(&moved, [90, 96], half);
     for y in 0..370 {
         for x in 0..370 {
-            assert_eq!(moved.get_pixel(x, y), image.get_pixel(x + 10, y + 4), "{x},{y}");
+            assert_eq!(
+                moved.get_pixel(x, y),
+                image.get_pixel(x + 10, y + 4),
+                "{x},{y}"
+            );
         }
     }
 }
@@ -289,7 +322,9 @@ fn shapes_match_the_painter() {
     assert_pixel(&image, [200, 200], white);
     assert_pixel(&image, [200, 212], black);
     // A hairline stays one pixel wide.
-    let column: u32 = (230..250).map(|y| u32::from(image.get_pixel(100, y)[0])).sum();
+    let column: u32 = (230..250)
+        .map(|y| u32::from(image.get_pixel(100, y)[0]))
+        .sum();
     assert!((230..=280).contains(&column), "hairline coverage {column}");
 }
 
@@ -333,7 +368,10 @@ fn far_from_the_origin_is_as_exact_as_near_it() {
     for y in 0..256 {
         for x in 0..255 {
             let (p, q) = (b.get_pixel(x, y), a.get_pixel(x + 1, y));
-            assert!((0..4).all(|c| p[c].abs_diff(q[c]) <= 1), "{x},{y}: {p:?} {q:?}");
+            assert!(
+                (0..4).all(|c| p[c].abs_diff(q[c]) <= 1),
+                "{x},{y}: {p:?} {q:?}"
+            );
         }
     }
 }
@@ -443,7 +481,13 @@ fn live_pictures_and_posters() {
     assert_pixel(&image, [70, 20], [0, 0, 255]);
     let green = [0u8, 255, 0, 255].repeat(16);
     h.canvas
-        .set_live(1, Live::Rgba { size: [4, 4], pixels: &green })
+        .set_live(
+            1,
+            Live::Rgba {
+                size: [4, 4],
+                pixels: &green,
+            },
+        )
         .unwrap();
     assert!(h.canvas.needs_repaint());
     let image = h.draw(&f);
@@ -451,12 +495,28 @@ fn live_pictures_and_posters() {
     // The next frame of the same size only replaces the pixels.
     let white = [255u8; 64];
     h.canvas
-        .set_live(1, Live::Rgba { size: [4, 4], pixels: &white })
+        .set_live(
+            1,
+            Live::Rgba {
+                size: [4, 4],
+                pixels: &white,
+            },
+        )
         .unwrap();
     let image = h.draw(&f);
     assert_eq!(h.canvas.stats().written, 0);
     assert_pixel(&image, [20, 20], [255; 3]);
-    assert!(h.canvas.set_live(1, Live::Rgba { size: [4, 5], pixels: &white }).is_err());
+    assert!(
+        h.canvas
+            .set_live(
+                1,
+                Live::Rgba {
+                    size: [4, 5],
+                    pixels: &white
+                }
+            )
+            .is_err()
+    );
 
     // A texture of the caller's own.
     let texture = h.target([8, 8], FORMAT);
@@ -519,7 +579,10 @@ fn an_idle_canvas_stays_idle_and_remembers_failures() {
     assert_pixel(&image, [145, 25], failed);
     assert_eq!(h.canvas.stats().failed, 2);
     assert!(h.wakes.load(Ordering::Relaxed) > 0);
-    let (reads, wakes) = (files.reads.load(Ordering::Relaxed), h.wakes.load(Ordering::Relaxed));
+    let (reads, wakes) = (
+        files.reads.load(Ordering::Relaxed),
+        h.wakes.load(Ordering::Relaxed),
+    );
     let target = h.target(f.size, FORMAT);
     for n in 0..5 {
         let mut moved = f;
