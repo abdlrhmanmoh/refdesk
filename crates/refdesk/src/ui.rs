@@ -1420,7 +1420,13 @@ pub(super) mod tests {
         assert_eq!(selection(&h), [1]);
         assert!(matches!(h.state().widget.marks(), [Mark::Marquee(_)]));
         release(&mut h, end, Modifiers::NONE);
-        assert!(h.state().widget.marks().is_empty());
+        assert!(
+            !h.state()
+                .widget
+                .marks()
+                .iter()
+                .any(|m| matches!(m, Mark::Marquee(_)))
+        );
 
         let from = screen(&h, 100., -200.);
         let to = screen(&h, 0., -50.);

@@ -342,7 +342,18 @@ impl BoardWidget {
             canvas.set_items(source.items());
         }
         let space = ui.input(|i| i.key_down(egui::Key::Space));
-        let preview = self.tools.preview(source, size, space);
+        let modifiers = ui.input(|i| i.modifiers);
+        let hover = response.hover_pos().map(|pos| {
+            let screen = [f64::from(pos.x - rect.min.x), f64::from(pos.y - rect.min.y)];
+            Pointer {
+                screen,
+                world: source.view().world(screen, size),
+                shift: modifiers.shift,
+                free: modifiers.command,
+                pan: space,
+            }
+        });
+        let preview = self.tools.preview(source, size, space, hover);
         if self.busy() || response.hovered() {
             ctx.set_cursor_icon(preview.cursor);
         }

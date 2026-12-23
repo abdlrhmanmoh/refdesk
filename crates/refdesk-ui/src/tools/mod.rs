@@ -109,7 +109,8 @@ pub trait Handler {
     }
     /// Drop the gesture in progress.
     fn cancel(&mut self) {}
-    fn preview(&self, _cx: &Cx, _out: &mut Preview) {}
+    /// `hover` is the pointer over the board when no button is down.
+    fn preview(&self, _cx: &Cx, _hover: Option<Pointer>, _out: &mut Preview) {}
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -216,8 +217,15 @@ impl ToolState {
         }
     }
 
-    /// `space` is whether Space is held.
-    pub fn preview(&self, source: &dyn BoardSource, size: Pt, space: bool) -> Preview {
+    /// `space` is whether Space is held; `hover` is the pointer when no button
+    /// is down, so a tool can show the cursor it would act with.
+    pub fn preview(
+        &self,
+        source: &dyn BoardSource,
+        size: Pt,
+        space: bool,
+        hover: Option<Pointer>,
+    ) -> Preview {
         let cx = Cx {
             source,
             size,
@@ -226,7 +234,7 @@ impl ToolState {
             weight: self.weight,
         };
         let mut out = Preview::default();
-        self.handler.preview(&cx, &mut out);
+        self.handler.preview(&cx, hover, &mut out);
         match &self.held {
             Some(held) if held.panning => out.cursor = egui::CursorIcon::Grabbing,
             _ if space => out.cursor = egui::CursorIcon::Grab,

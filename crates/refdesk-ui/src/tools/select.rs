@@ -177,7 +177,7 @@ impl Handler for Select {
         self.resize.cancel();
     }
 
-    fn preview(&self, cx: &Cx, out: &mut Preview) {
+    fn preview(&self, cx: &Cx, hover: Option<Pointer>, out: &mut Preview) {
         match &self.gesture {
             Some(Gesture::Move {
                 from,
@@ -199,6 +199,8 @@ impl Handler for Select {
             }
             _ => {}
         }
-        self.resize.preview(cx, out);
+        if matches!(self.gesture, None | Some(Gesture::Resize)) {
+            self.resize.preview(cx, hover, out);
+        }
     }
 }

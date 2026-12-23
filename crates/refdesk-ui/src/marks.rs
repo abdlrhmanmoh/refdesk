@@ -9,6 +9,9 @@ pub enum Mark {
     Marquee(Rect),
     /// A level or upright line that a moving selection has snapped to.
     Guide([Pt; 2]),
+    /// A grab point for resizing, at a board point, `size` being its width and
+    /// height in screen pixels so that it stays the same size at any zoom.
+    Handle { at: Pt, size: [f32; 2] },
 }
 
 /// Draw `mark` for a board shown in `area`.
@@ -40,6 +43,11 @@ pub(crate) fn paint(painter: &egui::Painter, area: egui::Rect, view: View, mark:
             let line = [a - past, b + past];
             painter.line_segment(line, Stroke::new(3., Color32::from_black_alpha(115)));
             painter.line_segment(line, Stroke::new(1., Color32::from_rgb(104, 225, 255)));
+        }
+        Mark::Handle { at: p, size } => {
+            let center = at(p);
+            let rect = egui::Rect::from_center_size(center, vec2(size[0], size[1]));
+            painter.rect_filled(rect, 3., Color32::from_rgb(255, 133, 94));
         }
     }
 }

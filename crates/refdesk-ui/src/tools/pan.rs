@@ -37,7 +37,7 @@ impl Handler for Pan {
     fn cancel(&mut self) {
         self.last = None;
     }
-    fn preview(&self, _: &Cx, out: &mut Preview) {
+    fn preview(&self, _: &Cx, _hover: Option<Pointer>, out: &mut Preview) {
         out.cursor = egui::CursorIcon::Grab;
     }
 }
