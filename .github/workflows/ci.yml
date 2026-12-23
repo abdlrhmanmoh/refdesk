@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, rust-native]
     paths-ignore: ["**.md"]
   pull_request:
     paths-ignore: ["**.md"]
@@ -24,6 +24,8 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev
       - run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
+      - run: cargo xtask layers
+      - run: rustup target add wasm32-unknown-unknown && cargo xtask wasm
       - run: cargo test --locked
 
   # macOS runners are scarce and cost the most minutes: start this one by hand.
