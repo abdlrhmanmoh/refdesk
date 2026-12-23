@@ -1,7 +1,7 @@
 //! Turning PureRef transforms into Refdesk items.
 
 use crate::{Affine, Image, Note};
-use refdesk_core::{Item, PAPER, Picture, Rect, Shape, rotate, valid_color};
+use refdesk_core::{Item, PAPER, Picture, Rect, Shape, valid_color};
 
 /// Scale, clockwise degrees and mirroring of a transform. Skew is dropped.
 struct Pose {
@@ -113,13 +113,7 @@ fn crop(item: &mut Item, keep: Rect) {
     if let Some(crop) = out.picture_mut().and_then(|p| p.crop.as_mut()) {
         *crop = crop.map(|v| v.clamp(0., 1.));
     }
-    if out.rot != 0. {
-        let (from, to) = (item.center(), out.center());
-        let want = rotate(to, from, out.rot);
-        let [x, y, ..] = &mut out.bounds;
-        *x = coordinate(*x + want[0] - to[0]);
-        *y = coordinate(*y + want[1] - to[1]);
-    }
+    // crop_to already shifts a rotated item so the kept pixels stay put.
     *item = out;
 }
 
