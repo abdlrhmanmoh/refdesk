@@ -10,6 +10,4 @@ if ! PATH="$PATH:/usr/sbin:/sbin" ldconfig -p 2>/dev/null | grep -q 'libwayland-
 fi
 export LD_LIBRARY_PATH="$libs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export XDG_DATA_DIRS="$usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
-export GDK_PIXBUF_MODULE_FILE="$usr/lib/loaders.cache"
-export GIO_MODULE_DIR="$usr/lib/gio/modules"
 exec "$usr/bin/refdesk" "$@"

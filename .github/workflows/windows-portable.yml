@@ -19,14 +19,9 @@ jobs:
           msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-ucrt-x86_64-gtk4
-            mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-rust
             mingw-w64-ucrt-x86_64-python
-            mingw-w64-ucrt-x86_64-librsvg
-            mingw-w64-ucrt-x86_64-fontconfig
-            mingw-w64-ucrt-x86_64-hicolor-icon-theme
       - name: Build and bundle Refdesk
         run: python packaging/windows/build.py
       - name: Smoke test the extracted ZIP without MSYS2 on PATH

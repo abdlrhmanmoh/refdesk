@@ -1,4 +1,4 @@
-"""Exercise the extracted portable ZIP, not the Cargo build or installed GTK."""
+"""Exercise the extracted portable ZIP, not the Cargo build."""
 
 import argparse
 from contextlib import contextmanager
@@ -100,14 +100,14 @@ def smoke(app, work, env):
             # Enumerate the directory rather than stat a Windows AF_UNIX reparse point.
             while not ipc.is_dir() or 'live.sock' not in os.listdir(ipc):
                 if gui.poll() is not None:
-                    raise RuntimeError(f'GTK exited during startup: {gui.returncode}')
+                    raise RuntimeError(f'Refdesk exited during startup: {gui.returncode}')
                 if time.monotonic() >= deadline:
                     raise TimeoutError('No desktop socket')
                 time.sleep(0.1)
             with mcp(app, options) as call:
                 check(call(2, 'board_read'), 2)
-            assert gui.poll() is None, 'GTK exited during live MCP check'
-            print('GTK and live stdio MCP passed')
+            assert gui.poll() is None, 'Refdesk exited during live MCP check'
+            print('Window and live stdio MCP passed')
         finally:
             gui.terminate()
             gui.wait(timeout=5)
@@ -121,12 +121,12 @@ def main():
         work = Path(tmp)
         with ZipFile(args.zip) as bundle:
             bundle.extractall(work)
-        # Allowlist Windows variables: no MSYS2 PATH, GTK, GIO, pixbuf or XDG overrides.
+        # Allowlist Windows variables: no MSYS2 PATH or XDG overrides.
         env = {k: os.environ[k] for k in ('SystemRoot', 'WINDIR', 'SystemDrive', 'USERPROFILE',
                                          'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA') if k in os.environ}
         windows = Path(env['SystemRoot'])
         env.update(PATH=os.pathsep.join([str(windows / 'System32'), str(windows)]),
-                   TEMP=tmp, TMP=tmp, REFDESK_HOME=str(work / 'home'), GSK_RENDERER='cairo')
+                   TEMP=tmp, TMP=tmp, REFDESK_HOME=str(work / 'home'))
         smoke(work / 'Refdesk/bin/refdesk.exe', work, env)
 
 

@@ -42,45 +42,14 @@ def bundle_dlls(app, roots):
                 raise RuntimeError(f'Unresolved import: {binary.name} needs {name}')
 
 
-def bundle_gtk(app):
-    # GdkPixbuf loads these modules at runtime, not through the PE import table.
-    pixbuf = Path('lib/gdk-pixbuf-2.0/2.10.0')
-    loaders = sorted((PREFIX / pixbuf / 'loaders').glob('*.dll'))
-    if not any('svg' in path.name for path in loaders):
-        raise RuntimeError('Missing librsvg pixbuf loader')
-    for path in loaders:
-        copy(path, app / path.relative_to(PREFIX))
-    # MSYS2 builds GdkPixbuf in relocatable mode. Require prefix-relative paths
-    # for every module, never a path into the build machine's installation.
-    cache = sp.check_output([BIN / 'gdk-pixbuf-query-loaders.exe', *loaders], encoding='utf-8')
-    entries = {Path(json.loads(line)) for line in cache.splitlines() if line.endswith('.dll"')}
-    if entries != {path.relative_to(PREFIX) for path in loaders}:
-        raise RuntimeError(f'Incomplete or non-relocatable pixbuf cache:\n{cache}')
-    (app / pixbuf / 'loaders.cache').write_text(cache, encoding='utf-8', newline='\n')
-    bundle_dlls(app, [app / 'bin/refdesk.exe', *loaders])
-    if not any((app / 'bin').glob('libgtk-4-*.dll')):
-        raise RuntimeError('GTK 4 was not bundled')
-
-    schemas = Path('share/glib-2.0/schemas')
-    for path in (PREFIX / schemas).glob('org.gtk.gtk4.*.gschema.xml'):
-        copy(path, app / schemas / path.name)
-    sp.run([BIN / 'glib-compile-schemas.exe', '--strict', app / schemas], check=True)
-    if not (app / schemas / 'gschemas.compiled').is_file():
-        raise RuntimeError('Missing GTK schemas')
-    for folder in ('etc/fonts', 'share/icons/Adwaita'):
-        shutil.copytree(PREFIX / folder, app / folder, ignore=shutil.ignore_patterns('icon-theme.cache'))
-    for file in ('share/icons/hicolor/index.theme', 'share/mime/mime.cache'):
-        copy(PREFIX / file, app / file)
-    icon = 'io.refdesk.Refdesk.svg'
-    copy(ROOT / 'assets' / icon, app / 'share/icons/hicolor/scalable/apps' / icon)
-
-
 def notices(app):
     copy(ROOT / 'LICENSE', app / 'LICENSE')
     copy(Path(__file__).with_name('README.md'), app / 'README.md')
     # Include a superset: some DLL packages keep notices in the compiler or
     # development package, not in the package that owns the DLL.
-    shutil.copytree(PREFIX / 'share/licenses', app / 'share/licenses')
+    licenses = PREFIX / 'share/licenses'
+    if licenses.is_dir():
+        shutil.copytree(licenses, app / 'share/licenses')
     metadata = sp.check_output(['cargo', 'metadata', '--locked', '--format-version=1',
                                 '--filter-platform', 'x86_64-pc-windows-gnu'])
     for crate in json.loads(metadata)['packages']:
@@ -91,7 +60,14 @@ def notices(app):
             if file.is_file() and file.name.lower().startswith(('license', 'copying', 'notice')):
                 copy(file, dest / file.name)
         if not dest.is_dir():
-            raise RuntimeError(f'No license notice found for {dest.name}')
+            # Several crates (egui among them) publish no notice file.
+            if not crate['license']:
+                raise RuntimeError(f'No license notice found for {dest.name}')
+            dest.mkdir(parents=True)
+            (dest / 'NOTICE.txt').write_text(
+                f"{dest.name}\nLicense: {crate['license']}\n"
+                f"Authors: {', '.join(crate['authors'])}\n"
+                f"Source: {crate['repository']}\n", encoding='utf-8')
 
 
 def main():
@@ -102,7 +78,9 @@ def main():
     with tempfile.TemporaryDirectory(dir=TARGET) as staging:
         app = Path(staging) / 'Refdesk'
         copy(TARGET / 'release/refdesk.exe', app / 'bin/refdesk.exe')
-        bundle_gtk(app)
+        # The egui/wgpu binary links little beyond the MSYS2 C++ runtime;
+        # follow its PE imports and bundle whatever is not a Windows system DLL.
+        bundle_dlls(app, [app / 'bin/refdesk.exe'])
         notices(app)
         print(shutil.make_archive(str(TARGET / 'Refdesk-windows-x64-TEST'), 'zip', staging, app.name))
 

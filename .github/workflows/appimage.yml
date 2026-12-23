@@ -18,24 +18,24 @@ jobs:
       - name: Check release tag against Cargo.toml
         if: github.ref_type == 'tag'
         run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           test "$GITHUB_REF_NAME" = "v$version"
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev librsvg2-common dconf-gsettings-backend \
-            adwaita-icon-theme shared-mime-info desktop-file-utils squashfs-tools
+          # The libraries are the ones build.py bundles although ldd cannot see them.
+          sudo apt-get install -y desktop-file-utils squashfs-tools libxkbcommon0 libxkbcommon-x11-0 \
+            libxcursor1 libxi6 libwayland-client0 libwayland-egl1
           rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked
+      - run: cargo test --locked --workspace
       - run: python3 packaging/appimage/build.py
-      - name: Test without system GTK or FUSE
+      - name: Test without FUSE
         run: |
           docker run --rm -v "$PWD/target/appimage:/dist:ro" \
             -v "$PWD/packaging/appimage:/tests:ro" ubuntu:24.04 bash -ec '
               apt-get update
-              apt-get install -y --no-install-recommends python3 xvfb xauth weston fonts-dejavu-core fontconfig libgl1
-              test ! -e /usr/lib/x86_64-linux-gnu/libgtk-4.so.1
+              apt-get install -y --no-install-recommends python3 xvfb xauth weston fonts-dejavu-core fontconfig libgl1 libegl1 libx11-xcb1
               cd /dist
               sha256sum -c *.sha256
               export APPIMAGE_EXTRACT_AND_RUN=1
@@ -50,7 +50,7 @@ jobs:
                 sleep 0.1
               done
               test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
-              GDK_BACKEND=wayland python3 /tests/smoke.py /dist/*.AppImage
+              python3 /tests/smoke.py /dist/*.AppImage
               kill "$compositor"
             '
       - uses: actions/upload-artifact@v7
