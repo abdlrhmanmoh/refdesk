@@ -6,8 +6,8 @@ Plan and rules: `/ARCHITECTURE.md`, `reference/WORKERS.md`. The GTK editor still
 **Merged and tested here:** `refdesk-core` (v2 item types), `refdesk-mcp`, `refdesk-figure`, `refdesk-cutout`,
 `refdesk-pur`.
 
-**Unfinished, unreviewed, not merged.** Snapshots taken while the workers were running; they may not compile. A worker
-may have committed something newer on `pi-agent-<id>`; compare before continuing.
+**Unfinished, unreviewed, not merged.** Snapshots taken while the workers were running; they may not compile. The
+workers' final commits were moved onto these branches where they committed after the snapshot (media: `a5f2ddf`).
 
 | Branch | Worker id | Crates |
 | --- | --- | --- |
@@ -15,7 +15,7 @@ may have committed something newer on `pi-agent-<id>`; compare before continuing
 | `wip/text-render` | 1bea7785 | `refdesk-text`, `refdesk-render`: worker says finished with tests passing; needs review and merging |
 | `wip/canvas` | 249fbd68 | `refdesk-canvas`: feature code written, its 27 tests passed. Fix `examples/bench.rs` line 329 (use `0..200u32`) or `cargo test` fails to build; then run the benchmarks (no speed numbers exist), `cargo fmt`, and test with the real `refdesk_render::note`. Missing: text on failed placeholders, mips for live pictures |
 | `wip/model3d` | 649d45ff | `refdesk-model`: never compiled. Loaders, posing, picking and the shader are written; `render/mod.rs` (Renderer, Gpu, readback), tests and benchmarks are missing, so it cannot build |
-| `wip/media` | 522d87ae | `refdesk-media` (barely started: under 700 lines) |
+| `wip/media` | 522d87ae | `refdesk-media` at `a5f2ddf` (salvaged 23 Dec from the worker's own final commit; the earlier `cc87dfd` snapshot lacked the demux files): animation, YUV frames and MP4/WebM demuxing, ~1,500 lines, not wired into `lib.rs`, never compiled. The worker hit the usage limit (429) right after committing, so no report or tests |
 
 Merging: cherry-pick; only `Cargo.lock` should conflict (keep ours, let cargo add the new entries). Before the merge
 the stubs in `refdesk-text` and `refdesk-render` stand in for the real thing.
