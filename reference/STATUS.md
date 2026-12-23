@@ -13,8 +13,8 @@ in the workspace `Cargo.toml`. So the window is native Wayland now and the choic
 GNOME has no data-control protocol, so pasting a picture there may not work; not tried.
 
 Next, in this order:
-1. The owner tries the new window on a copy of a board with a separate `REFDESK_HOME`. Never seen on a desktop: the new
-   layout, file dialogs, and dropping folders and boards.
+1. The owner has tried dragging, dropping and pasting on Umbriel with native Wayland, and they work. Not yet tried by hand:
+   notes, crop, search, Save as, export, and closing with unsaved work.
 2. Try the AppImage and the Windows portable build.
 3. A second launch that hands its board to the open window.
 
