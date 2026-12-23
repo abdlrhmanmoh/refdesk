@@ -29,6 +29,15 @@ fn window() -> Window {
 }
 
 impl Window {
+    /// Run frames until `done`, for as long as only a hang would take.
+    fn until(&mut self, done: impl Fn(&BoardApp) -> bool) {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !done(self.h.state()) {
+            assert!(std::time::Instant::now() < limit, "never happened");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.h.step();
+        }
+    }
     fn screen(&self, [x, y]: Pt) -> Pos2 {
         let view = lock(&self.h.state().board).doc.view;
         self.h.state().widget.rect().center()
@@ -653,12 +662,7 @@ fn closing_saves_what_is_being_typed() {
     assert!(!w.editing());
     assert_eq!(words(&w.items()[3]), "before closing");
     let file = w.dir.path().join("board.json");
-    for _ in 0..40 {
-        if !lock(&w.h.state().board).save_pending() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    w.until(|app| !lock(&app.board).save_pending());
     let saved = std::fs::read_to_string(file).unwrap();
     assert!(saved.contains("before closing"));
 }
@@ -670,19 +674,37 @@ fn opening_another_board_saves_what_is_being_typed() {
     w.place(EMPTY);
     w.type_text("before leaving");
     w.h.state_mut().open(other.path().to_owned());
-    for _ in 0..40 {
-        if lock(&w.h.state().board).root == other.path() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        w.h.step();
-    }
+    let next = refdesk_engine::platform::canonical(other.path()).unwrap();
+    w.until(|app| lock(&app.board).root == next);
     w.h.run();
     assert!(!w.editing());
     assert!(w.items().is_empty(), "nothing goes to the other board");
     let first = Board::open_read_only(w.dir.path()).unwrap();
     assert_eq!(first.doc.items.len(), 4);
     assert_eq!(words(&first.doc.items[3]), "before leaving");
+}
+
+#[test]
+fn a_board_is_not_left_while_it_refuses_the_note_being_typed() {
+    let mut w = window();
+    // Further out than an item may be, so the note cannot be added.
+    lock(&w.h.state().board).doc.view.center = [2e7, 0.];
+    w.place([2e7, 0.]);
+    w.type_text("keep me");
+    let root = w.h.input_mut().viewports.get_mut(&ViewportId::ROOT);
+    root.unwrap().events.push(ViewportEvent::Close);
+    w.h.step();
+    let sent = &w.h.output().viewport_output[&ViewportId::ROOT].commands;
+    assert!(sent.contains(&egui::ViewportCommand::CancelClose));
+    assert!(w.editing() && w.h.state().error.is_some());
+
+    let other = tempfile::tempdir().unwrap();
+    w.h.state_mut().open(other.path().to_owned());
+    w.until(|app| app.opening.is_none());
+    w.h.run();
+    assert!(w.editing() && w.h.state().error.is_some());
+    assert!(w.h.state().leaving.is_none());
+    assert_eq!(w.items().len(), 3, "still the first board");
 }
 
 #[test]

@@ -579,7 +579,8 @@ impl BoardApp {
         self.copying = None;
     }
 
-    /// Stop AI edits and save what is not on disk yet.
+    /// Stop AI edits and save what is not on disk yet. Stays when a note being
+    /// typed cannot be saved.
     fn start_leaving(&mut self, leaving: Leaving) {
         let shared = self.board.clone();
         let mut board = lock(&shared);
@@ -588,6 +589,14 @@ impl BoardApp {
             board: &mut board,
             error: &mut self.error,
         });
+        if self.widget.editing() {
+            // The board did not take the note being typed, and `error` says why.
+            // Leaving now would lose the text.
+            if let Leaving::Open(fresh, _) = leaving {
+                self.releases.add(move || drop(fresh));
+            }
+            return;
+        }
         if let Err(e) = board.commit() {
             self.error = Some(format!("{e:#}"));
         }
@@ -629,7 +638,7 @@ impl BoardApp {
             self.stay();
             self.start_leaving(Leaving::Close);
         }
-        if self.ready() {
+        if self.leaving.is_some() && self.ready() {
             self.may_close = true;
             self.leaving = None;
         } else {
