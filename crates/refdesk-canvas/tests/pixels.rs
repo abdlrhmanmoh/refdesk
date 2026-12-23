@@ -262,10 +262,11 @@ fn translucent_strokes_do_not_darken_where_they_overlap() {
     assert_pixel(&moved, [90, 96], half);
     for y in 0..370 {
         for x in 0..370 {
-            assert_eq!(
-                moved.get_pixel(x, y),
-                image.get_pixel(x + 10, y + 4),
-                "{x},{y}"
+            // Software adapters may round a soft edge differently after the pan.
+            let (p, q) = (moved.get_pixel(x, y), image.get_pixel(x + 10, y + 4));
+            assert!(
+                (0..4).all(|c| p[c].abs_diff(q[c]) <= 1),
+                "{x},{y}: {p:?} {q:?}"
             );
         }
     }

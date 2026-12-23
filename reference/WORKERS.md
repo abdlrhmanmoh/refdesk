@@ -21,6 +21,9 @@ it. A small additive change to `refdesk-core` is allowed; list it in your report
 **Quality**
 - Fast by design: measure with a release build, and put numbers in the report. No allocation per item per frame
   where it can be avoided. State the before and after when you optimize.
+- Don't reinvent. Before designing something that others have solved, look for a maintained crate or an open project that
+  does it well, and use it if it is small, sound and fits our direction. Copy code only under MIT, Apache-2.0, BSD, Zlib,
+  ISC or similar terms, with its notice; from GPL projects take ideas, never code. Name the source in your report.
 - Prefer pure Rust crates. A C library is acceptable only when there is no sound Rust one, built from source by cargo,
   permissively licensed; justify it in the report.
 - Parsers of files have limits and never panic. Add a test with truncated and corrupted input.
