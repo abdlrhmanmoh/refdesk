@@ -15,12 +15,24 @@ pub enum Command {
     Delete,
     Save,
     Fit,
+    /// Frame the selection.
+    FocusSelection,
     Duplicate,
     Rotate,
     Mirror,
     Front,
     Back,
     Arrange(arrange::How),
+    ZoomIn,
+    ZoomOut,
+    /// Back to 100%.
+    Actual,
+    /// The next (true) or previous image in the stack.
+    StepImage(bool),
+    /// Back to where looking at an image started.
+    Return,
+    Grid,
+    Gray,
 }
 
 /// The commands pressed this frame; none while `typing` in a text field.
@@ -29,8 +41,8 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
         return vec![];
     }
     ctx.input(|i| {
-        let (command, shift) = (i.modifiers.command, i.modifiers.shift);
-        let plain = !command && !i.modifiers.alt;
+        let (command, shift, alt) = (i.modifiers.command, i.modifiers.shift, i.modifiers.alt);
+        let plain = !command && !alt;
         [
             (Command::Escape, i.key_pressed(Key::Escape)),
             (Command::Tool(Tool::Select), plain && i.key_pressed(Key::V)),
@@ -46,7 +58,11 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
                 i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
             ),
             (Command::Save, command && i.key_pressed(Key::S)),
-            (Command::Fit, i.key_pressed(Key::F)),
+            (Command::Fit, plain && !shift && i.key_pressed(Key::F)),
+            (
+                Command::FocusSelection,
+                plain && shift && i.key_pressed(Key::F),
+            ),
             (Command::Duplicate, command && i.key_pressed(Key::D)),
             (Command::Rotate, plain && i.key_pressed(Key::T)),
             (Command::Mirror, plain && i.key_pressed(Key::M)),
@@ -56,6 +72,17 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
                 Command::Arrange(arrange::How::Tidy),
                 command && i.key_pressed(Key::P),
             ),
+            (
+                Command::ZoomIn,
+                plain && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)),
+            ),
+            (Command::ZoomOut, plain && i.key_pressed(Key::Minus)),
+            (Command::Actual, plain && i.key_pressed(Key::Num1)),
+            (Command::StepImage(true), i.key_pressed(Key::PageDown)),
+            (Command::StepImage(false), i.key_pressed(Key::PageUp)),
+            (Command::Return, alt && i.key_pressed(Key::ArrowLeft)),
+            (Command::Grid, plain && !shift && i.key_pressed(Key::G)),
+            (Command::Gray, plain && shift && i.key_pressed(Key::G)),
         ]
         .into_iter()
         .filter_map(|(c, pressed)| pressed.then_some(c))

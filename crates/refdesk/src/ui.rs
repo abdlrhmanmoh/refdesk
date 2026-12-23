@@ -124,6 +124,8 @@ pub struct BoardApp {
     dialog: Option<(Asked, Task<Vec<PathBuf>>)>,
     /// The name of the board being opened.
     opening: Option<(String, Task<Opened>)>,
+    /// Tab hides the toolbar and status for a clean look at the board.
+    hidden: bool,
     adding: Option<Adding>,
     /// Files waiting for the ones before them, each batch with its board and
     /// place.
@@ -292,6 +294,7 @@ impl BoardApp {
             notices,
             dialog: None,
             opening: None,
+            hidden: false,
             adding: None,
             queued: VecDeque::new(),
             copying: None,
@@ -850,6 +853,7 @@ impl BoardApp {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let mut pick = None;
         let mut edit = None;
+        let mut zoom = None;
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let free = self.dialog.is_none() && self.leaving.is_none();
@@ -890,6 +894,14 @@ impl BoardApp {
                 if ui.button("Fit").clicked() {
                     let _ = board.focus(None);
                 }
+                for (name, command, hint) in [
+                    ("−", Command::ZoomOut, "Zoom out (−)"),
+                    ("+", Command::ZoomIn, "Zoom in (+)"),
+                ] {
+                    if ui.button(name).on_hover_text(hint).clicked() {
+                        zoom = Some(command);
+                    }
+                }
                 let menu = ui.button("Edit");
                 if menu.clicked() {
                     edit = Some(menu.rect.left_bottom());
@@ -915,6 +927,14 @@ impl BoardApp {
                 self.widget.tools.set_tool(Tool::Select);
             }
         }
+        if let Some(command) = zoom {
+            let mut board = lock(&self.board);
+            let mut source = EngineSource {
+                board: &mut board,
+                error: &mut self.error,
+            };
+            self.widget.command(&mut source, command);
+        }
     }
 }
 
@@ -939,36 +959,50 @@ impl eframe::App for BoardApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.toolbar(ui);
+        // Also the frame in which Enter or Escape takes the focus from the field.
+        let typing = ui.memory(|m| m.has_focus(ask_field()) || m.had_focus_last_frame(ask_field()));
+        let leaving = self.leaving.is_some() || self.may_close;
+        if !typing && !leaving && !self.widget.busy() && ui.input(|i| i.key_pressed(egui::Key::Tab))
+        {
+            self.hidden = !self.hidden;
+        }
+        // Escape also leaves the clean view, as in GTK.
+        if self.hidden && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.hidden = false;
+        }
+        self.widget.hidden = self.hidden;
+        if !self.hidden {
+            self.toolbar(ui);
+        }
         self.failure_panel(ui);
         self.notice_lines(ui);
 
-        // Also the frame in which Enter or Escape takes the focus from the field.
-        let typing = ui.memory(|m| m.has_focus(ask_field()) || m.had_focus_last_frame(ask_field()));
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let board = lock(&self.board);
-                ui.label(format!(
-                    "{} items · rev {} · zoom {:.0}%",
-                    board.doc.items.len(),
-                    board.doc.revision,
-                    board.doc.view.zoom * 100.
-                ));
-                drop(board);
-                self.busy(ui);
-                ui.separator();
-                self.ask_ai(ui);
-                let said = lock(&self.say).clone();
-                if !said.is_empty() {
+        if !self.hidden {
+            egui::Panel::bottom("status").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let board = lock(&self.board);
+                    ui.label(format!(
+                        "{} items · rev {} · zoom {:.0}%",
+                        board.doc.items.len(),
+                        board.doc.revision,
+                        board.doc.view.zoom * 100.
+                    ));
+                    drop(board);
+                    self.busy(ui);
                     ui.separator();
-                    ui.label(said);
-                }
-                if let Some(error) = &self.error {
-                    ui.separator();
-                    ui.label(egui::RichText::new(error).color(egui::Color32::LIGHT_RED));
-                }
+                    self.ask_ai(ui);
+                    let said = lock(&self.say).clone();
+                    if !said.is_empty() {
+                        ui.separator();
+                        ui.label(said);
+                    }
+                    if let Some(error) = &self.error {
+                        ui.separator();
+                        ui.label(egui::RichText::new(error).color(egui::Color32::LIGHT_RED));
+                    }
+                });
             });
-        });
+        }
 
         egui::CentralPanel::default().show(ui, |ui| {
             let surface = frame.wgpu_render_state().map(|state| Surface {
@@ -1007,7 +1041,7 @@ impl eframe::App for BoardApp {
         self.clipboard(ui.ctx(), off);
         self.menu(
             ui.ctx(),
-            typing || self.leaving.is_some() || self.may_close,
+            typing || self.leaving.is_some() || self.may_close || self.hidden,
             self.widget.busy(),
         );
         self.leaving_dialog(ui.ctx());
@@ -1035,6 +1069,7 @@ fn shell_command(board: &mut Board, command: Command) -> anyhow::Result<()> {
         }
         Command::Save => board.request_save()?,
         Command::Fit => board.focus(None)?,
+        Command::FocusSelection => board.focus_selection(),
         _ => {}
     }
     Ok(())
@@ -1199,6 +1234,16 @@ pub(super) mod tests {
             modifiers: Modifiers::NONE,
         });
     }
+    /// Two clicks in quick succession.
+    fn double_click(h: &mut Harness<BoardApp>, at: Pos2) {
+        for _ in 0..2 {
+            h.hover_at(at);
+            h.run();
+            mouse(h, at, true);
+            mouse(h, at, false);
+            h.run();
+        }
+    }
     fn corner(h: &Harness<State>, id: u64) -> [f64; 2] {
         let [x, y, ..] = h.state().board.get(id).unwrap().bounds;
         [x, y]
@@ -1269,6 +1314,14 @@ pub(super) mod tests {
     /// The whole window, with its server on a socket of its own.
     pub(super) fn app(board: Board, socket: &Path) -> Harness<'static, BoardApp> {
         let mut h = Harness::builder().build_eframe(|_| BoardApp::with_socket(board, socket));
+        h.run();
+        h
+    }
+    /// The same, with short frames, for double clicks and easing.
+    fn app_fast(board: Board, socket: &Path) -> Harness<'static, BoardApp> {
+        let mut h = Harness::builder()
+            .with_step_dt(1. / 60.)
+            .build_eframe(|_| BoardApp::with_socket(board, socket));
         h.run();
         h
     }
@@ -1849,5 +1902,148 @@ pub(super) mod tests {
         right_button(&mut h, at + vec2(40., 0.), false);
         h.run();
         assert!(h.state().menu.at.is_none());
+    }
+
+    #[test]
+    fn zoom_keys_stay_within_the_limits() {
+        let (board, dir) = board();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        let zoom = |h: &Harness<BoardApp>| lock(&h.state().board).doc.view.zoom;
+        assert_eq!(zoom(&h), 0.5);
+        h.key_press(egui::Key::Plus);
+        h.run();
+        assert!((zoom(&h) - 0.58).abs() < 1e-9, "{}", zoom(&h));
+        h.key_press(egui::Key::Num1);
+        h.run();
+        assert_eq!(zoom(&h), 1.);
+        lock(&h.state().board).doc.view.zoom = 32.;
+        h.key_press(egui::Key::Plus);
+        h.run();
+        assert_eq!(zoom(&h), 32.);
+        lock(&h.state().board).doc.view.zoom = 0.001;
+        h.key_press(egui::Key::Minus);
+        h.run();
+        assert_eq!(zoom(&h), 0.001);
+    }
+
+    #[test]
+    fn the_wheel_zooms_and_eases() {
+        let (board, dir) = board();
+        let mut h = app_fast(board, &dir.path().join("live.sock"));
+        h.hover_at(placed(&h, 0., 0.));
+        h.run();
+        let wheel = |h: &mut Harness<BoardApp>| {
+            h.event(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0., 1.),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            });
+        };
+        wheel(&mut h);
+        // It does not jump there: the notch is eased.
+        h.run_steps(5);
+        let early = lock(&h.state().board).doc.view.zoom;
+        assert!(early < 0.58, "{early}");
+        h.run_steps(200);
+        let zoom = lock(&h.state().board).doc.view.zoom;
+        assert!((zoom - 0.58).abs() < 0.01, "{zoom}");
+    }
+
+    #[test]
+    fn g_shift_g_and_tab_toggle_what_is_shown() {
+        let (board, dir) = board();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        h.key_press(egui::Key::G);
+        h.run();
+        assert!(h.state().widget.grid);
+        h.key_press_modifiers(Modifiers::SHIFT, egui::Key::G);
+        h.run();
+        assert!(h.state().widget.gray);
+        h.key_press(egui::Key::G);
+        h.run();
+        assert!(!h.state().widget.grid);
+
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert!(h.state().hidden);
+        assert!(h.query_by_label("Open…").is_none());
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!h.state().hidden);
+        assert!(h.query_by_label("Open…").is_some());
+    }
+
+    #[test]
+    fn double_click_frames_an_image_and_again_returns() {
+        let (mut board, dir) = board();
+        let picture = Shape::Image(refdesk_core::Picture {
+            asset: "a.png".into(),
+            ..Default::default()
+        });
+        board
+            .change(|items| {
+                items.push(Item::new(
+                    9,
+                    picture,
+                    [500., 300., 100., 80.],
+                    "#ffffff",
+                    1.,
+                ));
+                Ok(())
+            })
+            .unwrap();
+        let before = board.doc.view;
+        let mut h = app_fast(board, &dir.path().join("live.sock"));
+        let at = placed(&h, 550., 340.);
+        double_click(&mut h, at);
+        {
+            let board = lock(&h.state().board);
+            assert_eq!(board.selection, vec![9]);
+            assert!(board.doc.view.zoom > before.zoom, "framed closer");
+        }
+        // The picture is in the middle now; clicking it again goes back.
+        h.run_steps(20);
+        let middle = h.state().widget.rect().center();
+        double_click(&mut h, middle);
+        let board = lock(&h.state().board);
+        assert_eq!(board.doc.view.zoom, before.zoom);
+        assert_eq!(board.doc.view.center, before.center);
+        assert!(
+            board.selection.is_empty(),
+            "the selection from before the click"
+        );
+    }
+
+    #[test]
+    fn page_keys_step_images_and_alt_left_returns() {
+        let (mut board, dir) = board();
+        for (id, x) in [(9, 500.), (10, 700.)] {
+            let picture = Shape::Image(refdesk_core::Picture {
+                asset: "a.png".into(),
+                ..Default::default()
+            });
+            board
+                .change(|items| {
+                    items.push(Item::new(id, picture, [x, 300., 100., 80.], "#ffffff", 1.));
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let before = board.doc.view;
+        let mut h = app(board, &dir.path().join("live.sock"));
+        h.key_press(egui::Key::PageDown);
+        h.run();
+        assert_eq!(lock(&h.state().board).selection, vec![9]);
+        h.key_press(egui::Key::PageDown);
+        h.run();
+        assert_eq!(lock(&h.state().board).selection, vec![10]);
+        h.key_press_modifiers(Modifiers::ALT, egui::Key::ArrowLeft);
+        h.run();
+        let board = lock(&h.state().board);
+        assert_eq!(board.doc.view.zoom, before.zoom);
+        assert_eq!(board.doc.view.center, before.center);
+        assert!(board.selection.is_empty());
     }
 }

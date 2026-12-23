@@ -13,6 +13,9 @@ const SLOP: f64 = 3.;
 pub(super) struct Select {
     gesture: Option<Gesture>,
     resize: Resize,
+    /// The last press on an image: its id and the selection before that click,
+    /// which a double-click goes back to.
+    clicked: Option<(u64, Vec<u64>)>,
 }
 
 enum Gesture {
@@ -100,6 +103,16 @@ impl Handler for Select {
         if p.shift {
             return vec![Effect::Toggle(id)];
         }
+        // What a double-click on an image goes back to.
+        if self.clicked.is_none()
+            && cx
+                .source
+                .items()
+                .iter()
+                .any(|i| i.id == id && matches!(i.shape, refdesk_core::Shape::Image(_)))
+        {
+            self.clicked = Some((id, selection.to_vec()));
+        }
         let already = selection.contains(&id);
         self.gesture = Some(Gesture::Move {
             from: p,
@@ -169,7 +182,25 @@ impl Handler for Select {
         if p.shift {
             return vec![];
         }
-        vec![Effect::Focus(hit(cx, p.world)), Effect::ViewSettled]
+        let hit = hit(cx, p.world);
+        // A picture is framed alone, and framed again to go back.
+        let picture = hit.is_some_and(|id| {
+            cx.source
+                .items()
+                .iter()
+                .any(|i| i.id == id && matches!(i.shape, refdesk_core::Shape::Image(_)))
+        });
+        match hit {
+            Some(id) if picture => {
+                let prior = self
+                    .clicked
+                    .take()
+                    .filter(|(clicked, _)| *clicked == id)
+                    .map(|(_, selection)| selection);
+                vec![Effect::Visit(id, prior), Effect::ViewSettled]
+            }
+            hit => vec![Effect::Focus(hit), Effect::ViewSettled],
+        }
     }
 
     fn cancel(&mut self) {

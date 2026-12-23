@@ -10,6 +10,7 @@
 
 mod command;
 mod marks;
+mod navigation;
 mod source;
 pub mod tools;
 
@@ -18,6 +19,7 @@ pub use marks::Mark;
 pub use source::BoardSource;
 pub use tools::{Tool, ToolState};
 
+use navigation::Navigation;
 use refdesk_canvas::{Canvas, Frame, Options};
 use refdesk_core::{Assets, CORAL, Item, Rect, Shape, View};
 use std::{
@@ -29,6 +31,12 @@ use tools::{Effect, Input, Pointer};
 /// Selection outline: line width and distance from the item, in logical pixels.
 const OUTLINE: f64 = 2.;
 const GAP: f64 = 4.;
+/// Zoom limits, as in the GTK editor.
+const ZOOM: [f64; 2] = [0.001, 32.];
+/// How long a wheel zoom takes, in seconds, and the easing GTK uses.
+const EASE: f64 = 0.110;
+/// One wheel notch, in egui's scroll points.
+const NOTCH: f64 = 40.;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -46,6 +54,8 @@ struct Paint {
     size: [u32; 2],
     scale: f32,
     background: Option<String>,
+    grid: bool,
+    gray: bool,
     /// Items as the gesture under way shows them.
     moved: HashMap<u64, Item>,
     /// Drawn above the board: around the selection, and what a tool draws.
@@ -70,6 +80,8 @@ impl egui_wgpu::CallbackTrait for BoardCallback {
         if let Some(canvas) = lock(&self.canvas).as_mut() {
             let mut frame = Frame::new(paint.view, paint.size, paint.scale);
             frame.background = paint.background.as_deref();
+            frame.grid = paint.grid;
+            frame.gray = paint.gray;
             frame.moved = Some(&paint.moved);
             frame.top = &paint.top;
             canvas.prepare(encoder, &frame);
@@ -94,11 +106,34 @@ pub struct BoardWidget {
     paint: Arc<Mutex<Paint>>,
     assets: Option<Arc<dyn Assets>>,
     pub tools: ToolState,
+    /// Show the grid of dots behind the board.
+    pub grid: bool,
+    /// Show the whole board in grayscale.
+    pub gray: bool,
+    /// Set by the shell while the controls are hidden: no grid, outlines or
+    /// handles then, for a clean look at the board.
+    pub hidden: bool,
     /// The button that started the gesture under way.
     button: egui::PointerButton,
     /// Where the board was drawn last.
     rect: egui::Rect,
     marks: Vec<Mark>,
+    /// A wheel zoom on its way.
+    easing: Option<Easing>,
+    navigation: Navigation,
+}
+
+/// A wheel zoom easing towards its target, over [`EASE`] seconds.
+#[derive(Clone, Copy)]
+struct Easing {
+    /// The board point that stays under `at`.
+    anchor: refdesk_core::Pt,
+    /// Where that point is, from the board area's top left.
+    at: refdesk_core::Pt,
+    from: f64,
+    to: f64,
+    /// Seconds on egui's clock when it started.
+    started: f64,
 }
 
 impl Default for BoardWidget {
@@ -116,14 +151,21 @@ impl BoardWidget {
                 size: [1, 1],
                 scale: 1.,
                 background: None,
+                grid: false,
+                gray: false,
                 moved: HashMap::new(),
                 top: Vec::new(),
             })),
             assets: None,
             tools: ToolState::default(),
+            grid: false,
+            gray: false,
+            hidden: false,
             button: egui::PointerButton::Primary,
             rect: egui::Rect::ZERO,
             marks: Vec::new(),
+            easing: None,
+            navigation: Navigation::default(),
         }
     }
 
@@ -163,9 +205,73 @@ impl BoardWidget {
                     .collect();
                 source.select(&all, false);
             }
+            Command::ZoomIn | Command::ZoomOut => {
+                let k = if command == Command::ZoomIn { 1. } else { -1. };
+                let size = [self.rect.width(), self.rect.height()].map(f64::from);
+                self.zoom(source, [size[0] / 2., size[1] / 2.], 1.16_f64.powf(k), size);
+                self.easing = None;
+            }
+            Command::Actual => {
+                let mut view = source.view();
+                view.zoom = 1.;
+                source.set_view(view);
+                self.easing = None;
+            }
+            Command::Grid => self.grid = !self.grid,
+            Command::Gray => self.gray = !self.gray,
+            Command::StepImage(forward) => self.navigation.step(source, forward),
+            Command::Return => {
+                self.navigation.back(source);
+            }
+            // Framing the whole board leaves nothing to go back to.
+            Command::Fit => {
+                self.navigation.forget();
+                return Some(command);
+            }
             other => return Some(other),
         }
         None
+    }
+
+    /// Zoom by `factor`, keeping the board point at `at` (from the board area's
+    /// top left) where it is.
+    fn zoom(
+        &mut self,
+        source: &mut dyn BoardSource,
+        at: refdesk_core::Pt,
+        factor: f64,
+        size: refdesk_core::Pt,
+    ) {
+        let mut view = source.view();
+        let anchor = view.world(at, size);
+        view.zoom = (view.zoom * factor).clamp(ZOOM[0], ZOOM[1]);
+        view.center = [
+            anchor[0] - (at[0] - size[0] / 2.) / view.zoom,
+            anchor[1] - (at[1] - size[1] / 2.) / view.zoom,
+        ];
+        source.set_view(view);
+    }
+
+    /// Move the wheel zoom on, ease-out cubic as in GTK.
+    fn ease(&mut self, ui: &egui::Ui, source: &mut dyn BoardSource, size: refdesk_core::Pt) {
+        let Some(e) = self.easing else {
+            return;
+        };
+        let now = ui.input(|i| i.time);
+        let t = ((now - e.started) / EASE).clamp(0., 1.);
+        let zoom = (e.from * (e.to / e.from).powf(1. - (1. - t).powi(3))).clamp(ZOOM[0], ZOOM[1]);
+        let mut view = source.view();
+        view.zoom = zoom;
+        view.center = [
+            e.anchor[0] - (e.at[0] - size[0] / 2.) / zoom,
+            e.anchor[1] - (e.at[1] - size[1] / 2.) / zoom,
+        ];
+        source.set_view(view);
+        if t >= 1. {
+            self.easing = None;
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
 
     /// End the gesture under way where the pointer is, as if released.
@@ -185,6 +291,7 @@ impl BoardWidget {
                 Effect::ViewSettled => source.on_view_settled(),
                 Effect::Focus(Some(id)) => source.focus_item(id),
                 Effect::Focus(None) => source.fit(),
+                Effect::Visit(id, prior) => self.navigation.toggle(source, id, prior),
                 Effect::Apply(edit) => source.apply(edit),
             }
         }
@@ -238,6 +345,8 @@ impl BoardWidget {
                         }
                         if !self.busy() {
                             self.button = button;
+                            // A press ends a wheel zoom that is still easing.
+                            self.easing = None;
                             self.input(source, Input::Press(p));
                         }
                     }
@@ -316,24 +425,35 @@ impl BoardWidget {
         }
         let response = ui.allocate_response(rect.size(), egui::Sense::click_and_drag());
 
-        if let Some(pos) = response.hover_pos()
-            && let Some(factor) = ui
-                .input(|i| (i.zoom_delta() != 1.).then_some(f64::from(i.zoom_delta())))
-                .or_else(|| {
-                    let y = f64::from(ui.input(|i| i.smooth_scroll_delta.y));
-                    (y != 0.).then(|| (y * 0.002).exp())
-                })
-        {
+        if let Some(pos) = response.hover_pos() {
             let local = [f64::from(pos.x - rect.min.x), f64::from(pos.y - rect.min.y)];
-            let mut view = source.view();
-            let anchor = view.world(local, size);
-            view.zoom = (view.zoom * factor).clamp(1e-4, 1e4);
-            view.center = [
-                anchor[0] - (local[0] - size[0] / 2.) / view.zoom,
-                anchor[1] - (local[1] - size[1] / 2.) / view.zoom,
-            ];
-            source.set_view(view);
+            let (factor, direct) = ui.input(|i| {
+                let pinch = f64::from(i.zoom_delta());
+                if pinch != 1. {
+                    return (pinch, true);
+                }
+                let notches = (f64::from(i.smooth_scroll_delta.y) / NOTCH).clamp(-4., 4.);
+                (1.16_f64.powf(notches), false)
+            });
+            if factor != 1. {
+                if direct {
+                    self.zoom(source, local, factor, size);
+                    self.easing = None;
+                } else {
+                    let base = self.easing.map_or(source.view().zoom, |e| e.to);
+                    let to = (base * factor).clamp(ZOOM[0], ZOOM[1]);
+                    let view = source.view();
+                    self.easing = Some(Easing {
+                        anchor: view.world(local, size),
+                        at: local,
+                        from: view.zoom,
+                        to,
+                        started: ui.input(|i| i.time),
+                    });
+                }
+            }
         }
+        self.ease(ui, source, size);
 
         self.gestures(ui, source, &response);
 
@@ -366,12 +486,19 @@ impl BoardWidget {
             ];
             paint.scale = scale;
             paint.background = source.background();
+            paint.grid = self.grid && !self.hidden;
+            paint.gray = self.gray;
             paint.moved = preview.moved;
             let Paint { moved, top, .. } = &mut *paint;
-            outlines(source, moved, top);
+            if !self.hidden {
+                outlines(source, moved, top);
+            }
             top.extend(preview.top);
         }
         self.marks = preview.marks;
+        if self.hidden {
+            self.marks.retain(|m| !matches!(m, Mark::Handle { .. }));
+        }
 
         ui.painter().add(egui::epaint::Shape::Callback(
             egui_wgpu::Callback::new_paint_callback(

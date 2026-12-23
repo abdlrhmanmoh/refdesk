@@ -77,6 +77,9 @@ pub enum Effect {
     ViewSettled,
     /// Frame one item, or the whole board.
     Focus(Option<u64>),
+    /// Frame an image, or go back when it is the one framed. The second value
+    /// is the selection to return to, if it is known.
+    Visit(u64, Option<Vec<u64>>),
     Apply(Edit),
 }
 
