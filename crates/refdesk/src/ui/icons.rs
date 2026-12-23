@@ -28,7 +28,8 @@ pub(super) struct IconButton {
     icon: Icon,
     name: &'static str,
     keys: &'static str,
-    chosen: bool,
+    /// Whether it is on, for a button that stays on.
+    chosen: Option<bool>,
 }
 
 impl IconButton {
@@ -37,12 +38,12 @@ impl IconButton {
             icon,
             name,
             keys,
-            chosen: false,
+            chosen: None,
         }
     }
     /// Lit up, as the tool in use or something that is on.
     pub(super) fn chosen(mut self, chosen: bool) -> Self {
-        self.chosen = chosen;
+        self.chosen = Some(chosen);
         self
     }
 }
@@ -51,15 +52,17 @@ impl Widget for IconButton {
     fn ui(self, ui: &mut Ui) -> Response {
         let (rect, response) = ui.allocate_exact_size(vec2(26., 28.), egui::Sense::click());
         let (enabled, name) = (ui.is_enabled(), self.name);
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Button, enabled, self.chosen, name)
+        response.widget_info(|| match self.chosen {
+            Some(on) => egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name),
+            None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, name),
         });
-        let visuals = ui.style().interact_selectable(&response, self.chosen);
-        if self.chosen || response.hovered() || response.has_focus() {
+        let chosen = self.chosen == Some(true);
+        let visuals = ui.style().interact_selectable(&response, chosen);
+        if chosen || response.hovered() || response.has_focus() {
             ui.painter()
                 .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
         }
-        let ink = match self.chosen {
+        let ink = match chosen {
             true => Color32::from_hex(CORAL).unwrap_or(Color32::WHITE),
             false => Color32::from_rgb(0xda, 0xdb, 0xdc),
         };

@@ -1,6 +1,5 @@
 """Build the portable test ZIP with MSYS2 UCRT64's native Python."""
 
-import json
 import os
 from pathlib import Path
 import re
@@ -10,6 +9,9 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'packaging'))
+import licenses
+
 TARGET = ROOT / 'target'
 PREFIX = Path(sys.executable).parent.parent
 BIN = PREFIX / 'bin'
@@ -47,27 +49,10 @@ def notices(app):
     copy(Path(__file__).with_name('README.md'), app / 'README.md')
     # Include a superset: some DLL packages keep notices in the compiler or
     # development package, not in the package that owns the DLL.
-    licenses = PREFIX / 'share/licenses'
-    if licenses.is_dir():
-        shutil.copytree(licenses, app / 'share/licenses')
-    metadata = sp.check_output(['cargo', 'metadata', '--locked', '--format-version=1',
-                                '--filter-platform', 'x86_64-pc-windows-gnu'])
-    for crate in json.loads(metadata)['packages']:
-        if not crate['source']:
-            continue
-        dest = app / 'share/licenses/crates' / f"{crate['name']}-{crate['version']}"
-        for file in Path(crate['manifest_path']).parent.iterdir():
-            if file.is_file() and file.name.lower().startswith(('license', 'copying', 'notice')):
-                copy(file, dest / file.name)
-        if not dest.is_dir():
-            # Several crates (egui among them) publish no notice file.
-            if not crate['license']:
-                raise RuntimeError(f'No license notice found for {dest.name}')
-            dest.mkdir(parents=True)
-            (dest / 'NOTICE.txt').write_text(
-                f"{dest.name}\nLicense: {crate['license']}\n"
-                f"Authors: {', '.join(crate['authors'])}\n"
-                f"Source: {crate['repository']}\n", encoding='utf-8')
+    installed = PREFIX / 'share/licenses'
+    if installed.is_dir():
+        shutil.copytree(installed, app / 'share/licenses')
+    licenses.collect('x86_64-pc-windows-gnu', app / 'share/licenses')
 
 
 def main():

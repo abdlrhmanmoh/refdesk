@@ -79,7 +79,7 @@ refdesk NAME.refdesk            Open a portable file, a board folder or board.js
 refdesk NAME.pur                Convert a PureRef board to NAME.refdesk and open it
 
 refdesk -b BOARD [OPTIONS]      Run without a window
-  --import PATH                 Add an image or folder (repeatable)
+  --import FILE                 Add an image or other file (repeatable)
   --run FILE                    Apply one JSON board_edit batch (- for stdin)
   --render PNG                  Export a new full-board PNG (- for stdout)
   --read                        Print the board as JSON (default with no options)
@@ -89,7 +89,7 @@ refdesk mcp --headless BOARD    Open or create a project for standalone stdio MC
 
 refdesk pack DIR NAME.refdesk   Package a directory or compact a file
 refdesk unpack FILE DIR         Restore an editable directory
-refdesk build NAME.refdesk DIR  Create a project from an image tree
+refdesk build NAME.refdesk DIR  Create a project from the files in a folder, without its subfolders
 
 Desktop commands (require an open window):
 refdesk board_read [JSON]       Inspect the live board
@@ -334,16 +334,22 @@ fn unpack(src: &Path, dst: &Path) -> Result<()> {
 fn build(out: &Path, folder: &Path) -> Result<()> {
     let stage = tempfile::tempdir()?;
     let mut board = Board::open(stage.path().to_path_buf())?;
-    let mut files: Vec<PathBuf> = fs::read_dir(folder)?
+    let (folders, mut files): (Vec<PathBuf>, Vec<PathBuf>) = fs::read_dir(folder)?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file())
-        .collect();
+        .filter(|p| p.is_file() || p.is_dir())
+        .partition(|p| p.is_dir());
     files.sort();
     for file in files {
         let items = refdesk_engine::assets::import(&board.storage, &file, None)?;
         board.add_new(items, None)?;
     }
-    archive::create(out, &board)
+    archive::create(out, &board)?;
+    match folders.len() {
+        0 => {}
+        1 => eprintln!("Left out 1 subfolder: build takes only the files directly in a folder."),
+        n => eprintln!("Left out {n} subfolders: build takes only the files directly in a folder."),
+    }
+    Ok(())
 }
 
 struct Job {
@@ -414,7 +420,7 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
     let path = PathBuf::from(
         args.next()
             .filter(|s| !s.starts_with('-'))
-            .context("refdesk -b BOARD [--import PATH] [--run FILE] [--render PNG] [--read]")?,
+            .context("refdesk -b BOARD [--import FILE] [--run FILE] [--render PNG] [--read]")?,
     );
     let mut job = Job {
         imports: vec![],

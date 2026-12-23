@@ -144,6 +144,7 @@ impl Host for Waking {
             self.desk.absorb(&board);
             if waits && reply.is_ok() {
                 let (tx, rx) = mpsc::channel();
+                board.hurry_saves();
                 board.after_save(move |error| {
                     let _ = tx.send(error);
                 });

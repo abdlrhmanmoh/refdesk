@@ -22,6 +22,7 @@ mod apply;
 mod comments;
 mod navigation;
 mod ops;
+mod pace;
 mod patch;
 mod saves;
 mod select;
