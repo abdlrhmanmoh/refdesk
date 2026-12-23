@@ -2,18 +2,23 @@
 //!
 //! The window, the headless stdio server and the one-shot CLI all run the
 //! same [`handle`] function, so automation never forks the UI code path.
+//!
+//! In the window there is also a person, and they decide when an AI is woken:
+//! `board_watch` ends for a message or a comment of theirs and for nothing
+//! else, and only one AI gets each. See [`Desk`].
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use refdesk_core::{BG, Shape, View, bounds};
+use refdesk_core::{BG, Item, Rect, Shape, View, bounds, document::Comment};
 use refdesk_engine::{
     assets,
     board::{Board, By, Op},
 };
-use refdesk_mcp::{Agent, Host, Reply, Stop};
-use serde_json::{Value, json};
+use refdesk_mcp::{Agent, DEFAULT_WAIT, Host, LONGEST_WAIT, Reply, Stop};
+use serde_json::{Map, Value, json};
 use std::{
-    path::Path,
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -28,33 +33,50 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Without a window there is no person, so there is nothing to wait for.
 impl Host for BoardHost {
-    fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
+    fn call(&self, agent: &Agent, tool: &str, args: Value, _: &Stop) -> Result<Reply, String> {
         if tool == "board_watch" {
-            return Ok(self.watch(args, stop));
+            return Ok(Reply::json(&json!({"asked": false,
+                "note": "There is no window, so nobody can ask for you. Do not wait."})));
         }
         let mut board = lock(&self.board);
         handle(&mut board, &self.say, &agent.name, tool, &args).map_err(|e| format!("{e:#}"))
     }
 }
 
-/// The window's host: the same calls, followed by a wake-up when one changed
-/// something the window shows. The window sleeps until then.
+/// The window's host: the same calls with a person at the board, followed by a
+/// wake-up when one changed something the window shows. The window sleeps
+/// until then.
 pub struct Waking {
     pub host: BoardHost,
+    pub desk: Arc<Desk>,
     pub wake: Box<dyn Fn() + Send + Sync>,
 }
 
 impl Host for Waking {
     fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
-        // A watch changes nothing, but others may while it waits.
         if tool == "board_watch" {
-            return self.host.call(agent, tool, args, stop);
+            let seconds = args["seconds"].as_u64().unwrap_or(DEFAULT_WAIT);
+            let time = Duration::from_secs(seconds.clamp(1, LONGEST_WAIT));
+            let reply = self.desk.watch(&self.host.board, &agent.id, time, stop);
+            (self.wake)();
+            return Ok(reply);
         }
-        let before = self.host.shown();
+        let before = (self.host.shown(), self.desk.kept());
+        let reply = {
+            let mut board = lock(&self.host.board);
+            // What differs now is the person's doing; what differs after the call is not.
+            self.desk.notice(&board);
+            let reply = handle(&mut board, &self.host.say, &agent.name, tool, &args);
+            self.desk.absorb(&board);
+            match reply {
+                Ok(reply) if tool == "board_read" => Ok(self.desk.read(&board, &agent.id, reply)),
+                reply => reply.map_err(|e| format!("{e:#}")),
+            }
+        };
         // A failed call may still have left a message, so compare either way.
-        let reply = self.host.call(agent, tool, args, stop);
-        if self.host.shown() != before {
+        if (self.host.shown(), self.desk.kept()) != before {
             (self.wake)();
         }
         reply
@@ -71,33 +93,398 @@ impl BoardHost {
         drop(board);
         (revision, selection, camera, lock(&self.say).clone())
     }
+}
 
-    fn watch(&self, args: Value, stop: &Stop) -> Reply {
-        let secs = args["seconds"].as_u64().unwrap_or(25).clamp(1, 50);
-        let deadline = Instant::now() + Duration::from_secs(secs);
-        let seen = {
-            let board = lock(&self.board);
-            (board.doc.revision, board.selection.clone())
+/// The most changed items, new comments and selected ids one answer lists.
+const CHANGES: usize = 20;
+const COMMENTS: usize = 10;
+const SELECTED: usize = 50;
+/// Messages kept while no AI takes them, and AIs whose last look is remembered.
+const MESSAGES: usize = 10;
+const AGENTS: usize = 32;
+
+/// What the person asked and no AI has had yet.
+#[derive(Default)]
+struct Call {
+    messages: Vec<String>,
+    /// Their new comments and replies: comment id and place in its thread.
+    comments: Vec<(u64, usize)>,
+}
+
+impl Call {
+    fn append(&mut self, later: &mut Call) {
+        self.messages.append(&mut later.messages);
+        self.comments.append(&mut later.comments);
+        let over = self.messages.len().saturating_sub(MESSAGES);
+        self.messages.drain(..over);
+    }
+}
+
+/// The latest the person did to one item.
+struct Touch {
+    /// When they added it, or 0 for an item that was there before.
+    added: u64,
+    at: u64,
+    deleted: bool,
+    /// What it was, for an item that is gone.
+    kind: &'static str,
+    bounds: Rect,
+}
+
+struct Waiter {
+    ticket: u64,
+    stop: Stop,
+    call: Call,
+}
+
+struct State {
+    root: PathBuf,
+    /// The board as last accounted for.
+    items: Arc<Vec<Item>>,
+    comments: Arc<Vec<Comment>>,
+    noticed: HashSet<(u64, usize)>,
+    /// Counts the times the person changed something.
+    seq: u64,
+    touched: HashMap<u64, Touch>,
+    /// When the person last opened another board.
+    opened: u64,
+    /// Each AI and the `seq` it has seen, least recently used first.
+    looked: VecDeque<(String, u64)>,
+    pending: Call,
+    /// Watches in progress, oldest first.
+    waiting: Vec<Waiter>,
+    tickets: u64,
+}
+
+/// What passes between the person at the window and the AIs: their messages
+/// and comments, and what they changed since each AI last looked.
+///
+/// Every message or comment goes to exactly one AI: the one that started
+/// waiting last, else the first to call `board_watch` or `board_read`.
+/// Waking them all would spend every one's usage on one question.
+///
+/// Changes are found by comparing the board with the one last accounted for,
+/// around every AI call, so that an AI's edits are never counted as the
+/// person's. The board is always locked before the desk.
+pub struct Desk(Mutex<State>);
+
+impl Desk {
+    pub fn new(board: &Board) -> Self {
+        Self(Mutex::new(State {
+            root: board.root.clone(),
+            items: board.doc.items.clone(),
+            comments: board.doc.comments.clone(),
+            noticed: persons(&board.doc.comments).collect(),
+            seq: 0,
+            touched: HashMap::new(),
+            opened: 0,
+            looked: VecDeque::new(),
+            pending: Call::default(),
+            waiting: Vec::new(),
+            tickets: 0,
+        }))
+    }
+
+    /// Account for what the person did in the window. A new comment of theirs
+    /// wakes a waiting AI. Cheap when nothing changed.
+    pub fn notice(&self, board: &Board) {
+        lock(&self.0).notice(board);
+    }
+
+    /// The person asks for an AI. An empty text means: look at what I did.
+    pub fn ask(&self, board: &Board, text: &str) {
+        let mut state = lock(&self.0);
+        state.notice(board);
+        state.pending.append(&mut Call {
+            messages: vec![text.trim().to_owned()],
+            comments: Vec::new(),
+        });
+        state.dispatch();
+    }
+
+    /// Whether a message is still waiting for an AI to take it.
+    pub fn kept(&self) -> bool {
+        !lock(&self.0).pending.messages.is_empty()
+    }
+
+    /// Take the board as it is after an AI's call: none of that was the person.
+    fn absorb(&self, board: &Board) {
+        let mut state = lock(&self.0);
+        // Items in the middle of a drag cannot have been changed by the call.
+        if !board.is_live() {
+            state.items = board.doc.items.clone();
+        }
+        state.comments = board.doc.comments.clone();
+        state.noticed.extend(persons(&board.doc.comments));
+    }
+
+    /// Add to the answer of `board_read` what the person asked, and what they
+    /// changed since this AI's last look.
+    fn read(&self, board: &Board, agent: &str, reply: Reply) -> Reply {
+        let mut state = lock(&self.0);
+        let call = std::mem::take(&mut state.pending);
+        let since = state.look(agent);
+        let mut news = state.asked(&call);
+        // At a first look the whole board is news.
+        if let Some(since) = since {
+            state.changes(board, since, &mut news);
+        }
+        if news.is_empty() {
+            return reply;
+        }
+        match reply.text.first().map(|t| serde_json::from_str(t)) {
+            Some(Ok(Value::Object(mut all))) => {
+                all.extend(news);
+                Reply::json(&Value::Object(all))
+            }
+            _ => reply,
+        }
+    }
+
+    /// Sleep until the person asks, the time is up or the call is stopped.
+    fn watch(&self, board: &Mutex<Board>, agent: &str, time: Duration, stop: &Stop) -> Reply {
+        let deadline = Instant::now() + time;
+        let stopped = || Reply::json(&json!({"asked": false, "stopped": true}));
+        let ticket = {
+            let board = lock(board);
+            let mut state = lock(&self.0);
+            state.notice(&board);
+            if stop.is_set() {
+                return stopped();
+            }
+            let call = std::mem::take(&mut state.pending);
+            if let Some(reply) = state.answer(&board, agent, call) {
+                return reply;
+            }
+            state.tickets += 1;
+            let ticket = state.tickets;
+            state.waiting.push(Waiter {
+                ticket,
+                stop: stop.clone(),
+                call: Call::default(),
+            });
+            ticket
         };
         loop {
-            if stop.is_set() {
-                return Reply::json(&json!({"changed": false, "stopped": true}));
-            }
-            // Only the person's doings count: `say` is what an AI told them.
-            let changed = {
-                let board = lock(&self.board);
-                board.doc.revision != seen.0 || board.selection != seen.1
+            stop.wait(deadline.saturating_duration_since(Instant::now()));
+            let board = lock(board);
+            let mut state = lock(&self.0);
+            let Some(n) = state.waiting.iter().position(|w| w.ticket == ticket) else {
+                return stopped();
             };
-            if changed {
-                let mut board = lock(&self.board);
-                return handle(&mut board, &self.say, "", "board_view", &json!({}))
-                    .unwrap_or_else(|_| Reply::text("the board changed"));
+            if stop.is_set() {
+                // Nobody will read an answer, so what it was given goes to another.
+                let mut call = state.waiting.remove(n).call;
+                call.append(&mut state.pending);
+                state.pending = call;
+                state.dispatch();
+                return stopped();
+            }
+            let call = std::mem::take(&mut state.waiting[n].call);
+            if let Some(reply) = state.answer(&board, agent, call) {
+                state.waiting.remove(n);
+                return reply;
             }
             if Instant::now() >= deadline {
-                return Reply::json(&json!({"changed": false}));
+                state.waiting.remove(n);
+                return Reply::json(&json!({"asked": false}));
             }
-            std::thread::sleep(Duration::from_millis(100));
         }
+    }
+}
+
+impl State {
+    fn notice(&mut self, board: &Board) {
+        if board.root != self.root {
+            self.root = board.root.clone();
+            self.items = board.doc.items.clone();
+            self.comments = board.doc.comments.clone();
+            self.noticed = persons(&board.doc.comments).collect();
+            self.touched.clear();
+            self.seq += 1;
+            self.opened = self.seq;
+            // Comment ids of the other board mean nothing here.
+            self.pending.comments.clear();
+            self.waiting
+                .iter_mut()
+                .for_each(|w| w.call.comments.clear());
+            return;
+        }
+        if !board.is_live() && !Arc::ptr_eq(&self.items, &board.doc.items) {
+            self.log(&board.doc.items);
+        }
+        if !Arc::ptr_eq(&self.comments, &board.doc.comments) {
+            self.comments = board.doc.comments.clone();
+            for said in persons(&board.doc.comments) {
+                if self.noticed.insert(said) {
+                    self.pending.comments.push(said);
+                }
+            }
+            self.dispatch();
+        }
+    }
+
+    /// Note how the person's items differ from the ones last accounted for.
+    fn log(&mut self, items: &Arc<Vec<Item>>) {
+        let before = std::mem::replace(&mut self.items, items.clone());
+        let mut old: HashMap<u64, &Item> = before.iter().map(|i| (i.id, i)).collect();
+        let at = self.seq + 1;
+        let mut touch = |item: &Item, new: bool, deleted: bool| {
+            let entry = self.touched.entry(item.id).or_insert(Touch {
+                added: if new { at } else { 0 },
+                at,
+                deleted,
+                kind: "",
+                bounds: [0.; 4],
+            });
+            (entry.at, entry.deleted) = (at, deleted);
+            (entry.kind, entry.bounds) = (kind(item), item.outline());
+            self.seq = at;
+        };
+        for item in items.iter() {
+            match old.remove(&item.id) {
+                None => touch(item, true, false),
+                Some(was) if was != item => touch(item, false, false),
+                Some(_) => {}
+            }
+        }
+        old.into_values().for_each(|item| touch(item, false, true));
+    }
+
+    /// Give what is pending to the AI that started waiting last.
+    fn dispatch(&mut self) {
+        if self.pending.messages.is_empty() && self.pending.comments.is_empty() {
+            return;
+        }
+        if let Some(waiter) = self.waiting.iter_mut().rev().find(|w| !w.stop.is_set()) {
+            waiter.call.append(&mut self.pending);
+            waiter.stop.wake();
+        }
+    }
+
+    /// Mark that `agent` has now seen everything. Returns what it had seen.
+    fn look(&mut self, agent: &str) -> Option<u64> {
+        let known = self.looked.iter().position(|l| l.0 == agent);
+        let since = known.and_then(|n| self.looked.remove(n)).map(|l| l.1);
+        if self.looked.len() >= AGENTS {
+            self.looked.pop_front();
+        }
+        self.looked.push_back((agent.to_owned(), self.seq));
+        since
+    }
+
+    /// The answer of a watch that was asked for, or None when nothing is asked.
+    fn answer(&mut self, board: &Board, agent: &str, call: Call) -> Option<Reply> {
+        let mut news = self.asked(&call);
+        if news.is_empty() {
+            return None;
+        }
+        let since = self.look(agent).unwrap_or(0);
+        self.changes(board, since, &mut news);
+        news.insert("asked".into(), json!(true));
+        news.insert("revision".into(), json!(board.doc.revision));
+        let chosen = &board.selection;
+        let listed = &chosen[..chosen.len().min(SELECTED)];
+        news.insert("selection".into(), json!(listed));
+        if chosen.len() > listed.len() {
+            let more = chosen.len() - listed.len();
+            news.insert("selection_more".into(), json!(more));
+        }
+        Some(Reply::json(&Value::Object(news)))
+    }
+
+    /// The words of a call. A comment since solved or removed is no longer asked.
+    fn asked(&self, call: &Call) -> Map<String, Value> {
+        let mut news = Map::new();
+        if !call.messages.is_empty() {
+            let words = call.messages.iter().map(String::as_str);
+            let said: Vec<&str> = words.filter(|m| !m.is_empty()).collect();
+            news.insert("message".into(), json!(said.join("\n")));
+        }
+        let mut comments = Vec::new();
+        for &(id, n) in &call.comments {
+            let Some(comment) = self.comments.iter().find(|c| c.id == id && !c.done) else {
+                continue;
+            };
+            if let Some(said) = comment.thread.get(n) {
+                let text: String = said.text.chars().take(500).collect();
+                comments.push(json!({"comment": id, "on_item": comment.on, "text": text}));
+            }
+        }
+        if comments.len() > COMMENTS {
+            news.insert("more_comments".into(), json!(comments.len() - COMMENTS));
+            comments.truncate(COMMENTS);
+        }
+        if !comments.is_empty() {
+            news.insert("new_comments".into(), comments.into());
+        }
+        news
+    }
+
+    /// Add what the person changed after `since`, newest first.
+    fn changes(&self, board: &Board, since: u64, news: &mut Map<String, Value>) {
+        if self.opened > since {
+            news.insert("another_board_opened".into(), json!(true));
+        }
+        let mut touched: Vec<(&u64, &Touch)> =
+            self.touched.iter().filter(|t| t.1.at > since).collect();
+        if touched.is_empty() {
+            return;
+        }
+        touched.sort_unstable_by_key(|t| (std::cmp::Reverse(t.1.at), *t.0));
+        let here: HashMap<u64, &Item> = board.doc.items.iter().map(|i| (i.id, i)).collect();
+        let mut lists: [Vec<Value>; 3] = Default::default();
+        let (mut listed, mut more) = (0, 0);
+        for (&id, touch) in touched {
+            let new = touch.added > since;
+            // Left out: what came and went unseen, and what an AI has since
+            // removed or brought back, which is not the person's doing.
+            let now = here.get(&id);
+            if touch.deleted == now.is_some() || (touch.deleted && new) {
+                continue;
+            }
+            if listed == CHANGES {
+                more += 1;
+                continue;
+            }
+            listed += 1;
+            let list = if touch.deleted { 2 } else { usize::from(!new) };
+            let (kind, bounds) = now.map_or((touch.kind, touch.bounds), |i| (kind(i), i.outline()));
+            let bounds = bounds.map(|v| v.round() as i64);
+            lists[list].push(json!({"id": id, "kind": kind, "bounds": bounds}));
+        }
+        let mut changed = Map::new();
+        for (name, list) in ["added", "changed", "deleted"].into_iter().zip(lists) {
+            if !list.is_empty() {
+                changed.insert(name.into(), list.into());
+            }
+        }
+        if more > 0 {
+            changed.insert("more".into(), json!(more));
+        }
+        if !changed.is_empty() {
+            news.insert("person_changed".into(), changed.into());
+        }
+    }
+}
+
+/// Every comment and reply written by the person, not an AI.
+fn persons(comments: &[Comment]) -> impl Iterator<Item = (u64, usize)> {
+    comments.iter().flat_map(|c| {
+        let own = c.thread.iter().enumerate().filter(|m| m.1.by.is_empty());
+        own.map(|m| (c.id, m.0))
+    })
+}
+
+fn kind(item: &Item) -> &'static str {
+    match item.shape {
+        Shape::Image(_) => "image",
+        Shape::Video(_) => "video",
+        Shape::Model(_) => "model",
+        Shape::Note { .. } => "note",
+        Shape::Stroke { .. } => "stroke",
+        Shape::Arrow { .. } => "arrow",
+        Shape::Rect => "rect",
     }
 }
 
@@ -111,6 +498,18 @@ fn check_revision(board: &Board, args: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Leave the points out of a drawn line: a page of them can be a megabyte, all
+/// of it paid for by the AI that reads the list. Asked for by id, it has them.
+fn brief(item: &mut Value) {
+    if item["kind"] == "stroke"
+        && let Some(item) = item.as_object_mut()
+        && let Some(Value::Array(points)) = item.remove("points")
+    {
+        item.remove("pressure");
+        item.insert("point_count".into(), json!(points.len()));
+    }
+}
+
 pub fn handle(
     board: &mut Board,
     say: &Arc<Mutex<String>>,
@@ -121,15 +520,28 @@ pub fn handle(
     check_revision(board, args)?;
     match tool {
         "board_read" => {
+            let ids = args["ids"].as_array();
+            // Asked for by id, an item is found wherever it is in the stack.
+            let limit = if ids.is_some() {
+                usize::MAX
+            } else {
+                args["limit"].as_u64().unwrap_or(200).min(500) as usize
+            };
             let mut state = board.state(
                 args["offset"].as_u64().unwrap_or(0) as usize,
-                args["limit"].as_u64().unwrap_or(200) as usize,
+                limit,
                 args["search"].as_str(),
             );
-            if let Some(ids) = args["ids"].as_array() {
+            if let Some(ids) = ids {
                 if let Some(items) = state["items"].as_array_mut() {
                     items.retain(|it| ids.iter().any(|id| id.as_u64() == it["id"].as_u64()));
                 }
+            } else {
+                state["items"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .for_each(brief);
             }
             Ok(Reply::json(&state))
         }
@@ -270,7 +682,7 @@ fn add_image(board: &mut Board, args: &Value) -> Result<Reply> {
     } else if args.get("url").is_some() {
         bail!("web addresses are not fetched in this build; download the picture first");
     } else {
-        bail!("expected one of path, svg, data or url");
+        bail!("expected one of path, svg or data");
     };
     let result = board.add_new(std::mem::take(&mut items), at);
     match result {
@@ -299,9 +711,330 @@ fn sniff_name(bytes: &[u8]) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use refdesk_engine::board::By;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        thread,
+    };
+
+    struct Window {
+        host: Waking,
+        woken: Arc<AtomicUsize>,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Window {
+        fn open() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let board = Board::open(dir.path().to_owned()).unwrap();
+            let desk = Arc::new(Desk::new(&board));
+            let woken = Arc::new(AtomicUsize::new(0));
+            let count = woken.clone();
+            let host = Waking {
+                host: BoardHost {
+                    board: Arc::new(Mutex::new(board)),
+                    say: Arc::default(),
+                },
+                desk,
+                wake: Box::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            };
+            Self {
+                host,
+                woken,
+                _dir: dir,
+            }
+        }
+        fn call_with(&self, ai: &str, tool: &str, args: Value, stop: &Stop) -> Value {
+            let agent = Agent {
+                id: ai.into(),
+                name: ai.into(),
+            };
+            let reply = self.host.call(&agent, tool, args, stop).unwrap();
+            serde_json::from_str(&reply.text[0]).unwrap()
+        }
+        fn call(&self, ai: &str, tool: &str, args: Value) -> Value {
+            self.call_with(ai, tool, args, &Stop::default())
+        }
+        /// A watch that nothing is expected to end.
+        fn quiet(&self, ai: &str) -> Value {
+            self.call(ai, "board_watch", json!({"seconds": 1}))
+        }
+        /// Something the person does in the window, which then looks.
+        fn person<T>(&self, change: impl FnOnce(&mut Board) -> T) -> T {
+            let mut board = lock(&self.host.host.board);
+            let done = change(&mut board);
+            self.host.desk.notice(&board);
+            done
+        }
+        fn ask(&self, text: &str) {
+            self.host.desk.ask(&lock(&self.host.host.board), text);
+        }
+        /// The person's note, returning its id.
+        fn draw(&self, x: f64) -> u64 {
+            self.person(|board| {
+                let id = board.alloc();
+                let shape = Shape::Note {
+                    text: "a".into(),
+                    min_height: None,
+                };
+                let note = Item::new(id, shape, [x, 0., 100., 50.], "#ffe4a1", 16.);
+                board
+                    .change(|items| {
+                        items.push(note);
+                        Ok(())
+                    })
+                    .unwrap();
+                id
+            })
+        }
+        fn until_waiting(&self, count: usize) {
+            let limit = Instant::now() + Duration::from_secs(10);
+            while lock(&self.host.desk.0).waiting.len() != count {
+                assert!(Instant::now() < limit, "nobody is waiting");
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    fn ids(list: &Value) -> Vec<u64> {
+        let list = list.as_array().map(Vec::as_slice).unwrap_or_default();
+        list.iter().map(|i| i["id"].as_u64().unwrap()).collect()
+    }
+
+    fn note_op(x: f64) -> Value {
+        json!({"ops": [{"op": "note", "x": x, "y": 0, "text": "from an AI"}]})
+    }
 
     #[test]
-    fn a_message_to_the_person_is_not_news_for_board_watch() {
+    fn selecting_and_editing_do_not_wake_a_watch() {
+        let w = Window::open();
+        let first = w.draw(0.);
+        thread::scope(|scope| {
+            let watch = scope.spawn(|| w.call("a", "board_watch", json!({"seconds": 2})));
+            w.until_waiting(1);
+            w.person(|b| b.selection = vec![first]);
+            w.draw(200.);
+            w.person(|b| b.history(false).unwrap());
+            w.call("a", "board_edit", note_op(400.));
+            w.call("b", "board_edit", note_op(600.));
+            w.call("b", "board_say", json!({"text": "Done."}));
+            w.call("b", "board_history", json!({"direction": "undo"}));
+            let pin = json!({"ops": [{"op": "comment", "id": first, "text": "Like this?"}]});
+            w.call("b", "board_edit", pin);
+            assert_eq!(watch.join().unwrap(), json!({"asked": false}));
+        });
+        assert_eq!(*lock(&w.host.host.say), "Done.", "still shown");
+    }
+
+    #[test]
+    fn a_message_ends_the_wait_with_what_the_person_did() {
+        let w = Window::open();
+        let (kept, moved, gone) = (w.draw(0.), w.draw(200.), w.draw(400.));
+        w.call("a", "board_read", json!({}));
+        thread::scope(|scope| {
+            let watch = scope.spawn(|| w.call("a", "board_watch", json!({"seconds": 30})));
+            w.until_waiting(1);
+            let added = w.draw(600.);
+            w.person(|b| {
+                b.change(|items| {
+                    items[1].move_by(10., 20.4);
+                    items.remove(2);
+                    Ok(())
+                })
+                .unwrap();
+                b.selection = vec![kept, added];
+            });
+            let started = Instant::now();
+            w.ask("  make it bluer ");
+            let got = watch.join().unwrap();
+            assert!(started.elapsed() < Duration::from_secs(5));
+            assert_eq!(got["asked"], true);
+            assert_eq!(got["message"], "make it bluer");
+            assert_eq!(got["selection"], json!([kept, added]));
+            let changed = &got["person_changed"];
+            assert_eq!(ids(&changed["added"]), [added]);
+            assert_eq!(ids(&changed["changed"]), [moved]);
+            assert_eq!(ids(&changed["deleted"]), [gone]);
+            assert_eq!(
+                changed["changed"][0],
+                json!({"id": moved, "kind": "note", "bounds": [210, 20, 100, 50]})
+            );
+            assert!(got.to_string().len() < 600, "{got}");
+        });
+        assert!(w.woken.load(Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn a_message_sent_earlier_is_delivered_once() {
+        let w = Window::open();
+        w.ask("");
+        assert!(w.host.desk.kept());
+        let got = w.quiet("a");
+        assert_eq!((&got["asked"], &got["message"]), (&json!(true), &json!("")));
+        assert!(!w.host.desk.kept());
+        assert_eq!(w.quiet("a"), json!({"asked": false}));
+        assert_eq!(w.quiet("b"), json!({"asked": false}));
+
+        w.ask("one");
+        w.ask("two");
+        let read = w.call("b", "board_read", json!({"limit": 0}));
+        assert_eq!(read["message"], "one\ntwo");
+        assert!(
+            w.call("b", "board_read", json!({}))
+                .get("message")
+                .is_none()
+        );
+        assert_eq!(w.quiet("a"), json!({"asked": false}));
+    }
+
+    #[test]
+    fn one_message_wakes_only_the_latest_waiter_and_survives_it_leaving() {
+        let w = Window::open();
+        thread::scope(|scope| {
+            let first = scope.spawn(|| w.call("a", "board_watch", json!({"seconds": 2})));
+            w.until_waiting(1);
+            let second = scope.spawn(|| w.call("b", "board_watch", json!({"seconds": 30})));
+            w.until_waiting(2);
+            w.ask("you");
+            assert_eq!(second.join().unwrap()["message"], "you");
+            assert_eq!(first.join().unwrap(), json!({"asked": false}));
+        });
+        // Stopped with a message already given to it.
+        let stop = Stop::default();
+        thread::scope(|scope| {
+            let gone =
+                scope.spawn(|| w.call_with("c", "board_watch", json!({"seconds": 30}), &stop));
+            w.until_waiting(1);
+            let board = lock(&w.host.host.board);
+            w.host.desk.ask(&board, "again");
+            stop.set();
+            drop(board);
+            assert_eq!(gone.join().unwrap()["stopped"], true);
+        });
+        assert_eq!(w.quiet("a")["message"], "again");
+    }
+
+    #[test]
+    fn a_list_counts_a_line_s_points_and_an_id_gets_them() {
+        let w = Window::open();
+        let points: Vec<[f64; 2]> = (0..500).map(|n| [f64::from(n), 1.5]).collect();
+        let line =
+            json!({"ops": [{"op": "stroke", "points": points, "color": "#ffffff", "size": 4}]});
+        w.call("a", "board_edit", line);
+        let list = w.call("a", "board_read", json!({}));
+        let item = &list["items"][0];
+        assert_eq!(item["point_count"], 500);
+        assert!(item.get("points").is_none());
+        assert!(item.to_string().len() < 300, "{item}");
+        let one = w.call("a", "board_read", json!({"ids": [item["id"]]}));
+        assert_eq!(one["items"][0]["points"].as_array().unwrap().len(), 500);
+    }
+
+    #[test]
+    fn stop_ends_a_long_wait_at_once() {
+        let w = Window::open();
+        let stop = Stop::default();
+        thread::scope(|scope| {
+            let watch =
+                scope.spawn(|| w.call_with("a", "board_watch", json!({"seconds": 300}), &stop));
+            w.until_waiting(1);
+            let started = Instant::now();
+            stop.set();
+            assert_eq!(watch.join().unwrap()["stopped"], true);
+            assert!(started.elapsed() < Duration::from_secs(5));
+        });
+    }
+
+    #[test]
+    fn changes_between_calls_are_reported_and_an_ais_own_are_not() {
+        let w = Window::open();
+        w.call("a", "board_read", json!({}));
+        let drawn = w.draw(0.);
+        // An AI edit of the person's item, and one of its own.
+        let tint = json!({"ops": [{"op": "update", "id": drawn, "color": "#ff0000"}]});
+        w.call("a", "board_edit", tint);
+        w.call("a", "board_edit", note_op(200.));
+        w.call("b", "board_edit", note_op(400.));
+        w.ask("look");
+        let got = w.quiet("a");
+        assert_eq!(ids(&got["person_changed"]["added"]), [drawn]);
+        assert_eq!(got["person_changed"].as_object().unwrap().len(), 1);
+
+        // Nothing new for the one that has looked; another AI has not yet.
+        w.ask("and now?");
+        assert!(w.quiet("a").get("person_changed").is_none());
+        w.call("b", "board_edit", note_op(600.));
+        w.call("a", "board_history", json!({"direction": "undo"}));
+        w.ask("b?");
+        let got = w.quiet("b");
+        assert_eq!(ids(&got["person_changed"]["added"]), [drawn]);
+        assert_eq!(got["person_changed"].as_object().unwrap().len(), 1);
+        // The next read of an AI that looked before carries the changes too.
+        let second = w.draw(800.);
+        let read = w.call("a", "board_read", json!({"limit": 0}));
+        assert_eq!(ids(&read["person_changed"]["added"]), [second]);
+    }
+
+    #[test]
+    fn a_long_list_of_changes_is_capped() {
+        let w = Window::open();
+        for n in 0..CHANGES + 5 {
+            w.draw(n as f64);
+        }
+        w.ask("");
+        let got = w.quiet("a");
+        assert_eq!(ids(&got["person_changed"]["added"]).len(), CHANGES);
+        assert_eq!(got["person_changed"]["more"], 5);
+    }
+
+    #[test]
+    fn a_comment_by_the_person_wakes_a_watch() {
+        let w = Window::open();
+        let by_ai = w.person(|b| {
+            b.add_comment(None, [0., 0.], "Mine.", By::agent("AI"))
+                .unwrap()
+        });
+        assert_eq!(w.quiet("a"), json!({"asked": false}));
+        thread::scope(|scope| {
+            let watch = scope.spawn(|| w.call("a", "board_watch", json!({"seconds": 30})));
+            w.until_waiting(1);
+            w.person(|b| b.reply(by_ai, "No, warmer", By::PERSON).unwrap());
+            let got = watch.join().unwrap();
+            assert_eq!(
+                got["new_comments"],
+                json!([{"comment": by_ai, "on_item": null, "text": "No, warmer"}])
+            );
+            assert!(got.get("message").is_none());
+        });
+        assert_eq!(w.quiet("a"), json!({"asked": false}), "delivered once");
+        // Solved before any AI came for it: nothing is asked any more.
+        w.person(|b| {
+            let id = b
+                .add_comment(None, [9., 9.], "Never mind", By::PERSON)
+                .unwrap();
+            b.set_done(id, true).unwrap();
+        });
+        assert_eq!(w.quiet("a"), json!({"asked": false}));
+    }
+
+    #[test]
+    fn another_board_is_said_so_and_leaves_the_old_changes_behind() {
+        let w = Window::open();
+        w.draw(0.);
+        let other = tempfile::tempdir().unwrap();
+        w.person(|b| *b = Board::open(other.path().to_owned()).unwrap());
+        let drawn = w.draw(100.);
+        w.ask("");
+        let got = w.quiet("a");
+        assert_eq!(got["another_board_opened"], true);
+        assert_eq!(ids(&got["person_changed"]["added"]), [drawn]);
+        assert_eq!(got["person_changed"].as_object().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn without_a_window_there_is_nothing_to_wait_for() {
         let dir = tempfile::tempdir().unwrap();
         let host = BoardHost {
             board: Arc::new(Mutex::new(Board::open(dir.path().to_owned()).unwrap())),
@@ -311,26 +1044,19 @@ mod tests {
             id: "test".into(),
             name: "Test".into(),
         };
-        let call = |tool: &str, args| host.call(&agent, tool, args, &Stop::default()).unwrap();
-        call("board_say", json!({"text": "Is this what you meant?"}));
         let started = Instant::now();
-        let reply = call("board_watch", json!({"seconds": 1}));
-        assert_eq!(reply.text, [r#"{"changed":false}"#]);
-        assert!(started.elapsed() >= Duration::from_secs(1));
-        assert_eq!(*lock(&host.say), "Is this what you meant?", "still shown");
-        // Nor is it passed off as a message from the person.
-        let state: Value = serde_json::from_str(&call("board_read", json!({})).text[0]).unwrap();
-        assert!(state.get("message").is_none());
+        let args = json!({"seconds": 300});
+        let reply = host.call(&agent, "board_watch", args, &Stop::default());
+        assert!(reply.unwrap().text[0].contains(r#""asked":false"#));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
 
-        // What the person does still ends the wait.
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(300));
-                lock(&host.board).selection = vec![7];
-            });
-            let reply = call("board_watch", json!({"seconds": 10}));
-            assert_eq!(reply.pictures.len(), 1);
-            assert!(reply.text.iter().all(|t| !t.contains("you meant")));
-        });
+    #[test]
+    fn items_asked_by_id_are_found_past_the_first_page() {
+        let w = Window::open();
+        let ids_drawn: Vec<u64> = (0..3).map(|n| w.draw(f64::from(n))).collect();
+        let args = json!({"ids": [ids_drawn[2]], "limit": 1});
+        let got = w.call("a", "board_read", args);
+        assert_eq!(ids(&got["items"]), [ids_drawn[2]]);
     }
 }

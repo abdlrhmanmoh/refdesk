@@ -42,7 +42,8 @@ pub fn forward(
         tools::instructions(false),
         &|agent, tool, args, stop| {
             let request = client::request(agent, tool, args);
-            let mut done = client::exchange(socket, &request, stop);
+            let exchange = || client::exchange(socket, &request, client::patience(tool), stop);
+            let mut done = exchange();
             if let (Err(client::Failure::Closed), Some(open)) = (&done, open) {
                 {
                     // Several calls may find it closed at once; one window is enough.
@@ -58,7 +59,7 @@ pub fn forward(
                     && !stop.is_set()
                 {
                     thread::sleep(Duration::from_millis(100));
-                    done = client::exchange(socket, &request, stop);
+                    done = exchange();
                 }
             }
             done.unwrap_or_else(|e| protocol::failed(e.advice()))

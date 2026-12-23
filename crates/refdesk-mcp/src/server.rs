@@ -122,12 +122,15 @@ impl Server {
         let listener =
             UnixListener::bind(path).with_context(|| format!("Listening on {}", path.display()))?;
         let shared = self.shared.clone();
+        let file = path.to_owned();
         let thread = thread::spawn(move || {
             accept(
                 &shared,
                 || listener.accept().map(|(stream, _)| stream),
                 serve_socket,
-            )
+            );
+            // While the listener still lives, so that this can never be the file of a window that came after.
+            let _ = std::fs::remove_file(file);
         });
         self.socket = Some((path.to_owned(), thread));
         Ok(())
@@ -170,18 +173,16 @@ impl Drop for Server {
         self.shared.calls.closed.store(true, Ordering::SeqCst);
         lock(&self.shared.calls.running).iter().for_each(Stop::set);
         // A connection of our own wakes each accept loop, so that its port or socket is free when this returns.
+        // It may fail because the loop took an earlier connection and has already ended, so wait either way.
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some((path, thread)) = self.socket.take()
-            && UnixStream::connect(&path).is_ok()
-        {
+        if let Some((path, thread)) = self.socket.take() {
+            let _ = UnixStream::connect(&path);
             finish(&thread);
-            let _ = std::fs::remove_file(path);
         }
         #[cfg(target_arch = "wasm32")]
         let _ = self.socket.take();
-        if let Some((port, thread)) = self.http.take()
-            && TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok()
-        {
+        if let Some((port, thread)) = self.http.take() {
+            let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, port));
             finish(&thread);
         }
     }
@@ -189,7 +190,7 @@ impl Drop for Server {
 
 /// Not a join: should the wake-up ever go astray, the window must still be able to quit.
 fn finish(thread: &thread::JoinHandle<()>) {
-    for _ in 0..200 {
+    for _ in 0..1000 {
         if thread.is_finished() {
             break;
         }

@@ -125,6 +125,22 @@ fn the_socket_is_private_and_has_one_owner() {
 }
 
 #[test]
+fn dropping_the_server_removes_the_socket_with_a_client_still_in_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("ipc/live.sock");
+    let host = Arc::new(Fake::default());
+    for round in 0..500 {
+        let mut server = Server::new(host.clone());
+        server.listen_socket(&socket).unwrap();
+        // Likely still waiting to be accepted when the server is dropped.
+        let waiting = UnixStream::connect(&socket).unwrap();
+        drop(server);
+        assert!(!socket.exists(), "round {round}");
+        drop(waiting);
+    }
+}
+
+#[test]
 fn damaged_socket_lines_and_clients_that_go_away() {
     let w = Window::open();
     for junk in [

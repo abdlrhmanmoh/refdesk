@@ -145,10 +145,8 @@ fn one_tool_list_serves_old_gtk_and_web_clients() {
         }
     };
     has("board_read", &["ids", "search", "offset", "limit"]);
-    has(
-        "board_view",
-        &["id", "ids", "all", "region", "width", "labels"],
-    );
+    has("board_view", &["id", "ids", "all", "region", "width"]);
+    has("board_watch", &["seconds"]);
     has("board_edit", &["ops", "say", "fit", "revision"]);
     has(
         "board_focus",
@@ -157,7 +155,7 @@ fn one_tool_list_serves_old_gtk_and_web_clients() {
     has("board_history", &["direction", "revision"]);
     has(
         "board_add_image",
-        &["svg", "data", "url", "path", "name", "x", "y", "width"],
+        &["svg", "data", "path", "x", "y", "width"],
     );
     // Every field of every operation the GTK editor knew.
     let op = props("board_edit")["ops"]["items"]["properties"].clone();
@@ -168,7 +166,7 @@ fn one_tool_list_serves_old_gtk_and_web_clients() {
         assert!(op.get(field).is_some(), "ops lack {field}");
     }
     let kinds = op["op"]["enum"].as_array().unwrap();
-    assert_eq!(kinds.len(), 25);
+    assert_eq!(kinds.len(), 20);
     for kind in [
         "image",
         "crop",
@@ -176,13 +174,28 @@ fn one_tool_list_serves_old_gtk_and_web_clients() {
         "update",
         "transform",
         "rect",
-        "figure",
         "done",
     ] {
         assert!(kinds.contains(&json!(kind)), "{kind}");
     }
+    // Nothing is advertised that this build rejects or ignores.
+    let list_text = tools().to_string();
+    for absent in [
+        "figure",
+        "pose",
+        "joints",
+        "paint",
+        "cutout",
+        "labels",
+        "\"url\"",
+        "\"name\":{",
+        "camera",
+        "\"look\"",
+    ] {
+        assert!(!list_text.contains(absent), "{absent}");
+    }
     // What a session pays for the list, so that it does not grow unnoticed.
     let size = tools().to_string().len();
     println!("tools/list is {size} bytes");
-    assert!(size < 10_000, "{size}");
+    assert!(size < 8_000, "{size}");
 }

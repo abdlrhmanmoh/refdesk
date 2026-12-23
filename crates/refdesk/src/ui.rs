@@ -3,13 +3,12 @@
 //! server attached. Pen/note/comment editing is not in the window yet;
 //! those items arrive through MCP ops.
 
-use crate::host::{BoardHost, Waking};
+use crate::host::{BoardHost, Desk, Waking};
 use crate::open_board;
 use refdesk_core::{Assets, Item, Pt, View};
 use refdesk_engine::{assets, board::Board, data_dir};
 use refdesk_ui::{BoardSource, BoardWidget, Surface};
 use std::{
-    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
@@ -59,12 +58,7 @@ impl BoardSource for EngineSource<'_> {
         self.board.begin();
     }
     fn drag_items(&mut self, dx: f64, dy: f64) {
-        let selected: HashSet<u64> = self.board.selection.iter().copied().collect();
-        for item in self.board.doc.items_mut() {
-            if selected.contains(&item.id) {
-                item.move_by(dx, dy);
-            }
-        }
+        self.board.move_selected(dx, dy);
     }
     fn end_drag(&mut self, commit: bool) {
         if commit {
@@ -94,6 +88,9 @@ impl BoardSource for EngineSource<'_> {
 pub struct BoardApp {
     board: Arc<Mutex<Board>>,
     say: Arc<Mutex<String>>,
+    desk: Arc<Desk>,
+    /// What is typed for the AI and not yet sent.
+    ask: String,
     widget: BoardWidget,
     assets: Arc<dyn Assets>,
     error: Option<String>,
@@ -110,6 +107,7 @@ impl BoardApp {
     fn with_socket(board: Board, socket: &Path) -> Self {
         let assets: Arc<dyn Assets> = Arc::new(board.storage.clone());
         let say = Arc::new(Mutex::new(String::new()));
+        let desk = Arc::new(Desk::new(&board));
         let shared = Arc::new(Mutex::new(board));
         let window = Arc::new(OnceLock::<egui::Context>::new());
         let ctx = window.clone();
@@ -118,6 +116,7 @@ impl BoardApp {
                 board: shared.clone(),
                 say: say.clone(),
             },
+            desk: desk.clone(),
             wake: Box::new(move || {
                 if let Some(ctx) = ctx.get() {
                     ctx.request_repaint();
@@ -131,11 +130,33 @@ impl BoardApp {
         Self {
             board: shared,
             say,
+            desk,
+            ask: String::new(),
             widget: BoardWidget::new(),
             assets,
             error: None,
             window,
             _server: Some(server),
+        }
+    }
+
+    /// One line for the AI. Nothing else the person does calls one.
+    fn ask_ai(&mut self, ui: &mut egui::Ui) {
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut self.ask)
+                .id(ask_field())
+                .hint_text("Message to the AI")
+                .char_limit(1000)
+                .desired_width(260.),
+        );
+        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if ui.button("Ask AI").clicked() || entered {
+            self.desk.ask(&lock(&self.board), &self.ask);
+            self.ask.clear();
+        }
+        if self.desk.kept() {
+            ui.weak("Kept: no AI is waiting")
+                .on_hover_text("An AI gets it the next time it looks. Ask yours to look.");
         }
     }
 
@@ -198,6 +219,8 @@ impl eframe::App for BoardApp {
             });
         });
 
+        // Also the frame in which Enter or Escape takes the focus from the field.
+        let typing = ui.memory(|m| m.has_focus(ask_field()));
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let board = lock(&self.board);
@@ -208,6 +231,8 @@ impl eframe::App for BoardApp {
                     board.doc.view.zoom * 100.
                 ));
                 drop(board);
+                ui.separator();
+                self.ask_ai(ui);
                 let said = lock(&self.say).clone();
                 if !said.is_empty() {
                     ui.separator();
@@ -237,6 +262,8 @@ impl eframe::App for BoardApp {
             }
 
             // Keyboard shortcuts (Escape lives in the widget: it cancels drags).
+            // Keys typed into the message field are not meant for the board.
+            let typing = typing || ui.memory(|m| m.has_focus(ask_field()));
             let (undo, redo, delete, save, fit) = ui.input(|i| {
                 (
                     i.key_pressed(egui::Key::Z) && i.modifiers.command && !i.modifiers.shift,
@@ -250,17 +277,13 @@ impl eframe::App for BoardApp {
                 )
             });
             let result: anyhow::Result<()> = (|| {
-                if undo {
+                if typing {
+                } else if undo {
                     board.history(false)?;
                 } else if redo {
                     board.history(true)?;
                 } else if delete && !board.selection.is_empty() {
-                    let selected: HashSet<u64> = board.selection.iter().copied().collect();
-                    board.change(|items| {
-                        // A hidden item cannot be seen to be selected.
-                        items.retain(|it| it.hidden || !selected.contains(&it.id));
-                        Ok(())
-                    })?;
+                    board.delete_selected()?;
                 } else if save {
                     board.save()?;
                 } else if fit {
@@ -292,14 +315,21 @@ impl eframe::App for BoardApp {
                 }
             }
         });
+        // What the person did this frame; a comment of theirs calls an AI.
+        self.desk.notice(&lock(&self.board));
     }
+}
+
+fn ask_field() -> egui::Id {
+    egui::Id::unique("ask_ai")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::accesskit::Role;
     use egui::{Modifiers, PointerButton, Pos2, pos2, vec2};
-    use egui_kittest::Harness;
+    use egui_kittest::{Harness, kittest::Queryable};
     use refdesk_core::Shape;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -541,6 +571,94 @@ mod tests {
         h.state_mut().reopen(dir.path().to_owned());
         assert_eq!(h.state().error, None);
         assert!(lock(&h.state().board).can_undo());
+    }
+
+    fn ask_field_of(h: &mut Harness<BoardApp>) {
+        h.get_by_role(Role::TextInput).focus();
+        h.run();
+        assert!(h.ctx.memory(|m| m.has_focus(ask_field())));
+    }
+
+    #[test]
+    fn typing_a_message_does_nothing_to_the_board() {
+        let (mut board, dir) = board();
+        board.selection = vec![1];
+        let view = board.doc.view;
+        let revision = board.doc.revision;
+        let mut h = app(board, &dir.path().join("live.sock"));
+        ask_field_of(&mut h);
+        h.get_by_role(Role::TextInput).type_text("fit");
+        h.run();
+        assert_eq!(h.state().ask, "fit");
+        for key in [egui::Key::Delete, egui::Key::Backspace, egui::Key::F] {
+            h.key_press(key);
+            h.run();
+        }
+        for key in [egui::Key::Z, egui::Key::Y, egui::Key::S] {
+            h.key_press_modifiers(Modifiers::COMMAND, key);
+            h.run();
+        }
+        {
+            let board = lock(&h.state().board);
+            assert_eq!(board.doc.items.len(), 3);
+            assert_eq!(board.doc.revision, revision);
+            assert_eq!(board.doc.view.zoom, view.zoom);
+        }
+        // With the field left, the keys act on the board again.
+        h.key_press(egui::Key::Escape);
+        h.run();
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert_eq!(lock(&h.state().board).doc.items.len(), 2);
+
+        // So does a click on the board, without Enter or Escape.
+        ask_field_of(&mut h);
+        // The second note, left of and above the board's middle at half zoom.
+        let at = pos2(380., 275.);
+        h.hover_at(at);
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        h.run();
+        assert!(!h.ctx.memory(|m| m.has_focus(ask_field())));
+        assert_eq!(lock(&h.state().board).selection.len(), 1, "an item is hit");
+        h.key_press(egui::Key::Delete);
+        h.run();
+        assert_eq!(lock(&h.state().board).doc.items.len(), 1);
+    }
+
+    #[test]
+    fn enter_and_the_button_send_the_message() {
+        let (board, dir) = board();
+        let socket = dir.path().join("live.sock");
+        let mut h = app(board, &socket);
+        // Waits on a thread of its own, or returns at once with what was kept.
+        let watch = || {
+            let reply = refdesk_mcp::call(&socket, "board_watch", json!({"seconds": 1})).unwrap();
+            serde_json::from_str::<serde_json::Value>(&reply.text[0]).unwrap()
+        };
+        ask_field_of(&mut h);
+        h.get_by_role(Role::TextInput).type_text("warmer, please");
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().ask, "");
+        assert!(h.query_by_label("Kept: no AI is waiting").is_some());
+        assert_eq!(watch()["message"], "warmer, please");
+        h.run();
+        assert!(h.query_by_label("Kept: no AI is waiting").is_none());
+        assert_eq!(watch(), json!({"asked": false}));
+
+        h.get_by_label("Ask AI").click();
+        h.run();
+        let got = watch();
+        assert_eq!((&got["asked"], &got["message"]), (&json!(true), &json!("")));
     }
 
     #[test]

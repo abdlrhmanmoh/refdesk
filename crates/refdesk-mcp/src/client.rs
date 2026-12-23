@@ -18,8 +18,17 @@ use std::os::unix::net::UnixStream;
 #[cfg(windows)]
 use uds_windows::UnixStream;
 
-/// A board_watch waits up to 50 s, after whatever is queued before it.
 const ANSWER: Duration = Duration::from_secs(120);
+
+/// How long to wait for the answer. A board_watch may itself wait 300 s.
+pub fn patience(tool: &str) -> Duration {
+    ANSWER
+        + Duration::from_secs(if tool == "board_watch" {
+            crate::LONGEST_WAIT
+        } else {
+            0
+        })
+}
 /// Pictures of the board come back as text.
 const LARGEST_ANSWER: usize = 64 << 20;
 
@@ -66,14 +75,19 @@ pub fn request(agent: &Agent, tool: &str, args: Value) -> Vec<u8> {
 
 /// Sends one call and waits for its CallToolResult. Closing the connection is how a call is cancelled.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn exchange(socket: &Path, request: &[u8], stop: &Stop) -> Result<Value, Failure> {
+pub fn exchange(
+    socket: &Path,
+    request: &[u8],
+    patience: Duration,
+    stop: &Stop,
+) -> Result<Value, Failure> {
     let mut stream = UnixStream::connect(socket).map_err(|_| Failure::Closed)?;
     send(&mut stream, request).map_err(|_| Failure::Lost)?;
     // Short reads, to notice a cancellation.
     stream
         .read_within(Duration::from_millis(100))
         .map_err(|_| Failure::Lost)?;
-    let until = Instant::now() + ANSWER;
+    let until = Instant::now() + patience;
     let mut reader = BufReader::new(stream.take(LARGEST_ANSWER as u64));
     let mut line = Vec::new();
     loop {
@@ -104,8 +118,9 @@ pub fn call(socket: &Path, tool: &str, args: Value) -> Result<Reply> {
         id: "cli".into(),
         name: "Terminal".into(),
     };
+    let line = request(&agent, tool, args);
     let result =
-        exchange(socket, &request(&agent, tool, args), &Stop::default()).map_err(|e| match e {
+        exchange(socket, &line, patience(tool), &Stop::default()).map_err(|e| match e {
             Failure::Closed => anyhow!("Open Refdesk first: run refdesk on your desktop"),
             e => anyhow!(e.advice()),
         })?;

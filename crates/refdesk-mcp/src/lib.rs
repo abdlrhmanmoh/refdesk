@@ -21,9 +21,12 @@ pub use stdio::serve;
 pub use tools::tools;
 
 use serde_json::Value;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 /// The board, as the protocol sees it.
@@ -85,16 +88,40 @@ impl Reply {
     }
 }
 
-/// Turns true when the client went away or cancelled the call.
+/// Turns true when the client went away or cancelled the call. A call that waits sleeps on it, so that it wakes at
+/// once for that or for news.
 #[derive(Clone, Debug, Default)]
-pub struct Stop(Arc<AtomicBool>);
+pub struct Stop(Arc<Signal>);
+
+#[derive(Debug, Default)]
+struct Signal {
+    set: AtomicBool,
+    /// Kept until the next [`Stop::wait`], so that a wake-up just before it is not lost.
+    woken: Mutex<bool>,
+    changed: Condvar,
+}
 
 impl Stop {
     pub fn is_set(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.set.load(Ordering::Acquire)
     }
     pub fn set(&self) {
-        self.0.store(true, Ordering::Release);
+        self.0.set.store(true, Ordering::Release);
+        self.wake();
+    }
+    /// Ends a [`wait`](Self::wait) without stopping the call.
+    pub fn wake(&self) {
+        *lock(&self.0.woken) = true;
+        self.0.changed.notify_all();
+    }
+    /// Sleeps until [`set`](Self::set) or [`wake`](Self::wake), for `time` at most.
+    pub fn wait(&self, time: Duration) {
+        let (mut woken, _) = self
+            .0
+            .changed
+            .wait_timeout_while(lock(&self.0.woken), time, |woken| !*woken && !self.is_set())
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *woken = false;
     }
     fn is(&self, other: &Stop) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -112,10 +139,15 @@ pub fn new_key() -> std::io::Result<String> {
         .collect())
 }
 
+/// The longest a board_watch may wait, in seconds.
+pub const LONGEST_WAIT: u64 = 300;
+/// How long it waits when not told. Common AI apps give up on a tool call after 60 s.
+pub const DEFAULT_WAIT: u64 = 50;
+
 /// The largest message in either direction: enough for a 16 MB picture written as base64.
 const MOST: usize = 24 << 20;
 
 /// Locks even after another thread panicked: none of the guarded lists can be left half changed.
-fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
