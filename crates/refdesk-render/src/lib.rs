@@ -221,6 +221,28 @@ pub fn note(item: &Item, scale: f64) -> Result<RgbaImage> {
     Ok(straight(canvas))
 }
 
+/// Part of a note as it is being typed: drawn like [`note`], with the text as
+/// it is, markup and all. `region` is in board units from the note's top left,
+/// at `scale` pixels per unit; the picture covers it, rounded up to whole
+/// pixels and at most 4096 a side.
+pub fn note_source(item: &Item, scale: f64, region: Rect) -> Result<RgbaImage> {
+    let Shape::Note { text, .. } = &item.shape else {
+        bail!("not a note");
+    };
+    let [x, y, w, h] = region;
+    ensure!(
+        scale > 0. && scale.is_finite() && w > 0. && h > 0.,
+        "invalid note size"
+    );
+    let px = |v: f64| (v * scale - 1e-6).ceil().clamp(1., 4096.) as u32;
+    let mut canvas = Pixmap::new(px(w), px(h)).context("invalid note size")?;
+    let width = refdesk_text::wrap_width(item.bounds[2], item.size);
+    let layout = refdesk_text::source_layout(text, width);
+    let at = [-x * scale, -y * scale];
+    draw::note_as(&mut canvas.as_mut(), item, &layout, at, [scale; 2]);
+    Ok(straight(canvas))
+}
+
 pub fn png(image: &RgbaImage) -> Result<Vec<u8>> {
     let mut out = std::io::Cursor::new(Vec::new());
     image.write_to(&mut out, image::ImageFormat::Png)?;

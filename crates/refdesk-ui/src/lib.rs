@@ -9,6 +9,7 @@
 //! handle drops themselves.
 
 mod command;
+mod editor;
 mod marks;
 mod navigation;
 mod source;
@@ -19,6 +20,7 @@ pub use marks::Mark;
 pub use source::BoardSource;
 pub use tools::{Tool, ToolState};
 
+use editor::{End, NoteEditor};
 use navigation::Navigation;
 use refdesk_canvas::{Canvas, Frame, Options};
 use refdesk_core::{Assets, CORAL, Item, Rect, Shape, View};
@@ -56,6 +58,8 @@ struct Paint {
     gray: bool,
     /// When given, only these items are drawn, as while erasing.
     solo: Option<HashSet<u64>>,
+    /// The note being typed, which the editor draws.
+    skip: Option<u64>,
     /// Items as the gesture under way shows them.
     moved: HashMap<u64, Item>,
     /// Drawn above the board: around the selection, and what a tool draws.
@@ -83,6 +87,7 @@ impl egui_wgpu::CallbackTrait for BoardCallback {
             frame.grid = paint.grid;
             frame.gray = paint.gray;
             frame.solo = paint.solo.as_ref();
+            frame.skip = paint.skip;
             frame.moved = Some(&paint.moved);
             frame.top = &paint.top;
             canvas.prepare(encoder, &frame);
@@ -120,6 +125,8 @@ pub struct BoardWidget {
     rect: egui::Rect,
     marks: Vec<Mark>,
     navigation: Navigation,
+    /// The note being typed.
+    editor: Option<NoteEditor>,
 }
 
 impl Default for BoardWidget {
@@ -140,6 +147,7 @@ impl BoardWidget {
                 grid: false,
                 gray: false,
                 solo: None,
+                skip: None,
                 moved: HashMap::new(),
                 top: Vec::new(),
             })),
@@ -152,6 +160,7 @@ impl BoardWidget {
             rect: egui::Rect::ZERO,
             marks: Vec::new(),
             navigation: Navigation::default(),
+            editor: None,
         }
     }
 
@@ -170,9 +179,18 @@ impl BoardWidget {
         self.tools.held().is_some()
     }
 
+    /// Whether a note is being typed, so that keys are not shortcuts.
+    pub fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
     /// Do what of a command is the widget's, and return it if it is the
-    /// shell's. During a gesture only Escape counts.
+    /// shell's. During a gesture only Escape counts, and while a note is being
+    /// typed nothing does: the keys are the text's.
     pub fn command(&mut self, source: &mut dyn BoardSource, command: Command) -> Option<Command> {
+        if self.editing() {
+            return None;
+        }
         match command {
             // Cancels, goes back to selecting and lets go of the selection.
             Command::Escape => {
@@ -236,11 +254,51 @@ impl BoardWidget {
         source.set_view(view);
     }
 
-    /// End the gesture under way where the pointer is, as if released.
+    /// End what is under way before the board is left: the gesture where the
+    /// pointer is, and the typing of a note, which is saved.
     pub fn finish(&mut self, source: &mut dyn BoardSource) {
+        self.release(source);
+        self.save_note(source);
+    }
+
+    /// End the gesture under way where the pointer is, as if released.
+    fn release(&mut self, source: &mut dyn BoardSource) {
         if let Some(p) = self.tools.held() {
             self.input(source, Input::Release(p));
         }
+    }
+
+    /// Save the note being typed if a button went down outside it. [`show`]
+    /// does this; a shell with controls of its own calls it before them, so
+    /// that they act on a board that has the note.
+    ///
+    /// [`show`]: BoardWidget::show
+    pub fn click_out(&mut self, ctx: &egui::Context, source: &mut dyn BoardSource) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        let view = source.view();
+        let outside = ctx.input(|i| {
+            i.events.iter().any(|event| {
+                matches!(event, egui::Event::PointerButton { pos, pressed: true, .. }
+                    if !editor.covers(self.rect, view, *pos))
+            })
+        });
+        if outside {
+            self.save_note(source);
+        }
+    }
+
+    fn save_note(&mut self, source: &mut dyn BoardSource) {
+        if self.editor.as_ref().is_some_and(|e| e.save(source)) {
+            self.editor = None;
+        }
+    }
+
+    /// Forget the note being typed without saving, for a shell that has
+    /// replaced the board: its ids are another board's.
+    pub fn drop_note(&mut self) {
+        self.editor = None;
     }
 
     fn input(&mut self, source: &mut dyn BoardSource, input: Input) {
@@ -255,6 +313,11 @@ impl BoardWidget {
                 Effect::Focus(None) => source.fit(),
                 Effect::Visit(id, prior) => self.navigation.toggle(source, id, prior),
                 Effect::Apply(edit) => source.apply(edit),
+                Effect::Write(note) => {
+                    self.tools.set_tool(Tool::Select);
+                    source.select(&[], false);
+                    self.editor = Some(NoteEditor::new(*note));
+                }
             }
         }
     }
@@ -267,7 +330,9 @@ impl BoardWidget {
             (i.events.clone(), i.modifiers, space)
         });
         // Not while the space bar is typing into a field.
-        let space = space && ui.memory(|m| m.focused().is_none_or(|id| id == response.id));
+        let space = space
+            && !self.editing()
+            && ui.memory(|m| m.focused().is_none_or(|id| id == response.id));
         let rect = self.rect;
         let size = [rect.width(), rect.height()].map(f64::from);
         let pointer = |source: &dyn BoardSource, pos: egui::Pos2, m: egui::Modifiers, pan| {
@@ -294,6 +359,16 @@ impl BoardWidget {
                     if !matches!(button, Primary | Middle | Secondary) {
                         continue;
                     }
+                    // A press on the note being typed is the text's.
+                    let view = source.view();
+                    if pressed
+                        && self
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| e.covers(rect, view, pos))
+                    {
+                        continue;
+                    }
                     let pan = space || button != Primary;
                     let p = pointer(source, pos, modifiers, pan);
                     if !pressed {
@@ -303,7 +378,7 @@ impl BoardWidget {
                     } else if response.contains_pointer() && rect.contains(pos) {
                         // The same button again: its release never came.
                         if button == self.button {
-                            self.finish(source);
+                            self.release(source);
                         }
                         if !self.busy() {
                             self.button = button;
@@ -323,7 +398,7 @@ impl BoardWidget {
         }
         if let Some(held) = self.tools.held() {
             if !ui.input(|i| i.pointer.button_down(self.button)) {
-                self.finish(source);
+                self.release(source);
             } else {
                 // A modifier counts at once, also with the pointer at rest.
                 let p = Pointer {
@@ -335,6 +410,7 @@ impl BoardWidget {
             }
         }
         if response.double_clicked()
+            && !self.editing()
             && let Some(pos) = at.or_else(|| response.interact_pointer_pos())
         {
             let p = pointer(source, pos, modifiers, space);
@@ -385,7 +461,10 @@ impl BoardWidget {
         }
         let response = ui.allocate_response(rect.size(), egui::Sense::click_and_drag());
 
-        if let Some(pos) = response.hover_pos() {
+        // As in GTK, the wheel does not zoom while a note is typed.
+        if let Some(pos) = response.hover_pos()
+            && !self.editing()
+        {
             let local = [f64::from(pos.x - rect.min.x), f64::from(pos.y - rect.min.y)];
             let factor = ui.input(|i| {
                 let pinch = f64::from(i.zoom_delta());
@@ -400,13 +479,26 @@ impl BoardWidget {
             }
         }
 
+        self.click_out(&ctx, source);
         self.gestures(ui, source, &response);
+        if let Some(editor) = &mut self.editor {
+            editor.follow(source.items());
+            match editor.input(ui, source, rect) {
+                Some(End::Save) => self.save_note(source),
+                Some(End::Cancel) => {
+                    let id = editor.id();
+                    self.editor = None;
+                    source.select(&[id], false);
+                }
+                None => {}
+            }
+        }
 
         // After the gestures, so that this frame already shows what they did.
         if let Some(canvas) = lock(&self.canvas).as_mut() {
             canvas.set_items(source.items());
         }
-        let space = ui.input(|i| i.key_down(egui::Key::Space));
+        let space = !self.editing() && ui.input(|i| i.key_down(egui::Key::Space));
         let modifiers = ui.input(|i| i.modifiers);
         let hover = response.hover_pos().map(|pos| {
             let screen = [f64::from(pos.x - rect.min.x), f64::from(pos.y - rect.min.y)];
@@ -441,6 +533,7 @@ impl BoardWidget {
                     .map(|i| i.id)
                     .collect()
             });
+            paint.skip = self.editor.as_ref().map(NoteEditor::id);
             paint.moved = preview.moved;
             let Paint { moved, top, .. } = &mut *paint;
             if !self.hidden {
@@ -464,6 +557,9 @@ impl BoardWidget {
         ));
         for mark in &self.marks {
             marks::paint(&ui.painter_at(rect), rect, source.view(), mark);
+        }
+        if let Some(editor) = &mut self.editor {
+            editor.paint(ui, rect, source.view());
         }
         if let Some(canvas) = lock(&self.canvas).as_ref()
             && (canvas.busy() || canvas.needs_repaint())

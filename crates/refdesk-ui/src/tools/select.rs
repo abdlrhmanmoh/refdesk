@@ -48,7 +48,7 @@ pub(super) fn hit(cx: &Cx, world: Pt) -> Option<u64> {
         .map(|item| item.id)
 }
 
-fn between([a, b]: Pt, [x, y]: Pt) -> Rect {
+pub(super) fn between([a, b]: Pt, [x, y]: Pt) -> Rect {
     [a.min(x), b.min(y), (x - a).abs(), (y - b).abs()]
 }
 
@@ -190,6 +190,13 @@ impl Handler for Select {
                 .iter()
                 .any(|i| i.id == id && matches!(i.shape, refdesk_core::Shape::Image(_)))
         });
+        // A note is typed into. A locked one cannot be changed, so it is framed.
+        let note = cx.source.items().iter().find(|i| {
+            Some(i.id) == hit && !i.locked && matches!(i.shape, refdesk_core::Shape::Note { .. })
+        });
+        if let Some(note) = note {
+            return vec![Effect::Write(Box::new(note.clone()))];
+        }
         match hit {
             Some(id) if picture => {
                 let prior = self

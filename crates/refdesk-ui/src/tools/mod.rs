@@ -37,7 +37,7 @@ impl Tool {
             Tool::Hand => Box::new(pan::Pan::default()),
             Tool::Pen | Tool::Arrow | Tool::Rect => Box::new(draw::Draw::default()),
             Tool::Eraser => Box::new(erase::Eraser::default()),
-            Tool::Note => Box::new(note::Note),
+            Tool::Note => Box::new(note::Note::default()),
             Tool::Picker => Box::new(pick::Picker),
             Tool::Crop => Box::new(crop::Crop),
         }
@@ -81,6 +81,8 @@ pub enum Effect {
     /// is the selection to return to, if it is known.
     Visit(u64, Option<Vec<u64>>),
     Apply(Edit),
+    /// Type in place into this note; id 0 for one that is not on the board yet.
+    Write(Box<Item>),
 }
 
 /// What to show over the board.

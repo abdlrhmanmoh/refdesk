@@ -440,9 +440,19 @@ fn premultiplied(p: &[u8]) -> [u8; 4] {
 /// A note with its paper, its top left at pixel `at` and `scale` pixels per
 /// board unit along each axis. Without rotation or opacity.
 pub(crate) fn note(canvas: &mut PixmapMut, item: &Item, at: Pt, scale: [f64; 2]) {
-    let Some(layout) = refdesk_text::note_layout(item) else {
-        return;
-    };
+    if let Some(layout) = refdesk_text::note_layout(item) {
+        note_as(canvas, item, &layout, at, scale);
+    }
+}
+
+/// A note with its text laid out as `layout`, formatted or as typed.
+pub(crate) fn note_as(
+    canvas: &mut PixmapMut,
+    item: &Item,
+    layout: &refdesk_text::Layout,
+    at: Pt,
+    scale: [f64; 2],
+) {
     let [_, _, w, h] = item.bounds;
     let s = item.size;
     let [sx, sy] = scale;
