@@ -33,8 +33,6 @@ const OUTLINE: f64 = 2.;
 const GAP: f64 = 4.;
 /// Zoom limits, as in the GTK editor.
 const ZOOM: [f64; 2] = [0.001, 32.];
-/// How long a wheel zoom takes, in seconds, and the easing GTK uses.
-const EASE: f64 = 0.110;
 /// One wheel notch, in egui's scroll points.
 const NOTCH: f64 = 40.;
 
@@ -118,22 +116,7 @@ pub struct BoardWidget {
     /// Where the board was drawn last.
     rect: egui::Rect,
     marks: Vec<Mark>,
-    /// A wheel zoom on its way.
-    easing: Option<Easing>,
     navigation: Navigation,
-}
-
-/// A wheel zoom easing towards its target, over [`EASE`] seconds.
-#[derive(Clone, Copy)]
-struct Easing {
-    /// The board point that stays under `at`.
-    anchor: refdesk_core::Pt,
-    /// Where that point is, from the board area's top left.
-    at: refdesk_core::Pt,
-    from: f64,
-    to: f64,
-    /// Seconds on egui's clock when it started.
-    started: f64,
 }
 
 impl Default for BoardWidget {
@@ -164,7 +147,6 @@ impl BoardWidget {
             button: egui::PointerButton::Primary,
             rect: egui::Rect::ZERO,
             marks: Vec::new(),
-            easing: None,
             navigation: Navigation::default(),
         }
     }
@@ -209,13 +191,11 @@ impl BoardWidget {
                 let k = if command == Command::ZoomIn { 1. } else { -1. };
                 let size = [self.rect.width(), self.rect.height()].map(f64::from);
                 self.zoom(source, [size[0] / 2., size[1] / 2.], 1.16_f64.powf(k), size);
-                self.easing = None;
             }
             Command::Actual => {
                 let mut view = source.view();
                 view.zoom = 1.;
                 source.set_view(view);
-                self.easing = None;
             }
             Command::Grid => self.grid = !self.grid,
             Command::Gray => self.gray = !self.gray,
@@ -250,28 +230,6 @@ impl BoardWidget {
             anchor[1] - (at[1] - size[1] / 2.) / view.zoom,
         ];
         source.set_view(view);
-    }
-
-    /// Move the wheel zoom on, ease-out cubic as in GTK.
-    fn ease(&mut self, ui: &egui::Ui, source: &mut dyn BoardSource, size: refdesk_core::Pt) {
-        let Some(e) = self.easing else {
-            return;
-        };
-        let now = ui.input(|i| i.time);
-        let t = ((now - e.started) / EASE).clamp(0., 1.);
-        let zoom = (e.from * (e.to / e.from).powf(1. - (1. - t).powi(3))).clamp(ZOOM[0], ZOOM[1]);
-        let mut view = source.view();
-        view.zoom = zoom;
-        view.center = [
-            e.anchor[0] - (e.at[0] - size[0] / 2.) / zoom,
-            e.anchor[1] - (e.at[1] - size[1] / 2.) / zoom,
-        ];
-        source.set_view(view);
-        if t >= 1. {
-            self.easing = None;
-        } else {
-            ui.ctx().request_repaint();
-        }
     }
 
     /// End the gesture under way where the pointer is, as if released.
@@ -345,8 +303,6 @@ impl BoardWidget {
                         }
                         if !self.busy() {
                             self.button = button;
-                            // A press ends a wheel zoom that is still easing.
-                            self.easing = None;
                             self.input(source, Input::Press(p));
                         }
                     }
@@ -427,33 +383,18 @@ impl BoardWidget {
 
         if let Some(pos) = response.hover_pos() {
             let local = [f64::from(pos.x - rect.min.x), f64::from(pos.y - rect.min.y)];
-            let (factor, direct) = ui.input(|i| {
+            let factor = ui.input(|i| {
                 let pinch = f64::from(i.zoom_delta());
                 if pinch != 1. {
-                    return (pinch, true);
+                    return pinch;
                 }
-                let notches = (f64::from(i.smooth_scroll_delta.y) / NOTCH).clamp(-4., 4.);
-                (1.16_f64.powf(notches), false)
+                // egui has already smoothed the wheel, so this zooms as it comes.
+                1.16_f64.powf((f64::from(i.smooth_scroll_delta.y) / NOTCH).clamp(-4., 4.))
             });
             if factor != 1. {
-                if direct {
-                    self.zoom(source, local, factor, size);
-                    self.easing = None;
-                } else {
-                    let base = self.easing.map_or(source.view().zoom, |e| e.to);
-                    let to = (base * factor).clamp(ZOOM[0], ZOOM[1]);
-                    let view = source.view();
-                    self.easing = Some(Easing {
-                        anchor: view.world(local, size),
-                        at: local,
-                        from: view.zoom,
-                        to,
-                        started: ui.input(|i| i.time),
-                    });
-                }
+                self.zoom(source, local, factor, size);
             }
         }
-        self.ease(ui, source, size);
 
         self.gestures(ui, source, &response);
 

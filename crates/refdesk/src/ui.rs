@@ -1927,25 +1927,18 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_wheel_zooms_and_eases() {
+    fn the_wheel_zooms() {
         let (board, dir) = board();
         let mut h = app_fast(board, &dir.path().join("live.sock"));
         h.hover_at(placed(&h, 0., 0.));
         h.run();
-        let wheel = |h: &mut Harness<BoardApp>| {
-            h.event(egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Line,
-                delta: vec2(0., 1.),
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Wheel,
-                modifiers: Modifiers::NONE,
-            });
-        };
-        wheel(&mut h);
-        // It does not jump there: the notch is eased.
-        h.run_steps(5);
-        let early = lock(&h.state().board).doc.view.zoom;
-        assert!(early < 0.58, "{early}");
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: vec2(0., 1.),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::NONE,
+        });
         h.run_steps(200);
         let zoom = lock(&h.state().board).doc.view.zoom;
         assert!((zoom - 0.58).abs() < 0.01, "{zoom}");
