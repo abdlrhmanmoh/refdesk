@@ -941,7 +941,7 @@ dependencies = [
 name = "refdesk-figure"
 version = "0.4.0"
 dependencies = [
- "anyhow",
+ "libm",
  "refdesk-core",
  "serde_json",
 ]
