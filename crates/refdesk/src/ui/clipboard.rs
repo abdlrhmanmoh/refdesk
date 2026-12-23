@@ -1,4 +1,4 @@
-//! Copying the selection and pasting it or a picture, through the system
+//! Copying the selection and pasting it, a picture or files, through the system
 //! clipboard. Reading files and encoding pictures happens on workers.
 
 use super::jobs::Task;
@@ -8,6 +8,45 @@ use egui::ColorImage;
 use refdesk_core::{Item, Pt};
 use refdesk_engine::{archive::Storage, assets, board::Clip};
 use refdesk_ui::Tool;
+use std::{path::PathBuf, sync::Arc};
+
+/// What a paste can bring besides our own items.
+pub(super) enum Found {
+    Files(Vec<PathBuf>),
+    Picture(ColorImage),
+    Nothing,
+}
+
+/// Looks on the system clipboard, away from the window; tests put their own in
+/// its place.
+pub(super) type Look = Arc<dyn Fn() -> Found + Send + Sync>;
+
+/// egui reports a picture only when there is no text beside it. But browsers
+/// add its address, which on Wayland counts as text, and file managers add the
+/// paths.
+#[cfg(not(test))]
+pub(super) fn look() -> Found {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return Found::Nothing;
+    };
+    match clipboard.get().file_list() {
+        Ok(files) if !files.is_empty() => return Found::Files(files),
+        _ => {}
+    }
+    match clipboard.get_image() {
+        Ok(p) => Found::Picture(ColorImage::from_rgba_unmultiplied(
+            [p.width, p.height],
+            &p.bytes,
+        )),
+        Err(_) => Found::Nothing,
+    }
+}
+
+/// What a paste came to.
+enum Pasted {
+    Items(Vec<Item>),
+    Files(Vec<PathBuf>),
+}
 
 #[derive(Default)]
 pub(super) struct Clipboard {
@@ -27,7 +66,7 @@ struct Pasting {
     storage: Storage,
     /// The middle of the view when it was pasted.
     at: Pt,
-    task: Task<Result<Vec<Item>, String>>,
+    task: Task<Result<Pasted, String>>,
 }
 
 impl Clipboard {
@@ -47,8 +86,15 @@ impl BoardApp {
         for event in ctx.input(|i| i.events.clone()) {
             match event {
                 egui::Event::Copy => self.copy_selection(),
-                egui::Event::Paste(text) => self.paste_items(&text),
-                egui::Event::PasteImage(picture) => self.paste_picture(&picture),
+                egui::Event::Paste(text) => {
+                    if !self.paste_items(&text) {
+                        let look = self.look.clone();
+                        self.paste_found(move || look());
+                    }
+                }
+                egui::Event::PasteImage(picture) => {
+                    self.paste_found(move || Found::Picture(Arc::unwrap_or_clone(picture)));
+                }
                 _ => {}
             }
         }
@@ -77,23 +123,24 @@ impl BoardApp {
     }
 
     /// Paste our items back, or beside them, when the clipboard still holds
-    /// the marker for them.
-    fn paste_items(&mut self, text: &str) {
+    /// the marker for them. Says whether it did.
+    fn paste_items(&mut self, text: &str) -> bool {
         let Some((marker, clip)) = self.clipboard.clip.clone() else {
-            return;
+            return false;
         };
         if marker != text {
-            return;
+            return false;
         }
         let mut board = lock(&self.board);
         match board.paste(&clip, None) {
             Ok(_) => self.wake.after_save(&board),
             Err(e) => self.error = Some(format!("{e:#}")),
         }
+        true
     }
 
-    /// Turn a picture from the system clipboard into a board item on a worker.
-    fn paste_picture(&mut self, picture: &ColorImage) {
+    /// Turn a picture that `find` brings into a board item, on a worker.
+    fn paste_found(&mut self, find: impl FnOnce() -> Found + Send + 'static) {
         let board = lock(&self.board);
         let (storage, at, zoom) = (
             board.storage.clone(),
@@ -101,15 +148,19 @@ impl BoardApp {
             board.doc.view.zoom,
         );
         drop(board);
-        let [w, h] = picture.resolution();
-        let size = [w as u32, h as u32];
-        let mut rgba = Vec::with_capacity(picture.pixels().len() * 4);
-        for pixel in picture.pixels() {
-            rgba.extend_from_slice(&pixel.to_srgba_unmultiplied());
-        }
         let files = storage.clone();
         let task = Task::start(&self.wake, move || {
-            let raw = image::RgbaImage::from_raw(size[0], size[1], rgba)
+            let picture = match find() {
+                Found::Picture(picture) => picture,
+                Found::Files(files) => return Ok(Pasted::Files(files)),
+                Found::Nothing => return Ok(Pasted::Items(Vec::new())),
+            };
+            let [w, h] = picture.resolution();
+            let mut rgba = Vec::with_capacity(picture.pixels().len() * 4);
+            for pixel in picture.pixels() {
+                rgba.extend_from_slice(&pixel.to_srgba_unmultiplied());
+            }
+            let raw = image::RgbaImage::from_raw(w as u32, h as u32, rgba)
                 .ok_or("The pasted picture has no pixels")?;
             let mut png = std::io::Cursor::new(Vec::new());
             image::DynamicImage::ImageRgba8(raw)
@@ -118,6 +169,7 @@ impl BoardApp {
                     format!("The pasted picture could not be turned into an image: {e}")
                 })?;
             assets::import_bytes(&files, "Clipboard.png", png.get_ref(), Some(360. / zoom))
+                .map(Pasted::Items)
                 .map_err(|e| format!("{e:#}"))
         });
         self.clipboard.pasting.push(Pasting { storage, at, task });
@@ -159,9 +211,9 @@ impl BoardApp {
 
     /// Put a picture that was read onto the board, or throw it away when the
     /// board it was meant for is gone.
-    fn finish_paste(&mut self, pasting: Pasting, done: Option<Result<Vec<Item>, String>>) {
-        let items = match done {
-            Some(Ok(items)) => items,
+    fn finish_paste(&mut self, pasting: Pasting, done: Option<Result<Pasted, String>>) {
+        let pasted = match done {
+            Some(Ok(pasted)) => pasted,
             Some(Err(e)) => {
                 self.error = Some(e);
                 return;
@@ -175,9 +227,19 @@ impl BoardApp {
             || self.leaving.is_some()
             || self.may_close
         {
-            discard_elsewhere(pasting.storage, items);
+            if let Pasted::Items(items) = pasted {
+                discard_elsewhere(pasting.storage, items);
+            }
             return;
         }
+        let items = match pasted {
+            Pasted::Items(items) if items.is_empty() => {
+                self.toast.show("There is no picture to paste");
+                return;
+            }
+            Pasted::Items(items) => items,
+            Pasted::Files(files) => return self.add(files, false),
+        };
         let mut board = lock(&self.board);
         if let Err(e) = board.add_new(items, Some(pasting.at)) {
             self.error = Some(format!("{e:#}"));

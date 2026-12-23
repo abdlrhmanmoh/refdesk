@@ -2860,6 +2860,7 @@ name = "refdesk"
 version = "0.4.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "base64 0.22.1",
  "eframe",
  "egui",

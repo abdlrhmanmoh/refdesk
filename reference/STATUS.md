@@ -4,7 +4,7 @@ Plan and rules: `/ARCHITECTURE.md`, `reference/WORKERS.md`. The GTK editor still
 
 **Handover (23 Dec 2026, night).** All steps of `TOOLS.md` are built: notes, crop, color picker, board files (reopen last,
 New, Save as, export, folders, dropped boards), Find with saved views and sets, and the GTK layout with icons, board menu,
-status, shortcuts and always on top. 487 tests pass on Linux.
+status, shortcuts and always on top. 488 tests pass on Linux.
 
 **Native Wayland (23 Dec 2026).** Under XWayland nothing slowed the app to the screen's pace, so the driver's queue (three
 images on NVIDIA) stayed full and dragging trailed the mouse. The window was on XWayland only because winit 0.30 takes no

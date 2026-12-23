@@ -153,6 +153,7 @@ pub struct BoardApp {
     copying: Option<(u64, Task<Result<PathBuf, String>>)>,
     /// Copied items and pasted pictures, through the system clipboard.
     clipboard: Clipboard,
+    look: clipboard::Look,
     /// The right-click menu of the selection.
     menu: Menu,
     eyedropper: Eyedropper,
@@ -340,6 +341,11 @@ impl BoardApp {
             queued: VecDeque::new(),
             copying: None,
             clipboard: Clipboard::default(),
+            #[cfg(not(test))]
+            look: Arc::new(clipboard::look),
+            // Never the clipboard of whoever runs the tests.
+            #[cfg(test)]
+            look: Arc::new(|| clipboard::Found::Nothing),
             menu: Menu::default(),
             eyedropper: Eyedropper::default(),
             toast: Toast::default(),
@@ -1913,6 +1919,43 @@ pub(super) mod tests {
         assert!((item.center()[0] - view.center[0]).abs() < 0.01);
         assert_eq!(board.selection, vec![item.id]);
         assert_eq!(h.state().widget.tools.tool(), Tool::Select);
+    }
+
+    /// A browser copies a picture with its address, a file manager files with
+    /// their paths, and egui reports only the text.
+    #[test]
+    fn a_picture_or_files_behind_pasted_text_are_found() {
+        use clipboard::Found;
+        let (board, dir) = board();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        let count = |h: &Harness<BoardApp>| lock(&h.state().board).doc.items.len();
+        let paste = |h: &mut Harness<BoardApp>, text: &str, look: clipboard::Look| {
+            h.state_mut().look = look;
+            h.event(egui::Event::Paste(text.into()));
+            h.step();
+            until(h, |app| !app.clipboard.busy() && app.adding.is_none());
+            h.run_steps(1);
+        };
+        paste(
+            &mut h,
+            "https://example.com/a.png",
+            Arc::new(|| Found::Picture(egui::ColorImage::filled([4, 2], egui::Color32::LIGHT_RED))),
+        );
+        assert_eq!(count(&h), 4);
+
+        let file = dir.path().join("copied.png");
+        image::RgbaImage::new(8, 6).save(&file).unwrap();
+        paste(
+            &mut h,
+            "copied.png",
+            Arc::new(move || Found::Files(vec![file.clone()])),
+        );
+        assert_eq!(count(&h), 5);
+
+        paste(&mut h, "only words", Arc::new(|| Found::Nothing));
+        assert_eq!(count(&h), 5);
+        assert!(h.query_by_label("There is no picture to paste").is_some());
+        assert_eq!(h.state().error, None);
     }
 
     #[test]

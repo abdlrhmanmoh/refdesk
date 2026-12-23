@@ -24,6 +24,8 @@ egui.workspace = true
 egui-wgpu.workspace = true
 wgpu.workspace = true
 rfd = "0.17"
+# The version and features of egui's own clipboard.
+arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 tempfile.workspace = true
 
 # What eframe's X11 backend already loads, to ask whether the window is on top.
