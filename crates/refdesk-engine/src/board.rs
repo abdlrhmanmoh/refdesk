@@ -7,9 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use patch::Patch;
-use refdesk_core::{
-    AssetKind, Item, Pt, View, arrange, bounds, document::Document, valid_color,
-};
+use refdesk_core::{AssetKind, Item, Pt, View, arrange, bounds, document::Document, valid_color};
 use serde_json::{Value, json};
 use std::{
     cell::OnceCell,
@@ -320,7 +318,11 @@ impl Board {
         self.idle_only()?;
         ensure!(!items.is_empty(), "Nothing to add");
         let empty = self.doc.items.is_empty();
-        let at = at.unwrap_or(if empty { [0., 0.] } else { self.doc.view.center });
+        let at = at.unwrap_or(if empty {
+            [0., 0.]
+        } else {
+            self.doc.view.center
+        });
         let ids: Vec<u64> = items
             .iter_mut()
             .map(|i| {
@@ -358,7 +360,10 @@ impl Board {
     }
     /// Newest first.
     pub fn versions(&self) -> Vec<Version> {
-        self.versions.as_ref().map(Versions::list).unwrap_or_default()
+        self.versions
+            .as_ref()
+            .map(Versions::list)
+            .unwrap_or_default()
     }
     fn version_due(&self, before: &[Item]) -> bool {
         self.versions.is_some()
@@ -396,13 +401,14 @@ impl Board {
             .context("Earlier versions are not kept for this board")?;
         let mut doc = versions.load(id)?;
         let count = doc.items.len();
-        let recover =
-            |kind: AssetKind, key: &str| versions.recover(&self.storage, kind, key);
+        let recover = |kind: AssetKind, key: &str| versions.recover(&self.storage, kind, key);
         let items = doc.items_mut();
         items.retain(|i| i.asset().is_none_or(|(kind, key)| recover(kind, key)));
         for item in items.iter_mut() {
             if let Some(p) = item.picture_mut()
-                && p.cut.as_deref().is_some_and(|k| !recover(AssetKind::Image, k))
+                && p.cut
+                    .as_deref()
+                    .is_some_and(|k| !recover(AssetKind::Image, k))
             {
                 p.cut = None;
             }

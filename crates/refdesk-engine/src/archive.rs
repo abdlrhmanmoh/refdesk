@@ -254,12 +254,7 @@ fn poster_ids(doc: &Document) -> BTreeSet<u64> {
     }
     doc.items
         .iter()
-        .filter(|i| {
-            matches!(
-                i.asset(),
-                Some((AssetKind::Video | AssetKind::Model, _))
-            )
-        })
+        .filter(|i| matches!(i.asset(), Some((AssetKind::Video | AssetKind::Model, _))))
         .map(|i| i.id)
         .collect()
 }

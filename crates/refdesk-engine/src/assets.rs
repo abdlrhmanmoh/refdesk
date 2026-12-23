@@ -88,7 +88,10 @@ fn picture(
     bytes: &[u8],
     width: Option<f64>,
 ) -> Result<Item> {
-    ensure!(bytes.len() as u64 <= MAX_IMAGE, "This picture is over 64 MB");
+    ensure!(
+        bytes.len() as u64 <= MAX_IMAGE,
+        "This picture is over 64 MB"
+    );
     let image = decode(bytes)?;
     let pixels = [image.width(), image.height()];
     let (turns, mirror) = exif_orientation(bytes);
@@ -295,7 +298,10 @@ pub fn import_bytes(
     bytes: &[u8],
     width: Option<f64>,
 ) -> Result<Vec<Item>> {
-    ensure!(bytes.len() as u64 <= MEDIA_LIMIT, "This file is over 256 MB");
+    ensure!(
+        bytes.len() as u64 <= MEDIA_LIMIT,
+        "This file is over 256 MB"
+    );
     one(storage, base_name(name), bytes, width, &no_side)
 }
 

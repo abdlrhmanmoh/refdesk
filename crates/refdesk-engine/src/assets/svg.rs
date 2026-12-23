@@ -23,13 +23,22 @@ fn fonts() -> Arc<usvg::fontdb::Database> {
 }
 
 fn rasterize(data: &[u8]) -> Result<Vec<u8>> {
-    let mut options = usvg::Options::default();
-    if data.windows(5).any(|w| w == b"<text") {
-        options.fontdb = fonts();
-    }
-    // A drawing must not pull in other files of this computer.
-    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
-    let tree = usvg::Tree::from_data(data, &options).context("Could not read the SVG drawing")?;
+    let options = usvg::Options::default();
+    let font = if data.windows(5).any(|w| w == b"<text") {
+        usvg::FontdbResolver::new(fonts)
+    } else {
+        usvg::FontdbResolver::default()
+    };
+    let resolvers = usvg::Resolvers {
+        // A drawing must not pull in other files of this computer.
+        image_href: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            ..Default::default()
+        },
+        font: &font,
+    };
+    let tree = usvg::Tree::from_data(data, &options, &resolvers)
+        .context("Could not read the SVG drawing")?;
     let size = tree.size();
     let scale = (MAX_SIDE / size.width().max(size.height())).min(1.);
     let side = |v: f32| (v * scale).round().max(1.) as u32;

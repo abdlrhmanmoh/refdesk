@@ -82,7 +82,9 @@ pub(super) fn pack(gltf: &[u8], side: &Side) -> Result<Vec<u8>> {
     };
     let mut starts = Vec::new();
     for buffer in doc["buffers"].as_array().into_iter().flatten() {
-        let uri = buffer["uri"].as_str().context("This glTF model is damaged")?;
+        let uri = buffer["uri"]
+            .as_str()
+            .context("This glTF model is damaged")?;
         starts.push(put(&mut bin, &read(uri, side)?)?);
     }
     let mut views = match doc["bufferViews"].take() {

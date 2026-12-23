@@ -72,7 +72,9 @@ impl Versions {
             .take(40)
             .collect();
         Self {
-            dir: data_dir.join("versions").join(format!("{name}-{hash:016x}")),
+            dir: data_dir
+                .join("versions")
+                .join(format!("{name}-{hash:016x}")),
         }
     }
 
@@ -108,10 +110,7 @@ impl Versions {
 
     pub fn keep(&self, doc: &Document) -> Result<()> {
         platform::private_dir(&self.dir)?;
-        let id = self
-            .list()
-            .first()
-            .map_or(now(), |v| now().max(v.id + 1));
+        let id = self.list().first().map_or(now(), |v| now().max(v.id + 1));
         let version = Version {
             id,
             items: doc.items.len(),

@@ -30,6 +30,14 @@ pub fn data_home() -> PathBuf {
     found.unwrap_or_else(std::env::temp_dir)
 }
 
+/// Refdesk's own folder under [`data_home`], or `REFDESK_HOME` when set
+/// (tests and headless runs point it at a temp dir).
+pub fn data_dir() -> PathBuf {
+    std::env::var_os("REFDESK_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| data_home().join("refdesk"))
+}
+
 /// Keep other users out of the bridge. On Windows the folder is inside
 /// LOCALAPPDATA, whose inherited permissions are already limited to the user.
 pub fn private_dir(dir: &Path) -> Result<()> {

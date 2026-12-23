@@ -89,8 +89,7 @@ impl Writer {
                         }
                         Work::Maintain(doc, keep, versions) => {
                             if let Storage::Packed(p) = &storage
-                                && let Err(e) =
-                                    p.maintain(&storage, &doc, &keep, versions.as_ref())
+                                && let Err(e) = p.maintain(&storage, &doc, &keep, versions.as_ref())
                             {
                                 eprintln!("Refdesk background preview/compaction: {e:#}");
                             }
@@ -166,7 +165,8 @@ impl Board {
             Storage::Packed(_) => self.root.clone(),
             Storage::Folder(..) => self.root.join("board.json"),
         };
-        let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+        let part =
+            |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
         let (stem, ext) = (part(source.file_stem()), part(source.extension()));
         let copy = platform::clone_beside(&source)?;
         let target = (1..1000)

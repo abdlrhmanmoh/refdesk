@@ -19,15 +19,12 @@ enum Step {
     },
     /// The same items in another order: item `i` of the result is item
     /// `from[i]` of the current span.
-    Reorder {
-        start: usize,
-        from: Vec<u32>,
-    },
+    Reorder { start: usize, from: Vec<u32> },
 }
 
 #[derive(Default)]
 pub(super) struct Patch {
-    steps: Vec<Step>,
+    pub(super) steps: Vec<Step>,
     pub navigation: Option<Arc<Navigation>>,
 }
 
@@ -154,10 +151,8 @@ impl Patch {
                     *remove = count;
                 }
                 Step::Reorder { start, from } => {
-                    let mut slots: Vec<Option<Item>> = items
-                        .drain(*start..*start + from.len())
-                        .map(Some)
-                        .collect();
+                    let mut slots: Vec<Option<Item>> =
+                        items.drain(*start..*start + from.len()).map(Some).collect();
                     let moved: Vec<Item> = from
                         .iter()
                         .map(|&n| slots[n as usize].take().expect("a permutation"))

@@ -125,7 +125,10 @@ pub enum Op {
         ink: Option<Value>,
     },
     /// `bounds` is the board region to keep; without it the whole image returns.
-    Crop { id: u64, bounds: Option<Rect> },
+    Crop {
+        id: u64,
+        bounds: Option<Rect>,
+    },
     Arrange {
         ids: Vec<u64>,
         how: arrange::How,
@@ -133,18 +136,31 @@ pub enum Op {
         seed: Option<u64>,
     },
     /// Without `degrees`, a quarter turn.
-    Rotate { id: u64, degrees: Option<f64> },
+    Rotate {
+        id: u64,
+        degrees: Option<f64>,
+    },
     Mirror {
         id: u64,
         #[serde(default)]
         vertical: bool,
     },
-    Front { id: u64 },
-    Back { id: u64 },
-    Delete { id: u64 },
+    Front {
+        id: u64,
+    },
+    Back {
+        id: u64,
+    },
+    Delete {
+        id: u64,
+    },
     /// Items that are selected and moved together.
-    Group { ids: Vec<u64> },
-    Ungroup { ids: Vec<u64> },
+    Group {
+        ids: Vec<u64>,
+    },
+    Ungroup {
+        ids: Vec<u64>,
+    },
     /// Pinned to item `id` (at `x`, `y` or its middle), or to the board.
     Comment {
         id: Option<u64>,
@@ -152,15 +168,25 @@ pub enum Op {
         y: Option<f64>,
         text: String,
     },
-    Reply { comment: u64, text: String },
-    Done { comment: u64 },
+    Reply {
+        comment: u64,
+        text: String,
+    },
+    Done {
+        comment: u64,
+    },
     /// A ready item whose files are already in storage. Only for code, never
     /// read from JSON.
     #[serde(skip_deserializing)]
-    Put { item: Box<Item> },
+    Put {
+        item: Box<Item>,
+    },
     /// Replace an item, keeping its id and place in the stack. Only for code.
     #[serde(skip_deserializing)]
-    Swap { id: u64, item: Box<Item> },
+    Swap {
+        id: u64,
+        item: Box<Item>,
+    },
 }
 
 impl Op {
@@ -349,15 +375,9 @@ impl Board {
 
     fn apply(&mut self, op: Op, by: By, imported: &mut Vec<Item>) -> Result<u64> {
         match op {
-            Op::Image { path, x, y, width } => {
-                self.import(&path, [x, y], width, "image", imported)
-            }
-            Op::Video { path, x, y, width } => {
-                self.import(&path, [x, y], width, "video", imported)
-            }
-            Op::Model { path, x, y, width } => {
-                self.import(&path, [x, y], width, "model", imported)
-            }
+            Op::Image { path, x, y, width } => self.import(&path, [x, y], width, "image", imported),
+            Op::Video { path, x, y, width } => self.import(&path, [x, y], width, "video", imported),
+            Op::Model { path, x, y, width } => self.import(&path, [x, y], width, "model", imported),
             Op::Note {
                 x,
                 y,
