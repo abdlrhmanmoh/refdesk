@@ -14,3 +14,8 @@ refdesk-render.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 image.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+pollster = "1"
+tempfile.workspace = true
