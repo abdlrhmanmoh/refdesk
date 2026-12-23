@@ -1,7 +1,9 @@
 //! MCP over standard input and output, one message per line: either on a board in this process, or passed on to
 //! the window.
 
-use crate::{Agent, Host, MOST, Stop, client, lock, new_key, protocol, server::Calls, tools};
+use crate::{
+    Agent, Host, MOST, Reply, Stop, beat, client, lock, new_key, protocol, server::Calls, tools,
+};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Read, Write},
@@ -13,6 +15,8 @@ use std::{
 
 /// How long a window that was just asked to open may take.
 const OPENING: Duration = Duration::from_secs(25);
+/// A board_watch this old when another call comes was not sent together with it.
+pub(crate) const SETTLED: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 10_000 });
 
 /// Serves a board in this process until `input` ends. Calls already made are finished and answered first, so the
 /// caller can save and leave when this returns. A waiting board_watch is stopped.
@@ -74,56 +78,103 @@ struct Job {
     message: Value,
     agent: Agent,
     stop: Stop,
+    /// Whether the client's version has words in progress.
+    words: bool,
+}
+
+/// A call that can still be cancelled.
+struct Running {
+    id: Value,
+    stop: Stop,
+    /// When it began, if it only waits.
+    waits: Option<Instant>,
+    /// Ended because another call came, so it is still owed an answer.
+    replaced: bool,
 }
 
 struct Session<'a, W> {
     output: Mutex<W>,
     instructions: &'a str,
     run: &'a Run<'a>,
-    /// Calls that can still be cancelled: request id, stop, and whether it only waits.
-    running: Mutex<Vec<(Value, Stop, bool)>>,
+    running: Mutex<Vec<Running>>,
 }
 
-impl<W: Write> Session<'_, W> {
-    fn answer(&self, message: Value, agent: &Agent, stop: &Stop) -> Option<Value> {
-        protocol::handle(message, self.instructions, |tool, args| {
+impl<W: Write + Send> Session<'_, W> {
+    fn answer(&self, message: Value, agent: &Agent, stop: &Stop, told: bool) -> Option<Value> {
+        protocol::handle(message, self.instructions, told, |tool, args| {
             (self.run)(agent, tool, args, stop)
         })
     }
 
-    fn write(&self, reply: &Value) {
-        let mut line = reply.to_string();
-        line.push('\n');
-        let mut output = lock(&self.output);
-        if output
-            .write_all(line.as_bytes())
-            .and_then(|()| output.flush())
-            .is_err()
-        {
-            // Nobody is reading any more.
-            lock(&self.running).iter().for_each(|r| r.1.set());
-        }
+    fn write(&self, message: &Value) {
+        self.put(&mut lock(&self.output), message);
     }
 
-    fn finish(&self, job: Job) {
-        let reply = match job.message {
+    /// The caller holds the output, and not the list of running calls.
+    fn put(&self, output: &mut W, message: &Value) -> bool {
+        let mut line = message.to_string();
+        line.push('\n');
+        let put = output
+            .write_all(line.as_bytes())
+            .and_then(|()| output.flush());
+        if put.is_err() {
+            // Nobody is reading any more.
+            lock(&self.running).iter().for_each(|r| r.stop.set());
+        }
+        put.is_ok()
+    }
+
+    /// [`answer`](Self::answer), with progress sent until it is there.
+    fn answer_telling(&self, message: Value, token: Value, job: &Job) -> Option<Value> {
+        thread::scope(|scope| {
+            let (done, ended) = mpsc::channel::<()>();
+            scope.spawn(move || {
+                beat(&ended, |count| {
+                    // With the output held, the answer cannot get ahead of this.
+                    let mut output = lock(&self.output);
+                    let live = lock(&self.running)
+                        .iter()
+                        .any(|r| r.stop.is(&job.stop) && !job.stop.is_set());
+                    live && self.put(&mut output, &protocol::progress(&token, count, job.words))
+                })
+            });
+            let reply = self.answer(message, &job.agent, &job.stop, true);
+            drop(done);
+            reply
+        })
+    }
+
+    fn finish(&self, mut job: Job) {
+        let reply = match job.message.take() {
             Value::Array(many) => {
                 let all: Vec<Value> = many
                     .into_iter()
-                    .filter_map(|m| self.answer(m, &job.agent, &job.stop))
+                    .filter_map(|m| self.answer(m, &job.agent, &job.stop, false))
                     .collect();
                 (!all.is_empty()).then_some(Value::Array(all))
             }
-            message => self.answer(message, &job.agent, &job.stop),
+            message => match protocol::watched(&message).cloned() {
+                Some(token) => self.answer_telling(message, token, &job),
+                None => self.answer(message, &job.agent, &job.stop, false),
+            },
         };
         // A cancelled call was taken off the list, and gets no answer.
         let mut running = lock(&self.running);
-        let Some(at) = running.iter().position(|r| r.1.is(&job.stop)) else {
+        let Some(at) = running.iter().position(|r| r.stop.is(&job.stop)) else {
             return;
         };
-        running.swap_remove(at);
+        let replaced = running.swap_remove(at).replaced;
         drop(running);
-        if let Some(reply) = reply {
+        if let Some(mut reply) = reply {
+            // Ending it broke the connection to the window, which is no fault to report.
+            if replaced && reply["result"]["isError"] == true {
+                let mut stopped =
+                    protocol::result(Ok(Reply::json(&json!({"asked": false, "stopped": true}))));
+                reply["result"]["content"] = stopped["content"].take();
+                if let Some(result) = reply["result"].as_object_mut() {
+                    result.remove("isError");
+                }
+            }
             self.write(&reply);
         }
     }
@@ -146,6 +197,7 @@ fn lines<W: Write + Send>(
         id: new_key()?,
         name: "AI".into(),
     };
+    let mut words = true;
     thread::scope(|scope| {
         // Calls are done one after another in the order they came, except for waiting.
         let (queue, jobs) = mpsc::channel::<Job>();
@@ -191,17 +243,20 @@ fn lines<W: Write + Send>(
             if message["method"] == "notifications/cancelled" {
                 let cancelled = &message["params"]["requestId"];
                 lock(&session.running).retain(|r| {
-                    let hit = &r.0 == cancelled;
+                    let hit = &r.id == cancelled;
                     if hit {
-                        r.1.set();
+                        r.stop.set();
                     }
                     !hit
                 });
                 continue;
             }
+            if message["method"] == "initialize" {
+                words = message["params"]["protocolVersion"] != "2024-11-05";
+            }
             let call = message["method"] == "tools/call";
             if !(call || message.as_array().is_some_and(|many| !many.is_empty())) {
-                if let Some(reply) = session.answer(message, &agent, &Stop::default()) {
+                if let Some(reply) = session.answer(message, &agent, &Stop::default(), false) {
                     session.write(&reply);
                 }
                 continue;
@@ -209,11 +264,27 @@ fn lines<W: Write + Send>(
             let waits = call && message["params"]["name"] == "board_watch";
             let id = message.get("id").cloned().unwrap_or(json!(null));
             let stop = Stop::default();
-            lock(&session.running).push((id, stop.clone(), waits));
+            let mut running = lock(&session.running);
+            // An app may give up on a wait without saying so, and that wait would take the next message. A new call
+            // long after shows it has moved on; what the person says then is kept for whoever asks.
+            for old in running.iter_mut() {
+                if call && old.waits.is_some_and(|since| since.elapsed() >= SETTLED) {
+                    old.replaced = true;
+                    old.stop.set();
+                }
+            }
+            running.push(Running {
+                id,
+                stop: stop.clone(),
+                waits: waits.then(Instant::now),
+                replaced: false,
+            });
+            drop(running);
             let job = Job {
                 message,
                 agent: agent.clone(),
                 stop,
+                words,
             };
             if waits {
                 scope.spawn(move || session.finish(job));
@@ -223,8 +294,8 @@ fn lines<W: Write + Send>(
         };
         lock(&session.running)
             .iter()
-            .filter(|r| r.2)
-            .for_each(|r| r.1.set());
+            .filter(|r| r.waits.is_some())
+            .for_each(|r| r.stop.set());
         drop(queue);
         read
     })

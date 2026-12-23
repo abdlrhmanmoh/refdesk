@@ -11,6 +11,8 @@ mod protocol;
 mod server;
 mod stdio;
 mod tools;
+#[cfg(all(test, unix))]
+mod waiting;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use client::call;
@@ -25,6 +27,7 @@ use std::{
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
     },
     time::Duration,
 };
@@ -45,7 +48,7 @@ pub trait Host: Send + Sync {
 pub struct Agent {
     /// Stays the same for one session of one AI app. Apps that keep no session are told apart by name only.
     pub id: String,
-    /// What people see next to a cursor, such as "Claude Code".
+    /// What people see on its comments, such as "Claude Code".
     pub name: String,
 }
 
@@ -139,10 +142,27 @@ pub fn new_key() -> std::io::Result<String> {
         .collect())
 }
 
-/// The longest a board_watch may wait, in seconds.
-pub const LONGEST_WAIT: u64 = 300;
-/// How long it waits when not told. Common AI apps give up on a tool call after 60 s.
+/// The longest a board_watch may wait, in seconds. A client that gave a progress token is sent progress while it
+/// waits, and waits this long unless told: an empty wait costs a model turn, so it should outlast a pause at the
+/// board. Not longer, because a client that ignores progress and gives up without saying so leaves its wait behind.
+pub const LONGEST_WAIT: u64 = 1800;
+/// How long it waits when not told, without progress. Common AI apps give up on a tool call after 60 s.
 pub const DEFAULT_WAIT: u64 = 50;
+/// The longest it may wait without progress.
+const LONGEST_UNTOLD: u64 = 300;
+
+/// How often a waiting call tells its client that it is still running: several times in the 60 s after which
+/// common apps give up.
+const BEAT: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 15_000 });
+
+/// Calls `tell` with 1, 2, 3 and so on, one each [`BEAT`], until `ended` is hung up or `tell` returns false.
+fn beat(ended: &mpsc::Receiver<()>, mut tell: impl FnMut(u64) -> bool) {
+    for count in 1.. {
+        if ended.recv_timeout(BEAT) != Err(RecvTimeoutError::Timeout) || !tell(count) {
+            break;
+        }
+    }
+}
 
 /// The largest message in either direction: enough for a 16 MB picture written as base64.
 const MOST: usize = 24 << 20;

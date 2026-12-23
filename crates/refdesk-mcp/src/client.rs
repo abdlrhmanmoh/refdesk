@@ -20,7 +20,7 @@ use uds_windows::UnixStream;
 
 const ANSWER: Duration = Duration::from_secs(120);
 
-/// How long to wait for the answer. A board_watch may itself wait 300 s.
+/// How long to wait for the answer. A board_watch may itself wait [`LONGEST_WAIT`](crate::LONGEST_WAIT).
 pub fn patience(tool: &str) -> Duration {
     ANSWER
         + Duration::from_secs(if tool == "board_watch" {

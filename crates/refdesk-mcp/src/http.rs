@@ -1,7 +1,7 @@
 //! One HTTP request per connection, ported from the web version's live.rs and mcp.js.
 
 use crate::{
-    Agent, MOST, Stop, lock, new_key, protocol,
+    Agent, MOST, Stop, beat, lock, new_key, protocol,
     server::{PATIENCE, Shared, Sock, Until, Watcher, send},
     tools,
 };
@@ -11,7 +11,8 @@ use std::{
     collections::VecDeque,
     io::{self, BufRead, BufReader, Read},
     net::{Shutdown, TcpStream},
-    sync::Mutex,
+    sync::{Mutex, mpsc},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -165,6 +166,47 @@ fn answer(stream: &mut TcpStream, status: u16, body: Option<&Value>, more: &str)
     send(stream, &[head.as_bytes(), body.as_bytes()].concat())
 }
 
+/// Starts a stream of events, which ends when the connection does.
+const EVENTS: &[u8] = b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-store\r\nx-content-type-options: nosniff\r\nx-accel-buffering: no\r\nconnection: close\r\n\r\n";
+
+fn event(stream: &mut TcpStream, message: &Value) -> io::Result<()> {
+    send(
+        stream,
+        format!("event: message\ndata: {message}\n\n").as_bytes(),
+    )
+}
+
+/// Answers with a stream: progress while `call` waits, then its reply.
+fn telling(
+    stream: &mut TcpStream,
+    token: &Value,
+    stop: &Stop,
+    call: impl FnOnce() -> Option<Value>,
+) -> io::Result<()> {
+    let mut beats = stream.try_clone()?;
+    send(stream, EVENTS)?;
+    let reply = thread::scope(|scope| {
+        let (done, ended) = mpsc::channel::<()>();
+        scope.spawn(move || {
+            beat(&ended, |count| {
+                if stop.is_set() {
+                    return false;
+                }
+                let sent = event(&mut beats, &protocol::progress(token, count, true));
+                if sent.is_err() {
+                    // The client is gone.
+                    stop.set();
+                }
+                sent.is_ok()
+            })
+        });
+        let reply = call();
+        drop(done);
+        reply
+    });
+    reply.map_or(Ok(()), |reply| event(stream, &reply))
+}
+
 /// Answers before the request was read to its end. Closing right away would reset the connection and lose the
 /// answer, so what is still coming is read and thrown away for a moment.
 fn refuse(stream: &mut TcpStream, status: u16, message: &str) -> io::Result<()> {
@@ -276,7 +318,7 @@ pub fn serve(shared: &Shared, mut stream: TcpStream, port: u16, path: &str) -> i
     let known = session.and_then(|id| sessions.name(id).map(|name| (id, name)));
     let stop = Stop::default();
     let _watcher = Watcher::new(&stream, &stop)?;
-    let one = |message: Value| -> Option<Value> {
+    let one = |message: Value, told: bool| -> Option<Value> {
         let name = protocol::name_of(&message)
             .or_else(|| {
                 known
@@ -310,7 +352,7 @@ pub fn serve(shared: &Shared, mut stream: TcpStream, port: u16, path: &str) -> i
                 lock(&sessions.running).push((session.to_owned(), request, stop.clone()));
             }
         }
-        protocol::handle(message, tools::instructions(false), |tool, args| {
+        protocol::handle(message, tools::instructions(false), told, |tool, args| {
             shared.calls.run(&*shared.host, &agent, tool, args, &stop)
         })
     };
@@ -319,7 +361,11 @@ pub fn serve(shared: &Shared, mut stream: TcpStream, port: u16, path: &str) -> i
     // Apps from early 2025 may send several messages at once.
     let message = match message {
         Value::Array(many) => {
-            let all: Vec<Value> = many.into_iter().take(BATCH).filter_map(one).collect();
+            let all: Vec<Value> = many
+                .into_iter()
+                .take(BATCH)
+                .filter_map(|m| one(m, false))
+                .collect();
             done();
             return if all.is_empty() {
                 answer(&mut stream, 202, None, "")
@@ -348,8 +394,17 @@ pub fn serve(shared: &Shared, mut stream: TcpStream, port: u16, path: &str) -> i
         }
     }
     let new = new.is_some();
+    let takes_events = head
+        .get("accept")
+        .is_some_and(|a| a.contains("text/event-stream"));
+    if let Some(token) = protocol::watched(&message).filter(|_| takes_events) {
+        let token = token.clone();
+        let sent = telling(&mut stream, &token, &stop, || one(message, true));
+        done();
+        return sent;
+    }
     let greeting = protocol::name_of(&message);
-    let reply = one(message);
+    let reply = one(message, false);
     done();
     let Some(reply) = reply else {
         return answer(&mut stream, 202, None, "");
