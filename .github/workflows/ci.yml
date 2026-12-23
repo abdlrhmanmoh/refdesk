@@ -21,12 +21,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev
+      # Software Vulkan for the canvas pixel tests, which pass without drawing when there is no adapter.
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       - run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask layers
       - run: rustup target add wasm32-unknown-unknown && cargo xtask wasm
-      - run: cargo test --locked
+      - run: cargo test --locked --workspace
 
   # macOS runners are scarce and cost the most minutes: start this one by hand.
   macos:
@@ -35,10 +36,9 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - run: brew install gtk4 pkgconf
       - run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked
+      - run: cargo test --locked --workspace
 
   windows:
     runs-on: windows-latest
@@ -53,10 +53,6 @@ jobs:
           msystem: UCRT64
           update: true
           install: >-
-            mingw-w64-ucrt-x86_64-gtk4
-            mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-rust
-      - run: cargo test --locked
-      - name: Pin and unpin a GTK window
-        run: GSK_RENDERER=cairo cargo test --locked --bin refdesk pin_window_round_trip -- --ignored
+      - run: cargo test --locked --workspace

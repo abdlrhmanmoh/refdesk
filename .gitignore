@@ -2,3 +2,4 @@ target
 .pi
 *.new.png
 *.diff.png
+__pycache__
