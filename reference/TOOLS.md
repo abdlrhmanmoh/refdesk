@@ -3,6 +3,10 @@
 The checklist, order and design for the drawing and editing tools. Tick things off here as they land and are tried by
 hand. Deleted with this folder when the port is done.
 
+**All ten steps are built (23 Dec 2026)** and covered by tests; most of it still has to be tried by hand. The table below
+is the plan as it was at `89c6029`, kept for its GTK references. Not done from it: a second launch that forwards to the
+open window, and the toast for an AI's edit (the undo of each side is separate now).
+
 **Read-only plan, native state at `89c6029`.** GTK line numbers refer to `git show main:…` (`reference/gtk-src` differs from main).
 
 Refs: **I** `src/ui/input.rs`, **W** `ui/workspace.rs`, **C** `ui/controls.rs`, **N** `ui/notes.rs`, **D** `ui/dialogs.rs`, **R** `src/render.rs`, **U** `src/ui.rs`, **Nav** `ui/navigation.rs`, **V** `ui/navigator.rs`.

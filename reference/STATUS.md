@@ -2,24 +2,23 @@
 
 Plan and rules: `/ARCHITECTURE.md`, `reference/WORKERS.md`. The GTK editor still builds from `main`, not from here.
 
-**Handover (23 Dec 2026, later).** Everything is committed; 64 window tests and the whole workspace
-pass on Linux. Since the last handover: resize handles from all four corners (a single note reflows
-from its width and height handles too, the opposite corner fixed), and the selection commands with
-the right-click menu, an Edit button, and item copy/paste plus picture paste through the system
-clipboard. None of it has been tried by hand on a real desktop. Everything is pushed.
-The CI run for the previous commit passed Linux and failed Windows in
-`ui::flows::a_board_that_cannot_be_saved_is_not_left_without_asking`, which waited 20 s for the
-“Open without saving” question that never came.
+**Handover (23 Dec 2026, night).** All steps of `TOOLS.md` are built: notes, crop, color picker, board files (reopen last,
+New, Save as, export, folders, dropped boards), Find with saved views and sets, and the GTK layout with icons, board menu,
+status, shortcuts and always on top. 489 tests pass on Linux.
+
+**Lag when dragging.** Under XWayland the app is not slowed to the screen's pace, so with vsync the driver's queue (three
+images on NVIDIA) stayed full and dragging trailed the mouse. The owner compared three modes on an RTX 3080: vsync under
+XWayland lags, native Wayland and XWayland without vsync are great. So `main.rs` turns vsync off under XWayland and keeps
+frames 4 ms apart. Native Wayland, plain X11 and Windows still use vsync; plain X11 on NVIDIA may lag the same way.
 
 Next, in this order:
-1. Push and watch CI; then AppImage and Windows builds (`gh workflow run appimage.yml --ref rust-native`,
-   `windows-portable.yml`), and the owner tries them on a copy of a board with a separate `REFDESK_HOME`.
-2. The remaining steps in `TOOLS.md`, most used first: step 4 (“looking around”: double-click return,
-   image stepping, zoom keys, grayscale, grid, Tab) is next.
+1. The owner tries the new window on a copy of a board with a separate `REFDESK_HOME`. Never seen on a desktop: the new
+   layout, always on top (Umbriel's XWayland says it supports it), file dialogs, and dropping folders and boards.
+2. Try the AppImage and the Windows portable build.
+3. A second launch that hands its board to the open window.
 
 Small and open: an AI client that silently gives up on `board_watch` can still take the next message unread (idea: hold it
-in `Desk` until that AI's next call). `ui.rs` still holds the app and the board shell; the menu, the selection actions and
-the clipboard are now split into `ui/` files, and the rest follows as tools are added.
+in `Desk` until that AI's next call).
 
 Don't run `install.sh` on the owner's computer: it replaces the GTK Refdesk. Disk space is short: no release builds or
 large test files; `cargo clean` frees about 9 GB.
@@ -51,24 +50,20 @@ out here. Serving verified; running in a real browser not yet (no browser on thi
 **Still stubbed, by decision:** `refdesk-media` and `refdesk-model` (the `wip/media` and
 `wip/model3d` branches were never compiled; video/3D items have no live rendering yet).
 `refdesk-figure` and `refdesk-cutout` are not wired into the app.
-Window lacks pen/note/comment editing (MCP ops can create notes, strokes, shapes and comments;
+The window does not show comments (MCP can create them;
 `figure`, `pose`, `paint`, `unpaint` and `cutout` ops are listed by the tools but rejected).
-`board_view` ignores `labels`; `board_add_image` does not fetch URLs. Engine
-`project.rs` (sessions, batch import) is still missing — imports are one file at a time.
-The window has no always-on-top, export or Save as, and does not keep earlier versions.
+`board_view` ignores `labels`; `board_add_image` does not fetch URLs.
+The window does not keep earlier versions.
 
 **Known problems (from reading the code; window ones not seen on a desktop):**
 - Drops do not work on native Wayland (winit has no file drop there until 0.31), so the window prefers XWayland.
 - On Windows a console window opens beside the board; Microsoft's `consoleAllocationPolicy=detached` manifest is the plan.
-- `--import`, drops and `build` do not take folders (`build` is flat).
+- `--import` and `build` do not take folders (`build` is flat).
 - In a folder shared by several users, only the one whose lock file it is can edit a board.
 - `examples/study.py` expects five tools; `examples/stress.py` expects `build` to recurse.
-- The Windows CI job fails in `a_board_that_cannot_be_saved_is_not_left_without_asking`: the “Open
-  without saving” question never comes. It passed on Linux; needs a look on a Windows run.
 
 **Then**
-1. Run the window by hand on a real desktop: pen-less basics above and drag-and-drop;
-   compare saves and shortcuts against the GTK version. Add always-on-top.
+1. Run the window by hand on a real desktop; compare saves and shortcuts against the GTK version.
    A board saved here as version 1 must open in the GTK app.
 2. Decide on `wip/media` / `wip/model3d`: finish them (lib wiring, renderer, tests) or
    drop the branches.

@@ -2,29 +2,36 @@
 
 Refdesk is a reference board for artists. It works offline and saves your boards on your computer. No account required.
 
-**You are on the `rust-native` branch**, an unfinished port from GTK to a native Rust window (egui and wgpu). The full GTK editor, with drawing tools, is on [`main`](https://github.com/abdlrhmanmoh/refdesk/tree/main).
+**You are on the `rust-native` branch**, a port from GTK to a native Rust window (egui and wgpu). The GTK editor is on [`main`](https://github.com/abdlrhmanmoh/refdesk/tree/main).
 
-- **It can:** open `.refdesk` boards and folder boards, convert PureRef `.pur` boards, show them, pan and zoom, move and delete items, undo and redo, add dropped files, run without a window, and serve AI assistants over MCP.
-- **It can't yet:** draw, write notes, crop, export or stay on top from the window. See [Not ported yet](#not-ported-yet).
-- **It isn't well tested by hand:** the window has not been checked on a real desktop. Work on copies of your boards. Whether the GTK editor opens boards saved by this build is also unverified.
+- **It can:** what the GTK editor does: open and arrange boards, draw, write notes, crop, search and export. It also converts PureRef `.pur` boards, runs without a window and serves AI assistants over MCP. What is left is under [Not ported yet](#not-ported-yet).
+- **It isn't well tested by hand:** most of it has only been checked by automatic tests, not on a real desktop. Work on copies of your boards. Whether the GTK editor opens boards saved by this build is also unverified.
 
 **Quick start:** [Install on Windows](#windows) · [Linux](#linux) · [macOS](#macos) · [Use the window](#use-the-window) · [Save and share](#save-and-share) · [Connect an AI assistant](#work-with-ai-using-mcp)
 
 ![A camera reference beside a sketch with a proposed deeper grip outlined in orange, an arrow and a note asking about one-handed use](preview.png)
 
-*A screenshot of the GTK editor on `main`. This build can open the same board, made from [`examples/study.json`](examples/study.json), but has none of those toolbars.*
+*A screenshot of the GTK editor on `main`. This build opens the same board, made from [`examples/study.json`](examples/study.json), and looks much the same.*
 
 ## Use the window
 
-Start `refdesk`, or `refdesk NAME.refdesk` to open a board. **Open…** picks another `.refdesk` or `.pur` file.
+Start `refdesk` to go on with your last board, or `refdesk NAME.refdesk` to open one. The menu with the board's name, at the top left, has **New…**, **Open…**, **Save as…** and the rest. Press **?** for all shortcuts.
 
 | What you want to do | How |
 | --- | --- |
-| Add files | **Add images…**, or drag them onto the window. Folders don't work. |
+| Add files | **Add images…**, or drag files or folders onto the window. **Ctrl+V** pastes a picture. A board dropped on its own is opened. |
+| Draw | **P** pen, **A** arrow, **R** rectangle, **E** eraser. Colors and sizes are at the bottom; **I** picks a color from a picture. |
+| Write a note | **N**, then click or drag a box. Double-click a note to edit it. **Ctrl+Enter** or a click outside saves it, **Esc** cancels. |
+| Resize / crop / rotate / mirror | Drag a corner / **C** / **T** / **M** |
+| Arrange, copy, change the order | Right-click, or **Edit** at the bottom. **Ctrl+P** tidies the selection into rows. |
+| Find something, save a view or a set | **Ctrl+F** |
+| Export a picture | **Ctrl+E** |
+| Grid / grayscale / hide the controls | **G** / **Shift+G** / **Tab** |
+| Keep the window on top | **Always on top** in the board menu. Where the desktop decides, it says how. |
 | Zoom / pan | Scroll or pinch / hold **Space** and drag, drag with the middle or right button, or press **H** for the hand and **V** to go back |
 | Select | Click an item, or drag a box from an empty spot. **Shift** adds to the selection. **Ctrl+A** selects everything. |
 | Move items | Drag one, or a selection. It snaps to other items; hold **Ctrl** to turn that off. |
-| Frame one item / the whole board | Double-click it / double-click empty space, press **F** or choose **Fit** |
+| Frame one item / the whole board | Double-click it / double-click empty space, or press **F** |
 | Remove selected items | **Delete** or **Backspace** |
 | Undo / redo | **Ctrl+Z** / **Ctrl+Shift+Z** or **Ctrl+Y** (**Cmd** on macOS), or the buttons |
 | Cancel a drag | **Esc** |
@@ -39,12 +46,12 @@ Start `refdesk`, or `refdesk NAME.refdesk` to open a board. **Open…** picks an
 
 Every change is saved in the background as you make it. The view is saved with the next change, with **Ctrl+S** and when you close. If a save fails, a red line stays until one works, with **Try again** and **Save a copy…**, and Refdesk asks before it closes. You can undo up to 100 changes during a session.
 
-With no file named, `refdesk` opens a folder board called `shared` in its data folder (`~/.local/share/refdesk` on Linux, `%LOCALAPPDATA%\refdesk` on Windows, `~/Library/Application Support/refdesk` on macOS). It doesn't reopen your last board. A GTK `Workspace.refdesk` in that folder is left alone; use **Open…** to get to it.
+With no file named, `refdesk` opens the board you had open last, or `Workspace.refdesk` in its data folder (`~/.local/share/refdesk` on Linux, `%LOCALAPPDATA%\refdesk` on Windows, `~/Library/Application Support/refdesk` on macOS). The GTK editor uses the same folder and the same last board. Earlier versions of this build kept a board called `shared` there; it is left as it is, and **Open…** finds it.
 
 Only one program can edit a board at a time; a second one gets an error. This build and the GTK editor also use the same data folder and connection for AI assistants. Close one before starting the other, or give one a different `REFDESK_HOME`.
 
-- **To share a picture:** export a PNG with `refdesk -b Study.refdesk --render Study.png`. The window has no export button yet. Use a new filename; the command won't overwrite a file.
-- **To keep an editable copy:** `refdesk pack Study.refdesk Copy.refdesk` writes a new file with your original images.
+- **To share a picture:** press **Ctrl+E**, or run `refdesk -b Study.refdesk --render Study.png`. The command needs a new filename; it won't overwrite a file.
+- **To keep an editable copy:** use **Save as…**, which goes on in the new file, or `refdesk pack Study.refdesk Copy.refdesk`. Both keep your original images, and neither replaces an existing board.
 
 ## Install
 
@@ -163,15 +170,10 @@ refdesk -b Study.refdesk --import one.jpg --import two.png --render Study.png
 
 ## Not ported yet
 
-These work in the GTK editor on `main`, or are planned for this port, but not in this window:
-
-- Pen, arrow, rectangle and note tools, and editing notes. MCP can create and edit them.
 - Comments in the window. MCP can create them, but the window doesn't show them.
-- Resizing, cropping, rotating, mirroring, arranging and grayscale. MCP can do these.
-- Copy and paste.
-- New board, **Save as**, export and reopening the last board.
-- Search, saved views and groups. MCP can jump to views and groups already saved in a board.
-- Color sampling, the grid, **Always on top** and the GPU setting.
+- Handing a board to a window that is already open. A second start gets an error instead.
 - Animated GIFs, video playback, 3D models, posable figures and background removal.
+
+The window always draws on the graphics card, so there is no GPU setting.
 
 [Technical guide](DEVELOPMENT.md) · [File format](FORMAT.md) · [Where the port stands](reference/STATUS.md) · [Roadmap](ROADMAP.md) · [MIT license](LICENSE)
