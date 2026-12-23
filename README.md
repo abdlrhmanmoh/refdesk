@@ -1,140 +1,92 @@
 # <img src="assets/io.refdesk.Refdesk.svg" width="38" alt=""> Refdesk
 
-> **On the `rust-native` branch:** [Try the experimental Rust viewer](native/README.md) with `cargo run --locked --release --manifest-path native/Cargo.toml`. It opens packed boards read-only without GTK. The guide below describes the existing editor.
+Refdesk is a reference board for artists. It works offline and saves your boards on your computer. No account required.
 
-Refdesk is a reference board for artists. Gather images, compare colors and values, and sketch ideas beside your references. It works offline and saves your boards on your computer. No account required.
+**You are on the `rust-native` branch**, an unfinished port from GTK to a native Rust window (egui and wgpu). The full GTK editor, with drawing tools, is on [`main`](https://github.com/abdlrhmanmoh/refdesk/tree/main).
 
-Refdesk also has a **built-in MCP server**. Connect an AI assistant to your open board, or have it prepare a separate project without opening a window.
+- **It can:** open `.refdesk` boards and folder boards, convert PureRef `.pur` boards, show them, pan and zoom, move and delete items, undo and redo, add dropped files (not on Wayland), run without a window, and serve AI assistants over MCP.
+- **It can't yet:** draw, write notes, crop, export or stay on top from the window. See [Not ported yet](#not-ported-yet).
+- **It isn't well tested by hand:** the window has not been checked on a real desktop. Work on copies of your boards. Whether the GTK editor opens boards saved by this build is also unverified.
 
-**Quick start:** [Install on Windows](#windows) · [Linux](#linux) · [macOS](#macos) · [Make your first board](#make-your-first-board) · [Save and share](#save-and-share) · [Connect an AI assistant](#work-with-ai-using-mcp)
+**Quick start:** [Install on Windows](#windows) · [Linux](#linux) · [macOS](#macos) · [Use the window](#use-the-window) · [Save and share](#save-and-share) · [Connect an AI assistant](#work-with-ai-using-mcp)
 
 ![A camera reference beside a sketch with a proposed deeper grip outlined in orange, an arrow and a note asking about one-handed use](preview.png)
 
-*The [camera study](examples/study.py) uses MCP to place the reference on the left and draw the grip idea on the right. The lines, arrow and note are editable board items.*
+*A screenshot of the GTK editor on `main`. This build can open the same board, made from [`examples/study.json`](examples/study.json), but has none of those toolbars.*
 
-## Make your first board
+## Use the window
 
-1. **Bring in references.** Drag images or a folder onto the board, click **Add images**, or paste an image with **Ctrl+V**. Refdesk lays out multiple images in a grid.
-2. **Arrange them.** Press **V** to select. Drag an image to move it or pull its bottom-right handle to resize it. Drag a box around several images and press **Ctrl+P** to tidy them into rows.
-3. **Get a closer look.** Double-click an image to fill the view, then double-click it again to go back. Scroll to zoom, hold **Space** and drag to pan, or press **F** to see the whole board.
-4. **Sketch an idea.** Press **P** to draw over a reference or in the space beside it. Use **A** for an arrow, **R** for a rectangle, or **N** for a note. Click outside the note to finish.
-
-## Navigate a large board
-
-Press **Ctrl+F** or click the magnifying glass at the bottom. Type part of a file path, note, group or saved view. **Enter** opens the first match; you can also select a result and choose **Go to**.
-
-- **Browse images:** **Page Up** and **Page Down** step through images in stacking order, skipping annotations. **Alt+Left** returns to the camera and selection you started with.
-- **Bookmark a view:** pan and zoom to a useful spot, open **Ctrl+F**, enter a name in the lower field and choose **Save current view**. A view remembers the camera, not the selection.
-- **Group references:** select items first. In **Ctrl+F**, enter a path like `Characters/Hands` and choose **Group selection**. Opening `Characters` selects and frames everything in its subgroups. Groups are saved selections, not locked layers. Items can belong to several groups.
-- **Remove a saved name:** select it in the navigator and choose **Remove**. Items and subgroups stay on the board. **Ctrl+Z** undoes this change.
-
-A small spinner appears if visible references take more than a quarter second to load. You can keep navigating while detail arrives.
-
-Refdesk draws the board with your graphics card when it can. If images look wrong or the board flickers, open the board menu at the top left and turn off **GPU acceleration**. **On, no driver** means GTK found no usable graphics driver, so your processor does the drawing. The setting applies to this computer, not to a board.
-
-## Keep references above another app
-
-Open the board menu at the top left and choose **Always on top**. On Windows and supported X11 desktops, choose it again to unpin the window. This applies to the current window, not the board.
-
-On Wayland the desktop controls pinning. **Always on top → How to…** shows guidance instead of a switch. Try right-clicking the title bar and choosing **Always on Top** or **Keep Above Others**. On Umbriel, focus Refdesk and press **Mod+P** (the default `window-toggle-pinned` shortcut). If you use a compositor rule, match the Wayland application ID `io.refdesk.Refdesk`.
-
-## Study a reference
+Start `refdesk`, or `refdesk NAME.refdesk` to open a board. **Open…** picks another `.refdesk` or `.pur` file.
 
 | What you want to do | How |
 | --- | --- |
-| Check light and shadow | **Shift+G** switches to grayscale. Press it again to return to color. |
-| Sample a color | Press **I**, then click the image. You get the original color even in grayscale. Use **+** beside the swatches to choose your own. |
-| Compare two crops | Select an image, press **Ctrl+D** and drag the copy beside it. Press **C**, drag the edges, then press **Enter**. Crop again to reveal hidden areas. |
-| Check proportions | Select an image and press **M** to mirror it or **T** to rotate it 90°. |
-| Erase a mark | **E** erases whole strokes, arrows and rectangles. Images and notes stay put. |
-| Hide distractions | **Tab** hides the controls. Press it again to bring them back. |
+| Add files | Drag them onto the window. Folders don't work. |
+| Zoom / pan | Scroll or pinch / drag empty space, or drag with the middle or right button |
+| Move an item | Drag it. **Shift+drag** adds another item to the selection. |
+| Frame one item / the whole board | Double-click it / double-click empty space, press **F** or choose **Fit** |
+| Remove selected items | **Delete** or **Backspace** |
+| Undo / redo | **Ctrl+Z** / **Ctrl+Shift+Z** or **Ctrl+Y** (**Cmd** on macOS), or the buttons |
+| Cancel a drag | **Esc** |
 
-**Ctrl+Z** undoes a change. **Esc** cancels a drag or exits a tool. Press **?** for shortcuts.
+The selection isn't highlighted yet, and a plain click doesn't select, so check what you dragged last before pressing **Delete**.
 
-<details>
-<summary>More shortcuts for arranging and drawing</summary>
+**Wayland:** the window library used here doesn't accept dropped files on Wayland. Add pictures [from the command line](#build-a-board-without-opening-a-window) or through MCP instead.
 
-| Action | Shortcut |
-| --- | --- |
-| Add images / import a folder | **Ctrl+O** / **Ctrl+I** |
-| Add or remove items from a selection | **Shift+click** |
-| Select everything / frame the selection | **Ctrl+A** / **Shift+F** |
-| Align, space evenly or match sizes | Right-click the selection or choose **Edit** |
-| Move without snapping to nearby edges and centers | Hold **Ctrl** while dragging |
-| Send to back / bring to front | `[` / `]` |
-| Remove selected items | **Delete** |
-| Change pen thickness | Click the size in pixels beside the color swatches. |
-| Edit a note | With **V**, double-click it. Drag its handles to reflow the text. |
-| Finish a note | **Ctrl+Enter** or click outside it |
-| New board / open board | **Ctrl+Shift+N** / **Ctrl+Shift+O** |
-| Toggle the grid / reset zoom to 100% | **G** / **1** |
-| Redo | **Ctrl+Shift+Z** |
+**Files you can add:** PNG, JPEG, WebP, BMP and GIF (still frame only), up to 64 MB and 20,000 pixels per side. SVG, TIFF and icons are converted to PNG or JPEG. A ZIP of pictures adds each one. Video and 3D model files are stored, but this build doesn't play or render them; it can only show a still already saved in the board.
 
-</details>
+**PureRef boards:** opening `NAME.pur` converts it into a folder board called `NAME.refdesk` beside it. Pictures that PureRef only linked to are left out, and PureRef drawings aren't converted. Refdesk won't overwrite an existing `NAME.refdesk`; open that instead.
 
 ## Save and share
 
-Refdesk **autosaves** and reopens your last board. Drop a single `.refdesk` file onto the canvas to open it. Refdesk saves the current board first. Drop images or an image folder to add references instead. You can also use the board menu at the top left to start a new board or open another one.
+Every change is saved as you make it, and **Ctrl+S** saves the current view. You can undo up to 100 changes during a session.
 
-- **To share a picture:** choose **Export PNG** (**Ctrl+E**). The whole board exports in color without the grid or controls.
-- **To keep an editable copy:** choose **Save as** (**Ctrl+Shift+S**). Refdesk switches to the new, editable `.refdesk` file. It includes your original images, even the parts you cropped out.
+With no file named, `refdesk` opens a folder board called `shared` in its data folder (`~/.local/share/refdesk` on Linux, `%LOCALAPPDATA%\refdesk` on Windows, `~/Library/Application Support/refdesk` on macOS). It doesn't reopen your last board. A GTK `Workspace.refdesk` in that folder is left alone; use **Open…** to get to it.
 
-Before copying a board, press **Ctrl+S** and wait for **Board saved**. If saving fails, keep the window open and use **Save as** to save a copy elsewhere. You can undo up to 60 changes during the current session.
+Nothing stops two programs from opening the same board, so don't. This build and the GTK editor also use the same data folder and connection for AI assistants. Close one before starting the other, or give one a different `REFDESK_HOME`.
 
-**Supported images:** PNG, JPEG, WebP, BMP and GIF (still frame only). Refdesk doesn't open PureRef `.pur` files.
+- **To share a picture:** export a PNG with `refdesk -b Study.refdesk --render Study.png`. The window has no export button yet. Use a new filename; the command won't overwrite a file.
+- **To keep an editable copy:** `refdesk pack Study.refdesk Copy.refdesk` writes a new file with your original images.
 
 ## Install
 
+There are no releases of this build. Download the source from the [`rust-native` branch](https://github.com/abdlrhmanmoh/refdesk/tree/rust-native) (**Code → Download ZIP**) and extract the folder containing `Cargo.toml`. You need Rust 1.95 or newer and a C compiler.
+
 ### Windows
 
-There’s no packaged Windows build yet. Build from source with the **MSYS2 UCRT64** packages used in [CI](.github/workflows/ci.yml). CI runs `cargo test --locked`; it doesn’t verify the desktop or MCP client setup.
-
-1. On GitHub, choose **Code → Download ZIP**. Extract the folder containing `Cargo.toml` to `C:\Users\YOU\refdesk` (replace `YOU` with your username).
-2. Install [MSYS2](https://www.msys2.org/), open **MSYS2 UCRT64** and run `pacman -Syu`. If prompted to close the terminal, reopen UCRT64 and run the update again.
-3. In UCRT64, install the build tools, build Refdesk and start it:
+1. Install [MSYS2](https://www.msys2.org/), open **MSYS2 UCRT64** and run `pacman -Syu`. If prompted to close the terminal, reopen UCRT64 and run the update again.
+2. In UCRT64, install the tools, build and start Refdesk (replace `YOU` with your username):
 
 ```sh
-pacman -S --needed mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-pkgconf \
-  mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-rust
+pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-rust
 cd "/c/Users/YOU/refdesk"
 cargo build --release --locked
 ./target/release/refdesk.exe
 ```
 
-**Launching outside UCRT64:** Add `C:\msys64\ucrt64\bin` to your Windows user `Path` so `refdesk.exe` can find the GTK DLLs. Adjust the path if you installed MSYS2 elsewhere. Reopen your terminal and fully quit and restart any MCP clients. Each client launches `refdesk.exe mcp` with its own `Path`, even if you opened the board in UCRT64.
+If `refdesk.exe` reports a missing DLL outside UCRT64, add `C:\msys64\ucrt64\bin` to your Windows user `Path`. There is also a [portable test build](packaging/windows/README.md) that bundles what it needs.
 
 ### Linux
 
-**Portable AppImage** · x86-64 Linux desktops with glibc 2.39 or newer. No release has been published yet. You can [build the AppImage](DEVELOPMENT.md#linux-appimage) or use the source install below. When a [release](https://github.com/abdlrhmanmoh/refdesk/releases) is available, download the AppImage and its `.sha256` file together. In the download folder, use the actual filenames:
+Install [Rust](https://rustup.rs/) and a C compiler (`build-essential` on Ubuntu, `base-devel` on Arch). No GTK packages are needed. In the source folder:
 
 ```sh
-sha256sum -c Refdesk-0.3.0-x86_64.AppImage.sha256
-chmod +x Refdesk-0.3.0-x86_64.AppImage
-./Refdesk-0.3.0-x86_64.AppImage
+cargo build --release --locked
+./target/release/refdesk
 ```
 
-If FUSE is unavailable, run `./Refdesk-0.3.0-x86_64.AppImage --appimage-extract-and-run` instead.
-
-**Build from source now:**
-
-1. Install [Rust](https://rustup.rs/) (stable 1.89 or newer) and the packages for your distribution:
-   - **Ubuntu 24.04:** `sudo apt install libgtk-4-dev build-essential pkg-config`
-   - **Arch Linux:** `sudo pacman -S gtk4 base-devel`
-2. On GitHub, choose **Code → Download ZIP** and extract the folder.
-3. Open a terminal in the folder containing `Cargo.toml` and run `sh install.sh`. This installs `~/.local/bin/refdesk` and a desktop launcher.
-4. Open **Refdesk** from your application menu or double-click a `.refdesk` file.
+`sh install.sh` also installs `~/.local/bin/refdesk` and a desktop launcher. **It replaces a GTK Refdesk installed the same way.** To build an AppImage instead, see the [technical guide](DEVELOPMENT.md#linux-appimage).
 
 ### macOS
 
-There’s no packaged macOS build yet. The [manual CI job](.github/workflows/ci.yml) uses stable Rust and `brew install gtk4 pkgconf` to run `cargo test --locked`. The desktop workflow is unverified.
+Untested. `cargo build --release --locked` is the expected way to build; the [manual CI job](.github/workflows/ci.yml) runs the tests on macOS.
 
 ## Work with AI using MCP
 
-**Claude Code** and **Codex CLI** can use Refdesk’s built-in MCP (Model Context Protocol) server to work on your open board. Keep the board window open. After connecting, select an image with **V** and ask: *“What do I have selected? Describe it without changing the board.”* Press **Ctrl+Z** to undo a batch of edits.
+**Claude Code**, **Codex CLI** and other MCP (Model Context Protocol) clients can work on your open board. Keep the board window open. After connecting, drag an image to select it and ask: *“What do I have selected? Describe it without changing the board.”* Press **Ctrl+Z** to undo a batch of edits. The window may not redraw an assistant's change until you move the pointer over it.
 
 ### Claude Code and Codex CLI
 
-Run **only the line for your client**, replacing `YOU` with your username. Use the absolute path to your executable. On Windows, [set up the GTK DLL path](#windows) before starting the client.
+Run **only the line for your client**, replacing `YOU` with your username. Use the absolute path to your executable.
 
 **Windows (PowerShell):**
 
@@ -143,20 +95,18 @@ claude mcp add --transport stdio --scope user refdesk -- "C:\Users\YOU\refdesk\t
 codex mcp add refdesk -- "C:\Users\YOU\refdesk\target\release\refdesk.exe" mcp
 ```
 
-**Linux (source install):**
+**Linux (after `install.sh`; otherwise use the path to `target/release/refdesk`):**
 
 ```sh
 claude mcp add --transport stdio --scope user refdesk -- "/home/YOU/.local/bin/refdesk" mcp
 codex mcp add refdesk -- "/home/YOU/.local/bin/refdesk" mcp
 ```
 
-For an AppImage, substitute its absolute path, for example `"/home/YOU/Applications/Refdesk-0.3.0-x86_64.AppImage"`. If needed, put `--appimage-extract-and-run` between that path and `mcp`.
-
 Restart your client and check its `/mcp` menu for `refdesk`. To disconnect, use `claude mcp remove --scope user refdesk` or `codex mcp remove refdesk`.
 
 ### Claude Desktop
 
-On Windows, [set up the GTK DLL path](#windows), then merge this entry into `%APPDATA%\Claude\claude_desktop_config.json`. Replace `YOU` and keep the doubled backslashes in JSON. Fully quit and restart Claude Desktop after saving.
+On Windows, merge this entry into `%APPDATA%\Claude\claude_desktop_config.json`. Replace `YOU` and keep the doubled backslashes in JSON. Fully quit and restart Claude Desktop after saving.
 
 ```json
 {
@@ -175,11 +125,11 @@ On Linux with Pi installed, run `sh install.sh --pi` from the source folder **in
 
 ### Other MCP clients
 
-Add a local **stdio** server named `refdesk`. Set the command to the absolute executable path and pass `mcp` as a separate argument. For clients using `mcpServers`, adapt the JSON above. On Linux after a source install, use `"command": "/home/YOU/.local/bin/refdesk"`.
+Add a local **stdio** server named `refdesk`. Set the command to the absolute executable path and pass `mcp` as a separate argument.
 
-**To work without a window**, use a separate project. Set `args` to `["mcp", "--headless", "C:\\Users\\YOU\\Study.refdesk"]` on Windows or `["mcp", "--headless", "/home/YOU/Study.refdesk"]` on Linux. Reload your client. The server opens or creates the board. Stop it before opening that project in Refdesk. The marks stay editable, but undo history ends with the session.
+**To work without a window**, use a separate project. Set `args` to `["mcp", "--headless", "C:\\Users\\YOU\\Study.refdesk"]` on Windows or `["mcp", "--headless", "/home/YOU/Study.refdesk"]` on Linux. The server opens the board, or creates it. Stop it before opening that file in the window. The marks stay editable, but undo history ends with the session.
 
-Try asking *“Show me my Characters/Hands group”* or *“Return to the saved view called Lighting.”* The five tools are `board_read`, `board_view`, `board_edit`, `board_focus` and `board_history`. [Tool details and command-line examples](DEVELOPMENT.md#bridge)
+The tools are `board_read`, `board_view`, `board_edit`, `board_watch`, `board_say`, `board_add_image`, `board_focus` and `board_history`. Some things the tool list mentions, such as posable figures and background removal, don't work yet. [Tool details and command-line examples](DEVELOPMENT.md#bridge)
 
 ### Try these prompts
 
@@ -187,24 +137,36 @@ Try asking *“Show me my Characters/Hands group”* or *“Return to the saved 
 - **Explore a design:** “Sketch a version of this camera with a deeper grip to the right of the reference. Leave the original where it is.”
 - **Organize a mood board:** “Arrange only my selected images in tidy rows. Leave space below for sketches.”
 
-**Privacy:** Refdesk shares board snapshots on request, not a continuous view of your desktop. Selecting an image doesn’t limit access to that image. Only connect clients you trust. They can read and edit the whole board, import local images and send data to their model provider. Close the Refdesk window to stop desktop access, or disconnect the headless server in your client.
+**Privacy:** Refdesk shares board snapshots on request, not a continuous view of your desktop. Selecting an image doesn’t limit access to that image. Only connect clients you trust. They can read and edit the whole board, import local files and send data to their model provider. Close the Refdesk window to stop desktop access, or disconnect the headless server in your client.
 
 ## Build a board without opening a window
 
-Turn a folder of references into an editable project and a PNG in one command. Replace `YOU` with your username and point `--import` at your folder. No AI assistant or display is required.
-
-**Windows (PowerShell, with the [GTK DLL path](#windows) set):**
-
-```powershell
-& "C:\Users\YOU\refdesk\target\release\refdesk.exe" -b Study.refdesk --import "C:\Users\YOU\Pictures\References" --render Study.png
-```
-
-**Linux (source install):**
+No AI assistant or display is required. With `refdesk` on your `PATH` (or use the full path to the executable):
 
 ```sh
-"/home/YOU/.local/bin/refdesk" -b Study.refdesk --import "/home/YOU/Pictures/References" --render Study.png
+refdesk build Study.refdesk References
+refdesk -b Study.refdesk --render Study.png
 ```
 
-Use a new PNG filename. To edit the result, open `Study.refdesk` in the desktop app. [More CLI examples, including JSON scripts](DEVELOPMENT.md#headless-cli)
+`build` takes the files directly inside `References`, not subfolders, and stops if one of them isn't something it can add. To add single files to an existing or new board, repeat `--import`:
 
-[Technical guide](DEVELOPMENT.md) · [File format](FORMAT.md) · [Roadmap](ROADMAP.md) · [MIT license](LICENSE)
+```sh
+refdesk -b Study.refdesk --import one.jpg --import two.png --render Study.png
+```
+
+[More command-line options, including JSON scripts](DEVELOPMENT.md#headless-cli)
+
+## Not ported yet
+
+These work in the GTK editor on `main`, or are planned for this port, but not in this window:
+
+- Pen, arrow, rectangle and note tools, and editing notes. MCP can create and edit them.
+- Comments in the window. MCP can create them, but the window doesn't show them.
+- Resizing, cropping, rotating, mirroring, arranging and grayscale. MCP can do these.
+- A visible selection, box selection, select all, copy and paste, and an **Add images** button.
+- New board, **Save as**, export and reopening the last board.
+- Search, saved views and groups. MCP can jump to views and groups already saved in a board.
+- Color sampling, the grid, **Always on top** and the GPU setting.
+- Animated GIFs, video playback, 3D models, posable figures and background removal.
+
+[Technical guide](DEVELOPMENT.md) · [File format](FORMAT.md) · [Where the port stands](reference/STATUS.md) · [Roadmap](ROADMAP.md) · [MIT license](LICENSE)

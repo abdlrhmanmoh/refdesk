@@ -8,12 +8,12 @@ no GTK, Cairo, Pango or web view. Each crate knows only the ones above it.
 | `refdesk-core` | Items, geometry, the document, reading packed projects, the `Assets` trait. No text layout, renderer or window |
 | `refdesk-text` | Shaping, wrapping and measuring notes with bundled fonts |
 | `refdesk-render` | CPU drawing: exports, headless jobs, MCP pictures, previews, notes as pictures for the canvas |
-| `refdesk-engine` | The live board: operations, undo, arranging, saving, sessions, imports, earlier versions |
+| `refdesk-engine` | The live board: operations, undo, arranging, saving, imports, earlier versions |
 | `refdesk-pur` | Reads PureRef boards |
-| `refdesk-media` | GIF frames, video, the replay film |
-| `refdesk-cutout` | Background removal |
-| `refdesk-figure` | The posable body: builds, joints, poses, skin |
-| `refdesk-model` | 3D: loading, posing, drawing, picking, lines on surfaces |
+| `refdesk-media` | GIF frames, video, the replay film. Empty stub |
+| `refdesk-cutout` | Background removal. Not used by the app yet |
+| `refdesk-figure` | The posable body: builds, joints, poses, skin. Not used by the app yet |
+| `refdesk-model` | 3D: loading, posing, drawing, picking, lines on surfaces. Empty stub |
 | `refdesk-canvas` | The window's GPU board renderer |
 | `refdesk-ui` | The shared board widget (canvas callback, hit-testing, pan/zoom/drag intents) over a `BoardSource` trait; the desktop shell adapts the engine board, the web shell will adapt a memory document. Depends on egui/egui-wgpu only, never eframe/winit/rfd |
 | `refdesk-mcp` | MCP messages, tool list and transports, behind a `Host` trait |
@@ -22,11 +22,12 @@ no GTK, Cairo, Pango or web view. Each crate knows only the ones above it.
 ## Tiers and the web build
 
 `cargo xtask layers` enforces the tiers (0 `core`, 1 `text`/`pur`/`figure`/`cutout`/`mcp`/`media`, 2
-`render`/`model`, 3 `canvas`, 4 `engine`/`ui`, 5 the `refdesk` app): only the app may depend on eframe,
-winit or rfd, and only the app and `refdesk-ui` on egui/egui-wgpu, and no crate may depend on a higher
-tier. `cargo xtask wasm` keeps the wasm-safe list
-compiling for `wasm32-unknown-unknown` (all of the above except `pur`, whose bundled SQLite C build is
-native-only — PureRef v1 reads still work on wasm, v2 fails cleanly — and the stub `media`/`model`).
+`render`/`model`, 3 `canvas`, 4 `engine`/`ui`, 5 the apps `refdesk` and `refdesk-web`): only the apps may
+depend on eframe, winit or rfd, only the apps and `refdesk-ui` on egui/egui-wgpu, and a crate may only
+depend on lower tiers. `cargo xtask wasm` keeps the wasm-safe list
+compiling for `wasm32-unknown-unknown` (everything except the `refdesk` app, `pur`, whose bundled SQLite C
+build is native-only — its code reads PureRef v1 on wasm and fails cleanly on v2 — and the stubs
+`media`/`model`).
 
 Compiling for wasm is not the same as running there. Runtime caveats, by crate:
 
@@ -38,11 +39,16 @@ Compiling for wasm is not the same as running there. Runtime caveats, by crate:
   are native-only (`cfg(not(target_arch = "wasm32"))`).
 - `refdesk-render` falls back to one decode thread where parallelism is unavailable, which wasm gets.
 
-The web shell (`apps/refdesk-web`, not yet built) will be a third shell over the same crates, driving
-the shared `refdesk-ui` widget from a memory document, with file handles kept in IndexedDB and only
-the board JSON and thumbnails in OPFS.
+The web shell (`apps/refdesk-web`, see its [README](apps/refdesk-web/README.md)) drives the shared
+`refdesk-ui` widget from a memory document: dropped pictures only, nothing persists, and it has not been
+tried in a browser. The plan for persistence is file handles in IndexedDB and only the board JSON and
+thumbnails in OPFS.
 
 ## Rules
+
+These are what the code should do. The window does not meet all of them yet: it saves, imports dropped
+files and opens boards on the window thread, it holds the board lock that MCP calls also need, and an MCP
+edit does not ask it to repaint.
 
 - **The document is a shared snapshot.** `Document.items` is an `Arc<Vec<Item>>`. The writer, renderers and MCP workers
   take a clone and never block the window. Compare with `Arc::ptr_eq` before doing per-item work.
@@ -54,4 +60,5 @@ the board JSON and thumbnails in OPFS.
 - **Files are untrusted.** Every parser has size and count limits and returns an error instead of panicking.
 - **Format.** Boards that only use what version 1 knows are saved as `refdesk/1`, so older editors open them. Videos,
   models and `rot` make a board `refdesk/2`. See [FORMAT.md](FORMAT.md).
-- **Bridges.** AI clients reach the window through a private Unix socket and a 127.0.0.1 address holding a secret key.
+- **Bridges.** AI clients reach the window through a private Unix socket. `refdesk-mcp` can also serve a
+  127.0.0.1 address holding a secret key, but the app does not turn it on.

@@ -10,7 +10,7 @@ select, drag, fit, undo/redo, delete, drops, Open) over the engine board and can
 the CLI (`-b` jobs, `pack`/`unpack`/`build`, live `board_*` commands), MCP over stdio
 (`mcp`, `mcp --headless`) and on a private socket from the window, and `.pur` conversion
 on open. The window was not run on a real desktop yet (no Xvfb here); headless paths are
-exercised manually. Undo is `Patch` diffs with `begin`/`commit` gesture grouping, not
+exercised manually and by `crates/refdesk/tests/headless.rs`. Undo is `Patch` diffs with `begin`/`commit` gesture grouping, not
 `Arc` pointer swaps. The canvas cache is content-hash keyed with a 512 MiB byte budget
 and a 2048px atlas.
 
@@ -23,19 +23,32 @@ out here. Serving verified; running in a real browser not yet (no browser on thi
 
 **Still stubbed, by decision:** `refdesk-media` and `refdesk-model` (the `wip/media` and
 `wip/model3d` branches were never compiled; video/3D items have no live rendering yet).
-Window lacks pen/note/comment editing and figure posing (MCP ops can create them).
+`refdesk-figure` and `refdesk-cutout` are not wired into the app.
+Window lacks pen/note/comment editing (MCP ops can create notes, strokes, shapes and comments;
+`figure`, `pose`, `paint`, `unpaint` and `cutout` ops are listed by the tools but rejected).
 `board_view` ignores `labels`; `board_add_image` does not fetch URLs. Engine
 `project.rs` (sessions, batch import) is still missing — imports are one file at a time.
+The window has no always-on-top, clipboard, export or Save as, and does not keep earlier versions.
+
+**Known problems (from reading the code; window ones not seen on a desktop):**
+- A click does not select (only a drag or double-click) and the selection is not drawn.
+- MCP edits do not request a repaint. Saves and imports run on the window thread.
+- Drops do not work on Wayland (winit has no file drop there).
+- `board.json` paths do not open; `--import`, drops and `build` do not take folders (`build` is flat).
+- `refdesk MISSING.refdesk` opens the window on a new folder of that name.
+- No project lock, although `FORMAT.md` describes one.
+- `board_say` messages are never cleared, so `board_watch` then returns at once.
+- `examples/study.py` expects five tools; `examples/stress.py` expects `build` to recurse.
 
 **Then**
-1. Run the window by hand on a real desktop: pen-less basics above, always-on-top,
-   drag-and-drop, clipboard; compare exports/saves/shortcuts against the GTK version.
+1. Run the window by hand on a real desktop: pen-less basics above and drag-and-drop;
+   compare saves and shortcuts against the GTK version. Add always-on-top and clipboard.
    A board saved here as version 1 must open in the GTK app.
 2. Decide on `wip/media` / `wip/model3d`: finish them (lib wiring, renderer, tests) or
    drop the branches.
-3. Web shell when ready: `board-web` over the wasm-safe core (see the ArtCraft wasm
-   addendum in Downloads), file handles in IndexedDB, thumbnails in OPFS.
-4. Delete `reference/`, GTK packaging and CI steps, `install.sh` GTK parts; rewrite
-   README, DEVELOPMENT, FORMAT, ROADMAP.
+3. Web shell persistence (see the ArtCraft wasm addendum in Downloads): file handles in
+   IndexedDB, thumbnails in OPFS.
+4. Delete `reference/`; bring FORMAT up to date (README, DEVELOPMENT and ROADMAP now
+   describe this branch).
 5. Third-party notices: IBM Plex (OFL), U2-Net model (Apache-2.0), LazyRef (MIT), SQLite,
    and what the open crates add (cosmic-text, resvg/usvg, rfd).
