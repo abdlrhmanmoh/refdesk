@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "xtask"]
+members = ["crates/*", "xtask", "apps/refdesk-web"]
 default-members = ["crates/refdesk"]
 resolver = "3"
 

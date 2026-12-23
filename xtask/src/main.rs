@@ -34,6 +34,7 @@ const WASM_PACKAGES: &[&str] = &[
     "refdesk-canvas",
     "refdesk-engine",
     "refdesk-ui",
+    "refdesk-web",
 ];
 
 /// Tier per workspace crate. A crate may depend only on lower tiers.
@@ -45,7 +46,7 @@ fn tier(name: &str) -> Option<u8> {
         "refdesk-render" | "refdesk-model" => 2,
         "refdesk-canvas" => 3,
         "refdesk-engine" | "refdesk-ui" => 4,
-        "refdesk" => 5,
+        "refdesk" | "refdesk-web" => 5,
         _ => return None,
     })
 }
@@ -114,7 +115,7 @@ fn check_layers(graph: &BTreeMap<String, Vec<String>>) -> Result<(), Vec<String>
         for dep in deps {
             // The app may use every UI crate; the shared widget crate may
             // use egui/egui-wgpu but never eframe, winit or rfd.
-            let ui_ok = name == "refdesk"
+            let ui_ok = matches!(name.as_str(), "refdesk" | "refdesk-web")
                 || (name == "refdesk-ui" && matches!(dep.as_str(), "egui" | "egui-wgpu"));
             if UI_CRATES.contains(&dep.as_str()) && !ui_ok {
                 problems.push(format!("{name} depends on UI crate {dep}"));
