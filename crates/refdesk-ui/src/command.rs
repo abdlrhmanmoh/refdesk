@@ -3,6 +3,7 @@
 
 use crate::tools::Tool;
 use egui::Key;
+use refdesk_core::arrange;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
@@ -14,6 +15,12 @@ pub enum Command {
     Delete,
     Save,
     Fit,
+    Duplicate,
+    Rotate,
+    Mirror,
+    Front,
+    Back,
+    Arrange(arrange::How),
 }
 
 /// The commands pressed this frame; none while `typing` in a text field.
@@ -40,6 +47,15 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
             ),
             (Command::Save, command && i.key_pressed(Key::S)),
             (Command::Fit, i.key_pressed(Key::F)),
+            (Command::Duplicate, command && i.key_pressed(Key::D)),
+            (Command::Rotate, plain && i.key_pressed(Key::T)),
+            (Command::Mirror, plain && i.key_pressed(Key::M)),
+            (Command::Front, plain && i.key_pressed(Key::CloseBracket)),
+            (Command::Back, plain && i.key_pressed(Key::OpenBracket)),
+            (
+                Command::Arrange(arrange::How::Tidy),
+                command && i.key_pressed(Key::P),
+            ),
         ]
         .into_iter()
         .filter_map(|(c, pressed)| pressed.then_some(c))

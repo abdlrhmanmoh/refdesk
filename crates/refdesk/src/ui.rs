@@ -25,11 +25,17 @@ use std::{
     thread,
 };
 
+mod actions;
+mod clipboard;
 #[cfg(test)]
 mod flows;
 mod jobs;
+mod menu;
 
+use actions::Action;
+use clipboard::Clipboard;
 use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Task, block_on};
+use menu::Menu;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -123,6 +129,10 @@ pub struct BoardApp {
     /// place.
     queued: VecDeque<(Vec<PathBuf>, Storage, Pt)>,
     copying: Option<(u64, Task<Result<PathBuf, String>>)>,
+    /// Copied items and pasted pictures, through the system clipboard.
+    clipboard: Clipboard,
+    /// The right-click menu of the selection.
+    menu: Menu,
     leaving: Option<Leaving>,
     may_close: bool,
     /// The server's end, for tests to call as several AIs at once.
@@ -285,6 +295,8 @@ impl BoardApp {
             adding: None,
             queued: VecDeque::new(),
             copying: None,
+            clipboard: Clipboard::default(),
+            menu: Menu::default(),
             leaving: None,
             may_close: false,
             #[cfg(test)]
@@ -837,6 +849,7 @@ impl BoardApp {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let mut pick = None;
+        let mut edit = None;
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let free = self.dialog.is_none() && self.leaving.is_none();
@@ -877,6 +890,10 @@ impl BoardApp {
                 if ui.button("Fit").clicked() {
                     let _ = board.focus(None);
                 }
+                let menu = ui.button("Edit");
+                if menu.clicked() {
+                    edit = Some(menu.rect.left_bottom());
+                }
                 for (tool, name, hint) in [(Tool::Select, "Select", "V"), (Tool::Hand, "Hand", "H")]
                 {
                     let active = self.widget.tools.tool() == tool;
@@ -891,6 +908,13 @@ impl BoardApp {
         if let Some((asked, pick)) = pick {
             self.ask_for(asked, pick);
         }
+        if let Some(at) = edit {
+            let selection = !lock(&self.board).selection.is_empty();
+            if selection {
+                self.menu.show_at(at);
+                self.widget.tools.set_tool(Tool::Select);
+            }
+        }
     }
 }
 
@@ -904,6 +928,7 @@ impl eframe::App for BoardApp {
         self.poll_opening();
         self.poll_adding();
         self.poll_copy();
+        self.poll_clipboard(ctx);
         self.close_requested(ctx);
         if self.leaving.is_some() && self.ready() {
             self.leave(ctx);
@@ -978,6 +1003,13 @@ impl eframe::App for BoardApp {
         self.add(dropped);
         // A batch that waited for a drag to end.
         self.poll_adding();
+        let off = typing || self.leaving.is_some() || self.may_close || self.widget.busy();
+        self.clipboard(ui.ctx(), off);
+        self.menu(
+            ui.ctx(),
+            typing || self.leaving.is_some() || self.may_close,
+            self.widget.busy(),
+        );
         self.leaving_dialog(ui.ctx());
         // What the person did this frame; a comment of theirs calls an AI.
         let mut board = lock(&self.board);
@@ -992,6 +1024,9 @@ impl eframe::App for BoardApp {
 
 /// The keyboard commands that act on the engine board.
 fn shell_command(board: &mut Board, command: Command) -> anyhow::Result<()> {
+    if let Some(action) = Action::from_command(command) {
+        return action.run(board);
+    }
     match command {
         Command::Undo => board.history(false)?,
         Command::Redo => board.history(true)?,
@@ -1145,6 +1180,25 @@ pub(super) mod tests {
         ids.sort_unstable();
         ids
     }
+    /// Wait for work on another thread, drawing as it lands.
+    fn until(h: &mut Harness<BoardApp>, done: impl Fn(&BoardApp) -> bool) {
+        for _ in 0..400 {
+            if done(h.state()) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.step();
+        }
+        panic!("timed out");
+    }
+    fn right_button(h: &mut Harness<BoardApp>, at: Pos2, pressed: bool) {
+        h.event(egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
     fn corner(h: &Harness<State>, id: u64) -> [f64; 2] {
         let [x, y, ..] = h.state().board.get(id).unwrap().bounds;
         [x, y]
@@ -1284,14 +1338,32 @@ pub(super) mod tests {
         h.get_by_role(Role::TextInput).type_text("fit");
         h.run();
         assert_eq!(h.state().ask, "fit");
-        for key in [egui::Key::Delete, egui::Key::Backspace, egui::Key::F] {
+        for key in [
+            egui::Key::Delete,
+            egui::Key::Backspace,
+            egui::Key::F,
+            egui::Key::T,
+            egui::Key::M,
+            egui::Key::OpenBracket,
+            egui::Key::CloseBracket,
+        ] {
             h.key_press(key);
             h.run();
         }
-        for key in [egui::Key::Z, egui::Key::Y, egui::Key::S] {
+        for key in [
+            egui::Key::Z,
+            egui::Key::Y,
+            egui::Key::S,
+            egui::Key::D,
+            egui::Key::P,
+        ] {
             h.key_press_modifiers(Modifiers::COMMAND, key);
             h.run();
         }
+        // A copy is the text field's too, not the board's.
+        h.event(egui::Event::Copy);
+        h.run();
+        assert!(!h.state().clipboard.busy());
         {
             let board = lock(&h.state().board);
             assert_eq!(board.doc.items.len(), 3);
@@ -1600,5 +1672,182 @@ pub(super) mod tests {
         assert!(!h.state().widget.busy());
         let board = lock(&h.state().board);
         assert_eq!(board.get(1).unwrap().bounds[0], -400.);
+    }
+
+    #[test]
+    fn selection_commands_are_each_one_undo_step() {
+        let (board, dir) = board();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        lock(&h.state().board).selection = vec![1, 2];
+        let id_order = |h: &Harness<BoardApp>| -> Vec<u64> {
+            lock(&h.state().board)
+                .doc
+                .items
+                .iter()
+                .map(|i| i.id)
+                .collect()
+        };
+        let start = lock(&h.state().board).doc.revision;
+
+        h.key_press_modifiers(Modifiers::COMMAND, egui::Key::D);
+        h.run();
+        assert_eq!(lock(&h.state().board).doc.items.len(), 5);
+        assert_eq!(lock(&h.state().board).doc.revision, start + 1);
+        h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
+        h.run();
+        assert_eq!(lock(&h.state().board).doc.items.len(), 3);
+        // Undo takes back the copies too, which leaves nothing selected.
+        lock(&h.state().board).selection = vec![1, 2];
+
+        h.key_press(egui::Key::CloseBracket);
+        h.run();
+        assert_eq!(id_order(&h), [3, 1, 2], "to the front, keeping order");
+        h.key_press(egui::Key::OpenBracket);
+        h.run();
+        assert_eq!(id_order(&h), [1, 2, 3], "to the back, keeping order");
+        h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
+        h.run();
+        assert_eq!(id_order(&h), [3, 1, 2]);
+
+        let before = lock(&h.state().board).doc.revision;
+        h.key_press_modifiers(Modifiers::COMMAND, egui::Key::P);
+        h.run();
+        assert_eq!(lock(&h.state().board).doc.revision, before + 1, "tidy");
+    }
+
+    #[test]
+    fn rotate_and_mirror_only_images() {
+        let (board, dir) = board();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        lock(&h.state().board).selection = vec![1];
+        let revision = lock(&h.state().board).doc.revision;
+        h.key_press(egui::Key::T);
+        h.run();
+        assert!(
+            h.state()
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("image")),
+            "{:?}",
+            h.state().error
+        );
+        assert_eq!(lock(&h.state().board).doc.revision, revision, "no step");
+
+        let picture = Shape::Image(refdesk_core::Picture {
+            asset: "a.png".into(),
+            ..Default::default()
+        });
+        lock(&h.state().board)
+            .change(|items| {
+                items.push(Item::new(9, picture, [0., 0., 10., 10.], "#ffffff", 1.));
+                Ok(())
+            })
+            .unwrap();
+        lock(&h.state().board).selection = vec![9];
+        let revision = lock(&h.state().board).doc.revision;
+        h.key_press(egui::Key::T);
+        h.run();
+        h.key_press(egui::Key::M);
+        h.run();
+        let board = lock(&h.state().board);
+        assert_eq!(board.doc.revision, revision + 2);
+        let Shape::Image(p) = &board.get(9).unwrap().shape else {
+            unreachable!()
+        };
+        assert_eq!((p.turns, p.mirror), (1, true));
+    }
+
+    #[test]
+    fn copied_items_paste_back_as_new_items() {
+        let (board, dir) = board();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        lock(&h.state().board).selection = vec![1, 2];
+        let revision = lock(&h.state().board).doc.revision;
+        h.event(egui::Event::Copy);
+        h.step();
+        until(&mut h, |app| app.clipboard.clip.is_some());
+        let marker = h.state().clipboard.clip.as_ref().unwrap().0.clone();
+        h.event(egui::Event::Paste(marker));
+        h.run();
+        let board = lock(&h.state().board);
+        assert_eq!(board.doc.items.len(), 5);
+        assert_eq!(board.doc.revision, revision + 1);
+        assert_eq!(board.selection.len(), 2);
+        assert!(board.selection.iter().all(|id| *id > 3));
+    }
+
+    #[test]
+    fn a_pasted_picture_lands_centred_and_selected() {
+        let (board, dir) = board();
+        let view = board.doc.view;
+        let mut h = app(board, &dir.path().join("live.sock"));
+        let revision = lock(&h.state().board).doc.revision;
+        let picture = egui::ColorImage::filled([4, 2], egui::Color32::from_rgb(200, 30, 40));
+        h.event(egui::Event::PasteImage(Arc::new(picture)));
+        h.step();
+        until(&mut h, |app| !app.clipboard.busy());
+        let board = lock(&h.state().board);
+        assert_eq!(h.state().error, None);
+        assert_eq!(board.doc.items.len(), 4);
+        assert_eq!(board.doc.revision, revision + 1);
+        let item = board.doc.items.last().unwrap();
+        assert!(matches!(item.shape, Shape::Image(_)));
+        assert!((item.bounds[2] - 360. / view.zoom).abs() < 0.01, "{item:?}");
+        assert!((item.center()[0] - view.center[0]).abs() < 0.01);
+        assert_eq!(board.selection, vec![item.id]);
+        assert_eq!(h.state().widget.tools.tool(), Tool::Select);
+    }
+
+    #[test]
+    fn the_edit_button_opens_the_menu() {
+        let (board, dir) = board();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        h.get_by_label("Edit").click();
+        h.run();
+        assert!(
+            h.state().menu.at.is_none(),
+            "nothing selected, nothing to edit"
+        );
+        lock(&h.state().board).selection = vec![1];
+        h.get_by_label("Edit").click();
+        h.run();
+        assert!(h.state().menu.at.is_some());
+    }
+
+    #[test]
+    fn right_click_keeps_a_multi_selection_and_right_drag_opens_nothing() {
+        let (board, dir) = board();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        lock(&h.state().board).selection = vec![1, 2];
+        let at = placed(&h, -200., -50.);
+        h.hover_at(at);
+        h.run();
+        right_button(&mut h, at, true);
+        right_button(&mut h, at, false);
+        h.run();
+        assert!(h.state().menu.at.is_some());
+        assert_eq!(lock(&h.state().board).selection, vec![1, 2]);
+
+        // On an unselected item, the click takes it alone.
+        h.state_mut().menu.at = None;
+        let at = placed(&h, 0., 200.);
+        h.hover_at(at);
+        h.run();
+        right_button(&mut h, at, true);
+        right_button(&mut h, at, false);
+        h.run();
+        assert_eq!(lock(&h.state().board).selection, vec![3]);
+
+        // A right drag pans, and opens no menu.
+        h.state_mut().menu.at = None;
+        h.hover_at(at);
+        h.run();
+        right_button(&mut h, at, true);
+        h.run();
+        h.hover_at(at + vec2(40., 0.));
+        h.run();
+        right_button(&mut h, at + vec2(40., 0.), false);
+        h.run();
+        assert!(h.state().menu.at.is_none());
     }
 }
