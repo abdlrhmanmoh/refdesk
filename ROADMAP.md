@@ -31,6 +31,29 @@ build does the same. See [what is not ported yet](README.md#not-ported-yet).
 - [ ] Verify pointer input, GPU rendering and save/reopen by hand on a Windows
   desktop without MSYS2.
 
+## After the first release — Actions
+
+Small scripts that add a command to the right-click menu. You ask your AI for
+one once, then run it whenever you like, offline and without the AI. Ideas: sort
+the selection by color, make a contact sheet, draw a thirds overlay, export
+each set as a picture.
+
+- [ ] Settle the `board_edit` operations first, because actions depend on them.
+- [ ] Choose a script engine that is built in, so there is nothing to install.
+  Try it with two or three real actions before promising a format.
+- [ ] Run an action on the board and the selection through the same operations
+  and limits as an AI's edits, as one undo step of the person's, with a time
+  limit and a way to stop it.
+- [ ] Give scripts no access to files or the network. Where an action exports,
+  Refdesk asks the person where to and writes the file itself.
+- [ ] Keep actions in their own folder, never in a board: opening someone's
+  board must not run their code.
+- [ ] Let an AI write, test and install an action over MCP, with the person's
+  approval before it is installed.
+
+Not planned for now: extensions that add tools or panels or change the window.
+Each part opened that way would have to keep working in every later version.
+
 ## 0.5 — Artist workflow
 
 - [x] **(GTK)** Always on top on Windows and supported X11 desktops. On Wayland, show
