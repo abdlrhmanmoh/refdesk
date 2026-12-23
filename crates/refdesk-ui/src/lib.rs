@@ -227,6 +227,18 @@ impl BoardWidget {
         }
     }
 
+    /// Frame an item and select it, as when it is found by searching.
+    /// Alt+Left goes back, as after a double click.
+    pub fn visit(&mut self, source: &mut dyn BoardSource, id: u64) {
+        self.tools.set_tool(Tool::Select);
+        self.navigation.visit(source, id, None);
+    }
+
+    /// Leave nothing to go back to, once a shell has moved the view elsewhere.
+    pub fn forget_return(&mut self) {
+        self.navigation.forget();
+    }
+
     /// Whether a button is down on the board.
     pub fn busy(&self) -> bool {
         self.tools.held().is_some()

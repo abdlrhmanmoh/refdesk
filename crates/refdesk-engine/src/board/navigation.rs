@@ -36,7 +36,7 @@ impl Board {
         let name = group_path(name)?;
         ensure!(
             !self.doc.navigation.groups.contains_key(name),
-            "Group already exists: {name}"
+            "Set already exists: {name}"
         );
         let ids: Vec<_> = self
             .chosen()
