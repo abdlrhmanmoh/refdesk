@@ -2,14 +2,13 @@
 //! folders of pictures and dropped boards. Where the GTK editor, which shares
 //! the data folder, keeps something, it is kept the same way here.
 
-use super::jobs::{Opened, Pick, Releases, Task};
-use super::{Asked, BoardApp, Leaving, Notice, lock, name_of};
+use super::jobs::{Opened, Releases, Task};
+use super::{BoardApp, Leaving, Notice, lock, name_of};
 use crate::host::same_storage;
 use anyhow::{Result, anyhow};
 use refdesk_core::document::Document;
 use refdesk_engine::{archive, archive::Storage, board::Board, lock as project_lock, platform};
 use refdesk_render::ExportOptions;
-use refdesk_ui::{Command, commands};
 use std::{
     fs,
     io::Write,
@@ -325,62 +324,6 @@ impl BoardApp {
         self.files.home = Some(home);
     }
 
-    /// What `command` asks the person for, if it is about files.
-    fn wanted(&self, command: Command) -> Option<(Asked, Pick)> {
-        Some(match command {
-            Command::Open => (Asked::Open, Pick::Board),
-            Command::SaveAs => (
-                Asked::SaveAs(lock(&self.board).storage.clone()),
-                Pick::SaveAs,
-            ),
-            Command::AddImages => (Asked::Add, Pick::Files),
-            Command::AddFolder => (Asked::Folder, Pick::Folder),
-            Command::Export if !self.files.exporting() => (
-                Asked::Export(lock(&self.board).storage.clone()),
-                Pick::Export,
-            ),
-            _ => return None,
-        })
-    }
-
-    pub(super) fn file_keys(&mut self, ctx: &egui::Context, off: bool) {
-        for command in commands(ctx, off) {
-            if let Some((asked, pick)) = self.wanted(command) {
-                self.ask_for(asked, pick);
-            }
-        }
-    }
-
-    /// What is used less often than the toolbar has room for.
-    pub(super) fn board_menu(&self, ui: &mut egui::Ui) -> Option<(Asked, Pick)> {
-        let mut chosen = None;
-        let free = self.dialog.is_none() && self.leaving.is_none();
-        ui.add_enabled_ui(free, |ui| {
-            ui.menu_button("Board", |ui| {
-                let new = egui::Button::new("New…");
-                if ui.add_enabled(self.opening.is_none(), new).clicked() {
-                    chosen = Some((Asked::New, Pick::New));
-                }
-                for (name, keys, command, on) in [
-                    ("Save as…", "Ctrl+Shift+S", Command::SaveAs, true),
-                    ("Add folder…", "Ctrl+I", Command::AddFolder, true),
-                    (
-                        "Export PNG…",
-                        "Ctrl+E",
-                        Command::Export,
-                        !self.files.exporting(),
-                    ),
-                ] {
-                    let button = egui::Button::new(name).shortcut_text(platform::keys(keys));
-                    if ui.add_enabled(on, button).clicked() {
-                        chosen = self.wanted(command);
-                    }
-                }
-            });
-        });
-        chosen
-    }
-
     /// A board dropped on its own is opened; everything else is added.
     pub(super) fn dropped(&mut self, paths: Vec<PathBuf>) {
         let board = |p: &PathBuf| {
@@ -555,7 +498,10 @@ impl BoardApp {
 /// only once a test names such a folder for it.
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{app, board};
+    use super::super::{
+        Pick,
+        tests::{app, board},
+    };
     use super::*;
     use egui::{Key, Modifiers, ViewportCommand, ViewportEvent, ViewportId};
     use egui_kittest::{Harness, kittest::Queryable};
@@ -655,7 +601,7 @@ mod tests {
     fn menu(h: &mut Window, entry: &str, path: &Path) {
         choose(h, path);
         h.run();
-        h.get_by_label("Board").click();
+        h.get_by_label("Board menu").click();
         h.run();
         h.get_by_label_contains(entry).click();
         h.step();

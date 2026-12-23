@@ -469,7 +469,7 @@ fn a_color_read_for_another_board_or_after_another_choice_is_dropped() {
             w.h.state_mut().show(&ctx, Box::new(other), None);
             w.dir = dir;
         } else {
-            w.h.state_mut().widget.tools.color = COLORS[2].into();
+            w.h.state_mut().widget.tools.color = "#8ae0b4".into();
         }
         let expected = w.color();
         w.mouse(at, false);

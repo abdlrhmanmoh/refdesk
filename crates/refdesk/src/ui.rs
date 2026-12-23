@@ -13,7 +13,7 @@
 
 use crate::host::{BoardHost, Desk, Wake, Waking, same_storage};
 use refdesk_core::{Assets, Edit, Item, Pt, View};
-use refdesk_engine::{archive::Storage, assets, board::Board, data_dir, platform};
+use refdesk_engine::{archive::Storage, assets, board::Board, data_dir};
 use refdesk_ui::{BoardSource, BoardWidget, Command, Surface, Tool, commands};
 use std::{
     collections::VecDeque,
@@ -33,12 +33,15 @@ mod eyedropper;
 mod files;
 #[cfg(test)]
 mod flows;
+mod icons;
 mod jobs;
 mod menu;
 mod navigator;
 #[cfg(test)]
 mod notes;
+mod pin;
 mod toast;
+mod toolbar;
 
 pub use files::{remember, startup};
 
@@ -50,20 +53,11 @@ use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Releases, Tas
 use menu::Menu;
 use navigator::Navigator;
 use toast::Toast;
+use toolbar::{Help, OnTop};
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
-/// The six inks of the GTK editor.
-const COLORS: [&str; 6] = [
-    refdesk_core::CORAL,
-    refdesk_core::PAPER,
-    "#8ae0b4",
-    "#89bfff",
-    "#c9a4ff",
-    "#f5f5f3",
-];
 
 /// The engine board as the shared widget sees it.
 struct EngineSource<'a> {
@@ -167,6 +161,11 @@ pub struct BoardApp {
     files: Files,
     /// The Find dialog, while it is up.
     navigator: Option<Navigator>,
+    /// The list of shortcuts or other help, while it is up.
+    help: Option<Help>,
+    on_top: OnTop,
+    /// Since when pictures have been on their way, in egui's time.
+    loading_since: Option<f64>,
     leaving: Option<Leaving>,
     may_close: bool,
     /// The server's end, for tests to call as several AIs at once.
@@ -346,6 +345,9 @@ impl BoardApp {
             toast: Toast::default(),
             files: Files::default(),
             navigator: None,
+            help: None,
+            on_top: OnTop::default(),
+            loading_since: None,
             leaving: None,
             may_close: false,
             #[cfg(test)]
@@ -679,6 +681,11 @@ impl BoardApp {
         self.refuse.store(false, Ordering::SeqCst);
     }
 
+    /// The board is on its way out and takes no more commands.
+    fn leaving(&self) -> bool {
+        self.leaving.is_some() || self.may_close
+    }
+
     /// Everything that leaving has to wait for is done.
     fn ready(&self) -> bool {
         // Files already on the way belong to a board that is closed with them,
@@ -960,166 +967,22 @@ impl BoardApp {
         }
     }
 
-    fn toolbar(&mut self, ui: &mut egui::Ui) {
-        let mut pick = None;
-        let mut edit = None;
-        let mut command = None;
-        let mut find = false;
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            // Narrow windows must not push buttons out of reach.
-            ui.horizontal_wrapped(|ui| {
-                let free = self.dialog.is_none() && self.leaving.is_none();
-                pick = self.board_menu(ui);
-                let open = egui::Button::new("Open…");
-                if ui
-                    .add_enabled(free && self.opening.is_none(), open)
-                    .clicked()
-                {
-                    pick = Some((Asked::Open, Pick::Board));
-                }
-                let add = egui::Button::new("Add images…");
-                if ui.add_enabled(free, add).clicked() {
-                    pick = Some((Asked::Add, Pick::Files));
-                }
-                let mut board = lock(&self.board);
-                if ui
-                    .add_enabled(board.can_undo(), egui::Button::new("Undo"))
-                    .clicked()
-                {
-                    self.widget.end_crop();
-                    if let Err(e) = board.history(false) {
-                        self.error = Some(format!("{e:#}"));
-                    }
-                }
-                if ui
-                    .add_enabled(board.can_redo(), egui::Button::new("Redo"))
-                    .clicked()
-                {
-                    self.widget.end_crop();
-                    if let Err(e) = board.history(true) {
-                        self.error = Some(format!("{e:#}"));
-                    }
-                }
-                if ui
-                    .add_enabled(board.can_undo_ai(), egui::Button::new("Undo AI"))
-                    .on_hover_text("Take back the AI's last change")
-                    .clicked()
-                {
-                    self.widget.end_crop();
-                    if let Err(e) = board.undo_ai() {
-                        self.error = Some(format!("{e:#}"));
-                    }
-                }
-                if ui.button("Fit").clicked() {
-                    let _ = board.focus(None);
-                }
-                for (name, zoom, hint) in [
-                    ("−", Command::ZoomOut, "Zoom out (−)"),
-                    ("+", Command::ZoomIn, "Zoom in (+)"),
-                ] {
-                    if ui.button(name).on_hover_text(hint).clicked() {
-                        command = Some(zoom);
-                    }
-                }
-                let hint = platform::keys("Ctrl+F");
-                find = ui.button("Find").on_hover_text(hint).clicked();
-                let cropping = self.widget.tools.tool() == Tool::Crop;
-                let menu = ui.add_enabled(!cropping, egui::Button::new("Edit"));
-                if menu.clicked() {
-                    edit = Some(menu.rect.left_bottom());
-                }
-                for (tool, name, hint) in [
-                    (Tool::Select, "Select", "V"),
-                    (Tool::Hand, "Hand", "H"),
-                    (Tool::Pen, "Pen", "P"),
-                    (Tool::Arrow, "Arrow", "A"),
-                    (Tool::Rect, "Rectangle", "R"),
-                    (Tool::Eraser, "Eraser", "E"),
-                    (Tool::Note, "Note", "N"),
-                    (Tool::Picker, "Picker", "I"),
-                ] {
-                    let active = self.widget.tools.tool() == tool;
-                    let button = egui::Button::selectable(active, name);
-                    if ui.add(button).on_hover_text(hint).clicked() {
-                        self.widget.tools.set_tool(tool);
-                    }
-                }
-                let crop = egui::Button::selectable(cropping, "Crop");
-                if ui.add(crop).on_hover_text("C").clicked() {
-                    command = Some(Command::Crop);
-                }
-                let drawing = matches!(
-                    self.widget.tools.tool(),
-                    Tool::Pen | Tool::Arrow | Tool::Rect | Tool::Note
-                );
-                if drawing {
-                    ui.separator();
-                    for color in COLORS {
-                        if swatch(ui, color, self.widget.tools.color == color).clicked() {
-                            self.widget.tools.color = color.into();
-                        }
-                    }
-                    let mut picked = egui::Color32::from_hex(&self.widget.tools.color)
-                        .unwrap_or(egui::Color32::WHITE);
-                    if egui::color_picker::color_edit_button_srgba(
-                        ui,
-                        &mut picked,
-                        egui::color_picker::Alpha::Opaque,
-                    )
-                    .changed()
-                    {
-                        self.widget.tools.color =
-                            format!("#{:02x}{:02x}{:02x}", picked.r(), picked.g(), picked.b());
-                    }
-                    let size = self.widget.tools.weight;
-                    // For a note the size is that of its letters.
-                    let shown = if self.widget.tools.tool() == Tool::Note {
-                        size * 2. + 12.
-                    } else {
-                        size
-                    };
-                    if ui
-                        .button(format!("{shown} px"))
-                        .on_hover_text("Cycle size")
-                        .clicked()
-                    {
-                        self.widget.tools.weight = match size as i32 {
-                            1 => 3.,
-                            3 => 6.,
-                            6 => 10.,
-                            _ => 1.,
-                        };
-                    }
-                }
-                ui.label(name_of(&board.root));
-            });
-        });
-        if let Some((asked, pick)) = pick {
-            self.ask_for(asked, pick);
-        }
-        if let Some(at) = edit {
-            let selection = !lock(&self.board).selection.is_empty();
-            if selection {
-                self.menu.show_at(at);
-                self.widget.tools.set_tool(Tool::Select);
-            }
-        }
-        if let Some(command) = command {
-            self.command(command);
-        }
-        if find {
-            self.find();
-        }
-    }
-
-    /// A command of the widget's from a button or menu.
+    /// Carry out a command, from a key, a button or a menu.
     fn command(&mut self, command: Command) {
         let mut board = lock(&self.board);
         let mut source = EngineSource {
             board: &mut board,
             error: &mut self.error,
         };
-        self.widget.command(&mut source, command);
+        let Some(command) = self.widget.command(&mut source, command) else {
+            return;
+        };
+        let result = shell_command(source.board, command);
+        source.note(result);
+        drop(board);
+        if let Some((asked, pick)) = self.wanted(command) {
+            self.ask_for(asked, pick);
+        }
     }
 }
 
@@ -1127,7 +990,10 @@ impl eframe::App for BoardApp {
     /// Also runs while the window is minimized, when it can still be closed.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         // Before the board is read, so no edit falls between the two unseen.
-        self.window.get_or_init(|| ctx.clone());
+        self.window.get_or_init(|| {
+            toolbar::style(ctx);
+            ctx.clone()
+        });
         self.poll_saves(ctx);
         self.poll_dialog();
         self.poll_files(ctx);
@@ -1156,12 +1022,15 @@ impl eframe::App for BoardApp {
         );
         self.find_key(ui.ctx());
         // Also the frame in which Enter or Escape takes the focus from the field.
-        // The Find dialog has all keys while it is up.
+        // The dialogs have all keys while they are up.
         let typing = self.widget.editing()
             || self.navigator.is_some()
+            || self.help.is_some()
             || ui.memory(|m| m.has_focus(ask_field()) || m.had_focus_last_frame(ask_field()));
-        let leaving = self.leaving.is_some() || self.may_close;
-        if !typing && !leaving && !self.widget.busy() && ui.input(|i| i.key_pressed(egui::Key::Tab))
+        if !typing
+            && !self.leaving()
+            && !self.widget.busy()
+            && ui.input(|i| i.key_pressed(egui::Key::Tab))
         {
             self.hidden = !self.hidden;
         }
@@ -1171,71 +1040,42 @@ impl eframe::App for BoardApp {
         }
         self.widget.hidden = self.hidden;
         if !self.hidden {
-            self.toolbar(ui);
+            self.toolbar(ui, frame);
         }
         self.failure_panel(ui);
         self.notice_lines(ui);
 
         if !self.hidden {
-            egui::Panel::bottom("status").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let board = lock(&self.board);
-                    ui.label(format!(
-                        "{} items · rev {} · zoom {:.0}%",
-                        board.doc.items.len(),
-                        board.doc.revision,
-                        board.doc.view.zoom * 100.
-                    ));
-                    drop(board);
-                    self.busy(ui);
-                    if self.widget.editing() {
-                        ui.separator();
-                        ui.label(if cfg!(target_os = "macos") {
-                            "Cmd+Enter saves · Esc cancels"
-                        } else {
-                            "Ctrl+Enter saves · Esc cancels"
-                        });
-                    }
-                    ui.separator();
-                    self.ask_ai(ui);
-                    let said = lock(&self.say).clone();
-                    if !said.is_empty() {
-                        ui.separator();
-                        ui.label(said);
-                    }
-                    if let Some(error) = &self.error {
-                        ui.separator();
-                        ui.label(egui::RichText::new(error).color(egui::Color32::LIGHT_RED));
-                    }
-                });
-            });
+            self.status_bar(ui);
         }
 
-        egui::CentralPanel::default().show(ui, |ui| {
+        // Keys typed into the message field are not meant for the board.
+        let typing = typing || ui.memory(|m| m.has_focus(ask_field()));
+        if !typing && !self.leaving() && !self.widget.busy() {
+            self.help_key(ui.ctx());
+        }
+        for command in commands(ui.ctx(), typing || self.leaving()) {
+            self.command(command);
+        }
+        // What an export has behind a board without a color of its own.
+        let background = egui::Color32::from_hex(refdesk_core::BG).unwrap_or(egui::Color32::BLACK);
+        let board_panel = egui::CentralPanel::default().frame(egui::Frame::new().fill(background));
+        board_panel.show(ui, |ui| {
             let surface = frame.wgpu_render_state().map(|state| Surface {
                 device: state.device.clone(),
                 queue: state.queue.clone(),
                 format: state.target_format,
             });
             let mut board = lock(&self.board);
-            // Keys typed into the message field are not meant for the board.
-            let typing = typing || ui.memory(|m| m.has_focus(ask_field()));
-            let leaving = self.leaving.is_some() || self.may_close;
             let mut source = EngineSource {
                 board: &mut board,
                 error: &mut self.error,
             };
-            for command in commands(ui.ctx(), typing || leaving) {
-                if let Some(command) = self.widget.command(&mut source, command) {
-                    let result = shell_command(source.board, command);
-                    source.note(result);
-                }
-            }
             self.widget
                 .show(ui, &mut source, surface, self.assets.clone());
+            drop(board);
+            self.welcome(ui);
         });
-        let busy = self.leaving.is_some() || self.may_close || self.widget.busy();
-        self.file_keys(ui.ctx(), typing || busy);
         let dropped: Vec<PathBuf> = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -1259,6 +1099,8 @@ impl eframe::App for BoardApp {
             self.widget.busy(),
         );
         self.navigator_dialog(ui.ctx());
+        self.help_dialog(ui.ctx());
+        self.check_on_top(ui.ctx(), frame);
         self.toast.ui(ui.ctx(), self.widget.rect());
         self.leaving_dialog(ui.ctx());
         // What the person did this frame; a comment of theirs calls an AI.
@@ -1293,22 +1135,6 @@ fn shell_command(board: &mut Board, command: Command) -> anyhow::Result<()> {
 
 fn ask_field() -> egui::Id {
     egui::Id::unique("ask_ai")
-}
-
-/// A small square of ink, ringed when it is the one in use.
-fn swatch(ui: &mut egui::Ui, color: &str, chosen: bool) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(16., 16.), egui::Sense::click());
-    let ink = egui::Color32::from_hex(color).unwrap_or(egui::Color32::WHITE);
-    ui.painter().rect_filled(rect, 2., ink);
-    if chosen {
-        ui.painter().rect_stroke(
-            rect.expand(1.),
-            2.,
-            egui::Stroke::new(1., ui.visuals().strong_text_color()),
-            egui::StrokeKind::Outside,
-        );
-    }
-    response
 }
 
 #[cfg(test)]
@@ -1543,10 +1369,10 @@ pub(super) mod tests {
         assert_eq!(selection(&h), [1]);
     }
 
-    /// The whole window, with its server on a socket of its own.
     /// Frames `run` may take. Saves and other threads wake the window when they
     /// finish, which on a busy computer can be during any of them.
     pub(super) const SETTLES: u64 = 60;
+    /// The whole window, with its server on a socket of its own.
     pub(super) fn app(board: Board, socket: &Path) -> Harness<'static, BoardApp> {
         let mut h = Harness::builder()
             .with_max_steps(SETTLES)
@@ -2199,11 +2025,11 @@ pub(super) mod tests {
         h.key_press(egui::Key::Tab);
         h.run();
         assert!(h.state().hidden);
-        assert!(h.query_by_label("Open…").is_none());
+        assert!(h.query_by_label("Board menu").is_none());
         h.key_press(egui::Key::Escape);
         h.run();
         assert!(!h.state().hidden);
-        assert!(h.query_by_label("Open…").is_some());
+        assert!(h.query_by_label("Board menu").is_some());
     }
 
     #[test]

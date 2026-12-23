@@ -1,0 +1,793 @@
+//! The bars around the board, laid out as in the GTK editor: the board and the
+//! tools above, what is going on and the view below. A narrow window leaves out
+//! what the board menu has too.
+
+use super::icons::{Icon, IconButton, swatch};
+use super::{Asked, BoardApp, Pick, lock, name_of, pin};
+use egui::{Align, Color32, Layout, RichText, Ui};
+use refdesk_core::Shape;
+use refdesk_engine::{board::Board, platform};
+use refdesk_ui::{Command, Tool};
+use std::time::Duration;
+
+/// The inks of the GTK editor.
+const INKS: [(&str, &str); 6] = [
+    (refdesk_core::CORAL, "Coral"),
+    (refdesk_core::PAPER, "Sand"),
+    ("#8ae0b4", "Mint"),
+    ("#89bfff", "Blue"),
+    ("#c9a4ff", "Lilac"),
+    ("#f5f5f3", "White"),
+];
+
+const TOOLS: [(Tool, &str, &str); 8] = [
+    (Tool::Select, "Select", "V"),
+    (Tool::Hand, "Hand", "H"),
+    (Tool::Pen, "Pen", "P"),
+    (Tool::Arrow, "Arrow", "A"),
+    (Tool::Rect, "Rectangle", "R"),
+    (Tool::Note, "Note", "N"),
+    (Tool::Eraser, "Eraser", "E"),
+    (Tool::Picker, "Color picker", "I"),
+];
+
+const SHORTCUTS: [(&str, &str); 22] = [
+    ("Select / pan", "V / H"),
+    ("Pen / arrow / rectangle / note", "P / A / R / N"),
+    ("Eraser / color picker", "E / I"),
+    ("Select several", "Drag or Shift click"),
+    ("Move without snapping", "Ctrl + drag"),
+    ("Select all / duplicate", "Ctrl A / Ctrl D"),
+    ("Copy / paste items or pictures", "Ctrl C / Ctrl V"),
+    ("Undo / redo", "Ctrl Z / Ctrl Shift Z"),
+    ("Tidy selection into rows", "Ctrl P"),
+    ("Crop image", "C"),
+    ("Rotate / mirror image", "T / M"),
+    ("Send back / bring front", "[ / ]"),
+    ("Pan / zoom", "Space + drag / wheel"),
+    ("Frame all / selection", "F / Shift F"),
+    ("Zoom to 100% / grid / grayscale", "1 / G / Shift G"),
+    ("Edit note / look at image and return", "Double-click"),
+    ("Previous / next image", "Page Up / Page Down"),
+    ("Return to previous view", "Alt Left"),
+    ("Find, save views and sets", "Ctrl F"),
+    ("Finish note", "Ctrl Enter or click out"),
+    ("Hide controls / cancel", "Tab / Esc"),
+    ("This list", "?"),
+];
+
+/// Something to read over the board.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Help {
+    Shortcuts,
+    OnTop,
+}
+
+/// What a button or menu entry asks for, done once the bars are drawn.
+enum Press {
+    Command(Command),
+    UndoAi,
+    Find,
+    Help,
+    OnTop,
+    /// The selection's menu, below this point.
+    Edit(egui::Pos2),
+}
+
+/// The font and colors of the GTK editor.
+pub(super) fn style(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let family = fonts.families.entry(egui::FontFamily::Proportional);
+    let family = family.or_default();
+    for (n, (name, file)) in refdesk_text::CONTROLS.into_iter().enumerate() {
+        family.insert(n, name.into());
+        let data = egui::FontData::from_static(file);
+        fonts.font_data.insert(name.into(), data.into());
+    }
+    ctx.set_fonts(fonts);
+    let color = |hex: &str| Color32::from_hex(hex).unwrap_or(Color32::PLACEHOLDER);
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.all_styles_mut(|style| {
+        let v = &mut style.visuals;
+        v.panel_fill = color("#242629");
+        v.window_fill = v.panel_fill;
+        v.window_stroke.color = color("#45474a");
+        v.extreme_bg_color = color("#181a1f");
+        v.selection.bg_fill = color("#573b31");
+        v.selection.stroke.color = color("#fff2eb");
+        v.widgets.noninteractive.bg_stroke.color = color("#444548");
+        v.widgets.noninteractive.fg_stroke.color = color("#ccced0");
+        for (state, fill, ink) in [
+            (&mut v.widgets.inactive, "#36393d", "#e4e5e5"),
+            (&mut v.widgets.hovered, "#45484d", "#f4f4f1"),
+            (&mut v.widgets.active, "#50545a", "#ffffff"),
+            (&mut v.widgets.open, "#484b50", "#f4f4f1"),
+        ] {
+            state.weak_bg_fill = color(fill);
+            state.bg_fill = color(fill);
+            state.fg_stroke.color = color(ink);
+            state.corner_radius = 5.into();
+        }
+        style.spacing.item_spacing.x = 4.;
+    });
+}
+
+impl BoardApp {
+    pub(super) fn toolbar(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
+        let mut press = None;
+        let width = ui.available_width();
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            // As high as the pictures, so that all is on one line.
+            ui.spacing_mut().interact_size.y = 28.;
+            ui.horizontal(|ui| {
+                self.board_menu(ui, frame, width, &mut press);
+                if width >= 750. {
+                    ui.separator();
+                    self.history_buttons(ui, &mut press);
+                }
+                ui.separator();
+                let tool = self.widget.tools.tool();
+                for (of, name, keys) in TOOLS {
+                    let button = IconButton::new(Icon::Tool(of), name, keys);
+                    if ui.add(button.chosen(tool == of)).clicked() {
+                        press = Some(Press::Command(Command::Tool(of)));
+                    }
+                }
+                let crop = IconButton::new(Icon::Tool(Tool::Crop), "Crop", "C");
+                if ui.add(crop.chosen(tool == Tool::Crop)).clicked() {
+                    press = Some(Press::Command(Command::Crop));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let free = self.dialog.is_none() && self.leaving.is_none();
+                    let hint = platform::keys("Add images   Ctrl O");
+                    let add = match width >= 620. {
+                        true => egui::Button::new("Add images…"),
+                        false => egui::Button::new("+"),
+                    };
+                    if ui.add_enabled(free, add).on_hover_text(hint).clicked() {
+                        press = Some(Press::Command(Command::AddImages));
+                    }
+                    if width >= 620. {
+                        let export = IconButton::new(Icon::Export, "Export PNG", "Ctrl E");
+                        if ui
+                            .add_enabled(free && !self.files.exporting(), export)
+                            .clicked()
+                        {
+                            press = Some(Press::Command(Command::Export));
+                        }
+                    }
+                });
+            });
+        });
+        self.press(ui.ctx(), press);
+    }
+
+    fn history_buttons(&mut self, ui: &mut Ui, press: &mut Option<Press>) {
+        let board = lock(&self.board);
+        let (undo, redo, ai) = (board.can_undo(), board.can_redo(), board.can_undo_ai());
+        drop(board);
+        let button = IconButton::new(Icon::Undo, "Undo", "Ctrl Z");
+        if ui.add_enabled(undo, button).clicked() {
+            *press = Some(Press::Command(Command::Undo));
+        }
+        let button = IconButton::new(Icon::Redo, "Redo", "Ctrl Shift Z");
+        if ui.add_enabled(redo, button).clicked() {
+            *press = Some(Press::Command(Command::Redo));
+        }
+        if ai {
+            let hint = "Take back the AI's last change";
+            if ui.button("Undo AI").on_hover_text(hint).clicked() {
+                *press = Some(Press::UndoAi);
+            }
+        }
+    }
+
+    /// Everything the window can do with the board as a whole.
+    fn board_menu(
+        &mut self,
+        ui: &mut Ui,
+        frame: &eframe::Frame,
+        width: f32,
+        press: &mut Option<Press>,
+    ) {
+        let board = lock(&self.board);
+        let name = name_of(&board.root);
+        let (undo, redo, ai) = (board.can_undo(), board.can_redo(), board.can_undo_ai());
+        drop(board);
+        let name = name.strip_suffix(".refdesk").unwrap_or(&name);
+        // The spaces are the room for the mark drawn below.
+        let compact = width < 650.;
+        let shown = match name.chars().count() {
+            _ if compact => "      ".into(),
+            0..=24 => format!("{name}      "),
+            _ => format!("{}…      ", name.chars().take(23).collect::<String>()),
+        };
+        let free = self.dialog.is_none() && self.leaving.is_none();
+        let other = free && self.opening.is_none();
+        let menu = ui.menu_button(RichText::new(shown).strong(), |ui| {
+            ui.set_min_width(230.);
+            let mut entry = |ui: &mut Ui, on, name: &str, keys: &str, what| {
+                let button = egui::Button::new(name).shortcut_text(platform::keys(keys));
+                if ui.add_enabled(on, button).clicked() {
+                    *press = Some(what);
+                }
+            };
+            for (on, name, keys, command) in [
+                (other, "New…", "Ctrl Shift N", Command::New),
+                (other, "Open…", "Ctrl Shift O", Command::Open),
+                (true, "Save", "Ctrl S", Command::Save),
+                (free, "Save as…", "Ctrl Shift S", Command::SaveAs),
+            ] {
+                entry(ui, on, name, keys, Press::Command(command));
+            }
+            ui.separator();
+            for (on, name, keys, command) in [
+                (free, "Add images…", "Ctrl O", Command::AddImages),
+                (free, "Add folder…", "Ctrl I", Command::AddFolder),
+                (
+                    free && !self.files.exporting(),
+                    "Export PNG…",
+                    "Ctrl E",
+                    Command::Export,
+                ),
+            ] {
+                entry(ui, on, name, keys, Press::Command(command));
+            }
+            ui.separator();
+            for (on, name, keys, command) in [
+                (undo, "Undo", "Ctrl Z", Command::Undo),
+                (redo, "Redo", "Ctrl Shift Z", Command::Redo),
+                (true, "Select all", "Ctrl A", Command::SelectAll),
+            ] {
+                entry(ui, on, name, keys, Press::Command(command));
+            }
+            entry(ui, ai, "Undo the AI's last change", "", Press::UndoAi);
+            entry(ui, true, "Find…", "Ctrl F", Press::Find);
+            ui.separator();
+            // Read once each time the menu opens, as the desktop can change it.
+            let state = *self
+                .on_top
+                .seen
+                .get_or_insert_with(|| pin::state(frame, self.on_top.wanted));
+            let state = match state {
+                Some(true) => "On",
+                Some(false) => "Off",
+                None => "How to…",
+            };
+            entry(ui, true, "Always on top", state, Press::OnTop);
+            entry(ui, true, "Keyboard shortcuts", "?", Press::Help);
+        });
+        if menu.inner.is_none() {
+            self.on_top.seen = None;
+        }
+        let ink = ui.style().interact(&menu.response).fg_stroke.color;
+        let rect = menu.response.rect;
+        if compact {
+            for y in [-5., 0., 5.] {
+                let ends = [-6., 6.].map(|x| rect.center() + egui::vec2(x, y));
+                ui.painter().line_segment(ends, (1.5, ink));
+            }
+        } else {
+            let tip = rect.right_center() + egui::vec2(-12., 2.);
+            let points = [[-4., -4.], [0., 0.], [4., -4.]].map(|p| tip + p.into());
+            ui.painter().line(points.to_vec(), (1.5, ink));
+        }
+        // The board's name does not say that there is a menu.
+        ui.ctx()
+            .accesskit_node_builder(menu.response.id, |node| node.set_label("Board menu"));
+    }
+
+    fn press(&mut self, ctx: &egui::Context, press: Option<Press>) {
+        match press {
+            None => return,
+            Some(Press::Command(command)) => self.command(command),
+            Some(Press::UndoAi) => {
+                self.widget.end_crop();
+                if let Err(e) = lock(&self.board).undo_ai() {
+                    self.error = Some(format!("{e:#}"));
+                }
+            }
+            Some(Press::Find) => self.find(),
+            Some(Press::Help) => self.help = Some(Help::Shortcuts),
+            Some(Press::OnTop) => match self.on_top.seen.take().flatten() {
+                Some(on) => {
+                    use egui::viewport::WindowLevel;
+                    self.on_top.wanted = !on;
+                    let level = match on {
+                        true => WindowLevel::Normal,
+                        false => WindowLevel::AlwaysOnTop,
+                    };
+                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+                    self.on_top.check = Some(ctx.input(|i| i.time) + 0.5);
+                }
+                None => self.help = Some(Help::OnTop),
+            },
+            Some(Press::Edit(at)) => {
+                if !lock(&self.board).selection.is_empty() {
+                    self.menu.show_at(at);
+                    self.widget.tools.set_tool(Tool::Select);
+                }
+            }
+        }
+        // Part of the window has been drawn as it was.
+        ctx.request_repaint();
+    }
+
+    /// A desktop that ignored the wish to be on top gets explained instead.
+    pub(super) fn check_on_top(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(at) = self.on_top.check else {
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        if now < at {
+            ctx.request_repaint_after(Duration::from_secs_f64(at - now));
+            return;
+        }
+        self.on_top.check = None;
+        if pin::state(frame, self.on_top.wanted) != Some(self.on_top.wanted) {
+            self.help = Some(Help::OnTop);
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn status_bar(&mut self, ui: &mut Ui) {
+        let mut press = None;
+        let width = ui.available_width();
+        egui::Panel::bottom("status").show(ui, |ui| {
+            let said = lock(&self.say).clone();
+            if let Some(error) = &self.error {
+                ui.colored_label(Color32::LIGHT_RED, error);
+            }
+            if !said.is_empty() {
+                ui.label(said);
+            }
+            ui.spacing_mut().interact_size.y = 28.;
+            let wide = width >= 1000.;
+            // Too narrow for the inks beside the buttons: they take the place
+            // of the message.
+            let inks_above = width < 620. && self.palette_shown();
+            if inks_above {
+                ui.horizontal(|ui| self.palette(ui));
+            } else if !wide {
+                ui.horizontal(|ui| self.ask_ai(ui));
+            }
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.view_buttons(ui, &mut press);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        self.status(ui, wide, !inks_above);
+                    });
+                });
+            });
+        });
+        self.press(ui.ctx(), press);
+    }
+
+    /// From right to left.
+    fn view_buttons(&mut self, ui: &mut Ui, press: &mut Option<Press>) {
+        let mut command = None;
+        if ui
+            .add(IconButton::new(Icon::Help, "Keyboard shortcuts", "?"))
+            .clicked()
+        {
+            *press = Some(Press::Help);
+        }
+        ui.separator();
+        if ui
+            .add(IconButton::new(Icon::Fit, "Frame all", "F"))
+            .clicked()
+        {
+            command = Some(Command::Fit);
+        }
+        if ui
+            .add(IconButton::new(Icon::Plus, "Zoom in", "+"))
+            .clicked()
+        {
+            command = Some(Command::ZoomIn);
+        }
+        let zoom = lock(&self.board).doc.view.zoom * 100.;
+        let zoom = match zoom < 1. {
+            true => format!("{zoom:.1}%"),
+            false => format!("{zoom:.0}%"),
+        };
+        let button = egui::Button::new(RichText::new(zoom).size(12.)).frame(false);
+        // As wide for every zoom, so that the buttons around it stay put.
+        if ui
+            .add_sized([46., 28.], button)
+            .on_hover_text("Zoom to 100%   1")
+            .clicked()
+        {
+            command = Some(Command::Actual);
+        }
+        if ui
+            .add(IconButton::new(Icon::Minus, "Zoom out", "−"))
+            .clicked()
+        {
+            command = Some(Command::ZoomOut);
+        }
+        ui.separator();
+        let grid = IconButton::new(Icon::Grid, "Grid", "G").chosen(self.widget.grid);
+        if ui.add(grid).clicked() {
+            command = Some(Command::Grid);
+        }
+        let gray = IconButton::new(Icon::Gray, "Grayscale", "Shift G").chosen(self.widget.gray);
+        if ui.add(gray).clicked() {
+            command = Some(Command::Gray);
+        }
+        let cropping = self.widget.tools.tool() == Tool::Crop;
+        let edit = ui.add_enabled(!cropping, egui::Button::new("Edit"));
+        let at = edit.rect.left_top();
+        if edit.on_hover_text("Edit the selection").clicked() {
+            // The menu keeps itself on the screen.
+            *press = Some(Press::Edit(at));
+        }
+        if let Some(command) = command {
+            *press = Some(Press::Command(command));
+        }
+    }
+
+    /// Whether the tool in use draws in the ink and size of the palette.
+    fn palette_shown(&self) -> bool {
+        let tool = self.widget.tools.tool();
+        !self.widget.editing() && matches!(tool, Tool::Pen | Tool::Arrow | Tool::Rect | Tool::Note)
+    }
+
+    /// The `inks` of a tool that draws, or else what is going on, and the
+    /// message to the AI if there is room to `ask`.
+    fn status(&mut self, ui: &mut Ui, ask: bool, inks: bool) {
+        let mut find = false;
+        if self.palette_shown() && inks {
+            self.palette(ui);
+        } else {
+            let button = IconButton::new(Icon::Find, "Find", "Ctrl F");
+            find = ui.add(button).clicked();
+            if self.slow_to_load(ui.ctx()) {
+                ui.add(egui::Spinner::new().size(14.))
+                    .on_hover_text("Loading pictures…");
+            }
+            let line = self.status_line();
+            // Leaves room for the message field.
+            let room = ui.available_width() - if ask { 350. } else { 0. };
+            let text = egui::Label::new(RichText::new(line).size(12.)).truncate();
+            ui.scope(|ui| {
+                ui.set_max_width(room.max(0.));
+                ui.add(text);
+            });
+        }
+        self.busy(ui);
+        if ask {
+            ui.separator();
+            self.ask_ai(ui);
+        }
+        if find {
+            self.find();
+        }
+    }
+
+    fn palette(&mut self, ui: &mut Ui) {
+        let tools = &mut self.widget.tools;
+        for (color, name) in INKS {
+            if swatch(ui, color, name, tools.color == color).clicked() {
+                tools.color = color.into();
+            }
+        }
+        let mut picked = Color32::from_hex(&tools.color).unwrap_or(Color32::WHITE);
+        let alpha = egui::color_picker::Alpha::Opaque;
+        if egui::color_picker::color_edit_button_srgba(ui, &mut picked, alpha)
+            .on_hover_text("Another color")
+            .changed()
+        {
+            tools.color = format!("#{:02x}{:02x}{:02x}", picked.r(), picked.g(), picked.b());
+        }
+        let size = tools.weight;
+        // For a note the size is that of its letters.
+        let shown = match tools.tool() {
+            Tool::Note => size * 2. + 12.,
+            _ => size,
+        };
+        let button = ui.button(format!("{shown} px"));
+        if button.on_hover_text("Cycle size").clicked() {
+            tools.weight = match size as i32 {
+                1 => 3.,
+                3 => 6.,
+                6 => 10.,
+                _ => 1.,
+            };
+        }
+    }
+
+    /// Whether pictures have been on their way for longer than a blink.
+    fn slow_to_load(&mut self, ctx: &egui::Context) -> bool {
+        if !self.widget.loading() {
+            self.loading_since = None;
+            return false;
+        }
+        let now = ctx.input(|i| i.time);
+        now - *self.loading_since.get_or_insert(now) >= 0.25
+    }
+
+    /// What can be done now, or what is selected.
+    fn status_line(&self) -> String {
+        if self.widget.editing() {
+            return platform::keys("Ctrl+Enter saves · Esc cancels");
+        }
+        match self.widget.tools.tool() {
+            Tool::Crop => return "Drag the edges · Enter to crop · Esc to cancel".into(),
+            Tool::Eraser => return "Erase whole strokes, rectangles or arrows".into(),
+            Tool::Picker => return "Click to pick the original color".into(),
+            _ => {}
+        }
+        let board = lock(&self.board);
+        match (&board.selection[..], board.doc.items.len()) {
+            (_, 0) => "Space + drag to pan · Scroll to zoom".into(),
+            (&[id], n) => picture_line(&board, id).unwrap_or_else(|| count(n)),
+            ([], n) => count(n),
+            (several, _) => format!("{} selected", several.len()),
+        }
+    }
+
+    /// Nothing on the board yet: say how to begin.
+    pub(super) fn welcome(&self, ui: &Ui) {
+        if self.hidden || self.widget.busy() || self.widget.editing() {
+            return;
+        }
+        if !lock(&self.board).doc.items.is_empty() {
+            return;
+        }
+        let center = self.widget.rect().center();
+        let hint = platform::keys("Paste with Ctrl+V, or press P to sketch");
+        for (y, text, size, ink) in [
+            (-14., "Drop images or a board here", 22., "#ecece9"),
+            (18., &hint, 14., "#b0b3b8"),
+        ] {
+            ui.painter().text(
+                center + egui::vec2(0., y),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(size),
+                Color32::from_hex(ink).unwrap_or(Color32::WHITE),
+            );
+        }
+    }
+
+    /// `?` opens the list of shortcuts.
+    pub(super) fn help_key(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Questionmark)) {
+            self.help = Some(Help::Shortcuts);
+        }
+    }
+
+    pub(super) fn help_dialog(&mut self, ctx: &egui::Context) {
+        let Some(help) = self.help else {
+            return;
+        };
+        let shown = egui::Modal::new(egui::Id::unique("help")).show(ctx, |ui| {
+            let mut close = false;
+            match help {
+                Help::Shortcuts => {
+                    ui.heading("Keyboard shortcuts");
+                    ui.add_space(8.);
+                    let height = ui.ctx().content_rect().height() - 140.;
+                    egui::ScrollArea::vertical()
+                        .max_height(height)
+                        .show(ui, |ui| {
+                            egui::Grid::new("shortcuts")
+                                .num_columns(2)
+                                .spacing([32., 6.])
+                                .show(ui, |ui| {
+                                    for (name, keys) in SHORTCUTS {
+                                        ui.label(name);
+                                        ui.weak(platform::keys(keys));
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
+                Help::OnTop => {
+                    ui.set_max_width(380.);
+                    ui.heading("Always on top");
+                    ui.add_space(8.);
+                    ui.label(pin::help());
+                }
+            }
+            ui.add_space(8.);
+            close |= ui.button("Close").clicked();
+            close
+        });
+        if shown.inner || shown.should_close() {
+            self.help = None;
+            ctx.request_repaint();
+        }
+    }
+
+    /// What `command` asks the person for, if it is about files.
+    pub(super) fn wanted(&self, command: Command) -> Option<(Asked, Pick)> {
+        let storage = || lock(&self.board).storage.clone();
+        Some(match command {
+            Command::New => (Asked::New, Pick::New),
+            Command::Open => (Asked::Open, Pick::Board),
+            Command::SaveAs => (Asked::SaveAs(storage()), Pick::SaveAs),
+            Command::AddImages => (Asked::Add, Pick::Files),
+            Command::AddFolder => (Asked::Folder, Pick::Folder),
+            Command::Export if !self.files.exporting() => (Asked::Export(storage()), Pick::Export),
+            _ => return None,
+        })
+    }
+}
+
+fn count(items: usize) -> String {
+    match items {
+        1 => "1 item".into(),
+        n => format!("{n} items"),
+    }
+}
+
+/// Where a picture came from and its size.
+fn picture_line(board: &Board, id: u64) -> Option<String> {
+    let Shape::Image(picture) = &board.get(id)?.shape else {
+        return None;
+    };
+    let from = picture.source.as_ref().unwrap_or(&picture.name);
+    Some(match picture.pixels {
+        Some([w, h]) => format!("{from} · {w} × {h} px"),
+        None => from.clone(),
+    })
+}
+
+/// Always on top, as far as we know.
+#[derive(Default)]
+pub(super) struct OnTop {
+    /// What was asked for last.
+    wanted: bool,
+    /// What the desktop said when the menu was opened.
+    seen: Option<Option<bool>>,
+    /// When to look whether the desktop did it, in egui's time.
+    check: Option<f64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{SETTLES, board};
+    use super::*;
+    use egui::{Key, Modifiers, accesskit::Role, vec2};
+    use egui_kittest::{Harness, kittest::NodeT, kittest::Queryable};
+
+    type Window = Harness<'static, BoardApp>;
+
+    /// The folder comes first, so that it goes last: the server waits for its
+    /// socket when the window closes.
+    fn window(width: f32) -> (tempfile::TempDir, Window) {
+        let (board, dir) = board();
+        let socket = dir.path().join("live.sock");
+        let mut h = Harness::builder()
+            .with_size(vec2(width, 700.))
+            .with_max_steps(SETTLES)
+            .build_eframe(|_| BoardApp::with_socket(board, &socket));
+        h.run();
+        (dir, h)
+    }
+
+    fn shows(h: &Window, part: &str) -> bool {
+        h.query_all_by_label_contains(part).next().is_some()
+    }
+
+    fn click(h: &mut Window, name: &str) {
+        h.get_by_label(name).click();
+        h.run();
+    }
+
+    fn pick(h: &mut Window, entry: &str) {
+        click(h, "Board menu");
+        h.get_by_label_contains(entry).click();
+        h.run();
+    }
+
+    #[test]
+    fn no_button_is_out_of_reach_or_on_another_at_any_width() {
+        for width in [360., 500., 620., 749., 750., 999., 1000., 1280., 1920.] {
+            for tool in [Tool::Select, Tool::Pen] {
+                let (_dir, mut h) = window(width);
+                h.state_mut().widget.tools.set_tool(tool);
+                h.run();
+                let screen = h.ctx.content_rect();
+                let buttons: Vec<_> = h
+                    .query_all_by_role(Role::Button)
+                    .map(|b| (b.accesskit_node().label().unwrap_or_default(), b.rect()))
+                    .collect();
+                assert!(buttons.len() > 15, "{buttons:?}");
+                for (n, (name, rect)) in buttons.iter().enumerate() {
+                    assert!(
+                        screen.contains_rect(*rect),
+                        "{name} at {rect} of {width}, {tool:?}"
+                    );
+                    for (other, at) in &buttons[..n] {
+                        let shared = rect.shrink(1.).intersect(at.shrink(1.));
+                        assert!(
+                            !shared.is_positive(),
+                            "{name} is on {other} at {width}, {tool:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_board_menu_undoes_redoes_and_selects() {
+        let (_dir, mut h) = window(1280.);
+        let count = |h: &Window| lock(&h.state().board).doc.items.len();
+        pick(&mut h, "Select all");
+        assert_eq!(lock(&h.state().board).selection.len(), 3);
+        h.key_press(Key::Delete);
+        h.run();
+        assert_eq!(count(&h), 0);
+        pick(&mut h, "Undo Ctrl Z");
+        assert_eq!(count(&h), 3);
+        pick(&mut h, "Redo Ctrl Shift Z");
+        assert_eq!(count(&h), 0);
+    }
+
+    #[test]
+    fn the_shortcuts_open_with_a_key_and_take_the_others() {
+        let (_dir, mut h) = window(1280.);
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Questionmark);
+        h.run();
+        assert!(shows(&h, "Tidy selection into rows"));
+        h.key_press(Key::P);
+        h.run();
+        assert_eq!(h.state().widget.tools.tool(), Tool::Select);
+        h.key_press(Key::Escape);
+        h.run();
+        assert!(!shows(&h, "Tidy selection into rows"));
+        // Typed into the message it is a question mark.
+        h.state_mut().ask = "Why".into();
+        let field = super::super::ask_field();
+        h.ctx.memory_mut(|m| m.request_focus(field));
+        h.run();
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Questionmark);
+        h.run();
+        assert!(!shows(&h, "Tidy selection into rows"));
+        assert!(h.state().help.is_none());
+    }
+
+    /// The harness has no real window, as under native Wayland on Linux.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_desktop_that_does_not_offer_it_gets_always_on_top_explained() {
+        let (_dir, mut h) = window(1280.);
+        pick(&mut h, "Always on top");
+        assert!(shows(&h, pin::help()));
+        click(&mut h, "Close");
+        assert!(!shows(&h, pin::help()));
+    }
+
+    #[test]
+    fn the_status_says_what_can_be_done_and_what_is_selected() {
+        let (_dir, mut h) = window(1280.);
+        assert!(shows(&h, "3 items"));
+        lock(&h.state().board).selection = vec![1, 2];
+        h.run();
+        assert!(shows(&h, "2 selected"));
+        click(&mut h, "Eraser");
+        assert!(shows(&h, "Erase whole strokes"));
+        click(&mut h, "Color picker");
+        assert!(shows(&h, "Click to pick"));
+        click(&mut h, "Pen");
+        click(&mut h, "Mint");
+        assert_eq!(h.state().widget.tools.color, "#8ae0b4");
+    }
+
+    #[test]
+    fn the_buttons_below_change_how_the_board_is_seen() {
+        let (_dir, mut h) = window(1280.);
+        click(&mut h, "Grid");
+        click(&mut h, "Grayscale");
+        assert!(h.state().widget.grid && h.state().widget.gray);
+        lock(&h.state().board).doc.view.zoom = 0.5;
+        h.run();
+        click(&mut h, "50%");
+        assert_eq!(lock(&h.state().board).doc.view.zoom, 1.);
+        click(&mut h, "Zoom in");
+        assert!(lock(&h.state().board).doc.view.zoom > 1.);
+    }
+}

@@ -575,7 +575,11 @@ fn opening_happens_away_from_the_window() {
         Ok((board, left))
     });
     w.choose_file(next.path().to_owned());
-    w.click("Open…");
+    w.click("Board menu");
+    w.step();
+    let open = w.h.get_by_label_contains("Open…");
+    open.click();
+    w.step();
     w.until("the dialog", |w| w.h.state().opening.is_some());
     w.step();
     assert!(w.shows("Opening "));

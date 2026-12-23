@@ -239,6 +239,13 @@ impl BoardWidget {
         self.navigation.forget();
     }
 
+    /// Whether pictures or notes are still on their way to the screen.
+    pub fn loading(&self) -> bool {
+        lock(&self.canvas)
+            .as_ref()
+            .is_some_and(|canvas| canvas.stats().loading > 0)
+    }
+
     /// Whether a button is down on the board.
     pub fn busy(&self) -> bool {
         self.tools.held().is_some()
@@ -270,6 +277,7 @@ impl BoardWidget {
                 | Command::StepImage(_)
                 | Command::Return
                 | Command::Save
+                | Command::SaveAs
         );
         let about_crop = matches!(command, Command::Enter | Command::Crop | Command::Escape);
         if !looking && !about_crop && !self.busy() {

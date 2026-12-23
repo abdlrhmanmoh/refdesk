@@ -9,7 +9,7 @@ mod format;
 mod layout;
 mod raster;
 
-pub use fonts::{needs_system_fonts, preload_system_fonts, system_fonts_ready};
+pub use fonts::{CONTROLS, needs_system_fonts, preload_system_fonts, system_fonts_ready};
 pub use format::Mark;
 pub use layout::{Glyph, Layout, Line, Run};
 pub use raster::{Command, GlyphImage, Raster};

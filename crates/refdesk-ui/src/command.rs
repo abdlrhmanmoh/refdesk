@@ -37,6 +37,7 @@ pub enum Command {
     Return,
     Grid,
     Gray,
+    New,
     Open,
     SaveAs,
     AddImages,
@@ -100,6 +101,7 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
             (Command::Return, alt && i.key_pressed(Key::ArrowLeft)),
             (Command::Grid, plain && !shift && i.key_pressed(Key::G)),
             (Command::Gray, plain && shift && i.key_pressed(Key::G)),
+            (Command::New, command && shift && i.key_pressed(Key::N)),
             (Command::Open, command && shift && i.key_pressed(Key::O)),
             (Command::SaveAs, command && shift && i.key_pressed(Key::S)),
             (

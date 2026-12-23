@@ -14,6 +14,9 @@ const FILES: [&[u8]; 4] = [
     include_bytes!("../fonts/IBMPlexSansArabic-SemiBold.ttf"),
 ];
 
+/// The regular fonts by name, for the controls of a window to be written in.
+pub const CONTROLS: [(&str, &[u8]); 2] = [(SANS, FILES[0]), (ARABIC, FILES[2])];
+
 /// Text that the bundled fonts cover never looks at system fonts, so it is the
 /// same on every computer and nothing is scanned for it.
 static BUNDLED: LazyLock<Mutex<FontSystem>> = LazyLock::new(|| Mutex::new(load(false)));
