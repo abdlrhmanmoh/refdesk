@@ -1,9 +1,10 @@
 //! What the window must not do itself. Dialogs and file work run on threads of
 //! their own, which wake the window when they are done.
 
+use super::files;
 use crate::{convert::LeftOut, dialog, host::Wake};
 use anyhow::Result;
-use refdesk_core::{Item, Pt, document::Document};
+use refdesk_core::{Item, Pt, Shape, document::Document};
 use refdesk_engine::{archive, archive::Storage, assets, board::Board, platform};
 use std::{
     future::Future,
@@ -63,6 +64,14 @@ pub enum Pick {
     Files,
     /// Where to save a copy.
     Copy { folder: PathBuf, name: String },
+    /// Where to make a new board.
+    New,
+    /// Where to write the board under a new name.
+    SaveAs,
+    /// A folder of pictures to add.
+    Folder,
+    /// Where to export the board as a picture.
+    Export,
 }
 
 /// The system's dialog. It is made here, on the window's thread, as some
@@ -98,21 +107,42 @@ pub fn system_dialog(pick: Pick) -> Picking {
                 files.iter().map(|f| f.path().to_owned()).collect()
             })
         }
-        Pick::Copy { folder, name } => {
-            let dialog = rfd::AsyncFileDialog::new()
-                .add_filter("Refdesk board", &["refdesk"])
-                .set_directory(folder)
-                .set_file_name(name)
-                .save_file();
-            Box::pin(async move {
-                dialog
-                    .await
-                    .map(|f| f.path().to_owned())
-                    .into_iter()
-                    .collect()
-            })
-        }
+        Pick::Copy { folder, name } => one(board_to_save()
+            .set_directory(folder)
+            .set_file_name(name)
+            .save_file()),
+        Pick::New => one(board_to_save()
+            .set_title("New board")
+            .set_file_name("Study.refdesk")
+            .save_file()),
+        Pick::SaveAs => one(board_to_save()
+            .set_title("Save board as")
+            .set_file_name("Study.refdesk")
+            .save_file()),
+        Pick::Folder => one(rfd::AsyncFileDialog::new()
+            .set_title("Add a folder of images")
+            .pick_folder()),
+        Pick::Export => one(rfd::AsyncFileDialog::new()
+            .set_title("Export PNG")
+            .add_filter("PNG picture", &["png"])
+            .set_file_name("refdesk.png")
+            .save_file()),
     }
+}
+
+fn board_to_save() -> rfd::AsyncFileDialog {
+    rfd::AsyncFileDialog::new().add_filter("Refdesk board", &["refdesk"])
+}
+
+/// A dialog that ends with one file or none.
+fn one(dialog: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static) -> Picking {
+    Box::pin(async move {
+        dialog
+            .await
+            .map(|f| f.path().to_owned())
+            .into_iter()
+            .collect()
+    })
 }
 
 /// Wait for a future on this thread, which has nothing else to do.
@@ -165,15 +195,21 @@ pub fn open(path: &Path, current: &Path, opener: &Opener) -> Opened {
 }
 
 /// What a batch of files came to.
+#[derive(Default)]
 pub struct Added {
     pub items: Vec<Item>,
     /// File names, each with why it could not be added.
     pub failed: Vec<String>,
+    /// Pictures were looked for in a folder.
+    pub folder: bool,
+    /// What was dropped turned out to be a board folder, to be opened.
+    pub board: Option<PathBuf>,
 }
 
 /// Files being read for one board, away from the window.
 pub struct Adding {
-    pub total: usize,
+    /// Files in the batch; known better once folders have been gone through.
+    pub total: Arc<AtomicUsize>,
     pub done: Arc<AtomicUsize>,
     /// Set when the items are no longer wanted.
     pub cancel: Arc<AtomicBool>,
@@ -192,18 +228,29 @@ impl Adding {
         storage: Storage,
         paths: Vec<PathBuf>,
         at: Pt,
+        dropped: bool,
     ) -> Self {
-        let total = paths.len();
+        let total = Arc::new(AtomicUsize::new(paths.len()));
+        let found_total = total.clone();
         let done = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (count, unwanted, files) = (done.clone(), cancel.clone(), storage.clone());
         let progress = wake.clone();
         let task = Task::start(wake, move || {
-            let mut added = Added {
-                items: Vec::new(),
-                failed: Vec::new(),
-            };
-            for path in &paths {
+            let mut added = Added::default();
+            // As in GTK, a board folder dropped on its own is a board.
+            if dropped
+                && let [one] = &paths[..]
+                && one.join("board.json").is_file()
+            {
+                added.board = Some(one.clone());
+                return added;
+            }
+            let found = files::find(&paths, &unwanted);
+            (added.failed, added.folder) = (found.failed, found.folder);
+            found_total.store(found.files.len(), Ordering::SeqCst);
+            progress.now();
+            for (path, place) in &found.files {
                 if unwanted.load(Ordering::SeqCst) {
                     break;
                 }
@@ -211,7 +258,14 @@ impl Adding {
                 let name = name.to_string_lossy();
                 // Files are untrusted; a decoder that panics costs one file.
                 match catch_unwind(AssertUnwindSafe(|| importer(&files, path))) {
-                    Ok(Ok(items)) => added.items.extend(items),
+                    Ok(Ok(mut items)) => {
+                        if let [item] = &mut items[..]
+                            && let Shape::Image(picture) = &mut item.shape
+                        {
+                            picture.source.clone_from(place);
+                        }
+                        added.items.extend(items);
+                    }
                     Ok(Err(e)) => added.failed.push(format!("{name} ({e:#})")),
                     Err(_) => added.failed.push(format!("{name} (it could not be read)")),
                 }
@@ -237,8 +291,9 @@ impl Adding {
 
     /// Such as "Adding 3 of 12".
     pub fn progress(&self) -> String {
-        let at = (self.done.load(Ordering::SeqCst) + 1).min(self.total);
-        format!("Adding {at} of {}", self.total)
+        let total = self.total.load(Ordering::SeqCst);
+        let at = (self.done.load(Ordering::SeqCst) + 1).min(total);
+        format!("Adding {at} of {total}")
     }
 }
 

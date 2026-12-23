@@ -75,7 +75,7 @@ fn main() -> Result<()> {
         }
         Some("-h" | "--help") => {
             println!(
-                "refdesk                         Open the shared window
+                "refdesk                         Open the last board, or Workspace.refdesk
 refdesk NAME.refdesk            Open a portable file, a board folder or board.json
 refdesk NAME.pur                Convert a PureRef board to NAME.refdesk and open it
 
@@ -265,31 +265,33 @@ fn explain(x11: bool, message: &str) -> bool {
 /// window takes over the live socket.
 type MakeApp = Box<dyn FnOnce() -> Box<dyn eframe::App>>;
 
-/// The window of the board at `path`, or of the shared board, with its title.
+/// The window of the board at `path`, or of the last one, with its title.
 /// An error comes with what to tell the person.
 fn board_window(path: Option<PathBuf>) -> Result<(MakeApp, String), (String, anyhow::Error)> {
-    let path = match path {
-        Some(p) => p,
-        None => {
-            // The one board that is made on demand.
-            let shared = data_dir().join("shared");
-            fs::create_dir_all(&shared).map_err(|e| {
-                let e = anyhow::Error::new(e);
-                (dialog::open_message(&shared, &e), e)
-            })?;
-            shared
+    let home = data_dir();
+    let (board, notices) = match path {
+        Some(path) => {
+            let (board, left_out) =
+                open_board_reporting(&path).map_err(|e| (dialog::open_message(&path, &e), e))?;
+            let mut notices: Vec<String> = left_out.sentence().into_iter().collect();
+            // The next start that names no board comes back to this one.
+            if let Err(e) = ui::remember(&home, &board.root) {
+                notices.push(format!(
+                    "Refdesk could not note that this board was opened last: {e:#}"
+                ));
+            }
+            (board, notices)
         }
+        None => ui::startup(&home)?,
     };
-    let (board, left_out) =
-        open_board_reporting(&path).map_err(|e| (dialog::open_message(&path, &e), e))?;
-    let title = path
+    let title = board
+        .root
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Refdesk".into());
     // Kept until the process ends: as long as the window and its socket.
     std::mem::forget(lock::window(&data_dir()));
-    let make: MakeApp =
-        Box::new(move || Box::new(ui::BoardApp::with_notice(board, left_out.sentence())));
+    let make: MakeApp = Box::new(move || Box::new(ui::BoardApp::with_notice(board, notices)));
     Ok((make, format!("Refdesk — {title}")))
 }
 

@@ -33,6 +33,11 @@ pub enum Command {
     Return,
     Grid,
     Gray,
+    Open,
+    SaveAs,
+    AddImages,
+    AddFolder,
+    Export,
 }
 
 /// The commands pressed this frame; none while `typing` in a text field.
@@ -61,7 +66,7 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
                 Command::Delete,
                 i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
             ),
-            (Command::Save, command && i.key_pressed(Key::S)),
+            (Command::Save, command && !shift && i.key_pressed(Key::S)),
             (Command::Fit, plain && !shift && i.key_pressed(Key::F)),
             (
                 Command::FocusSelection,
@@ -87,6 +92,14 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
             (Command::Return, alt && i.key_pressed(Key::ArrowLeft)),
             (Command::Grid, plain && !shift && i.key_pressed(Key::G)),
             (Command::Gray, plain && shift && i.key_pressed(Key::G)),
+            (Command::Open, command && shift && i.key_pressed(Key::O)),
+            (Command::SaveAs, command && shift && i.key_pressed(Key::S)),
+            (
+                Command::AddImages,
+                command && !shift && i.key_pressed(Key::O),
+            ),
+            (Command::AddFolder, command && i.key_pressed(Key::I)),
+            (Command::Export, command && i.key_pressed(Key::E)),
         ]
         .into_iter()
         .filter_map(|(c, pressed)| pressed.then_some(c))

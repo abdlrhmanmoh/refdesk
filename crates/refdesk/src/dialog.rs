@@ -11,14 +11,10 @@ use std::{ffi::OsString, fs, io, path::Path};
 
 /// For a board that could not be opened.
 pub fn open_message(path: &Path, error: &anyhow::Error) -> String {
-    let name = if path == refdesk_engine::data_dir().join("shared") {
-        "The shared board".to_owned()
-    } else {
-        path.file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy()
-            .into_owned()
-    };
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
     match error.downcast_ref::<Refused>() {
         Some(Refused::Exists(dest)) => {
             let dest = dest.file_name().unwrap_or_default().to_string_lossy();
@@ -281,9 +277,9 @@ mod tests {
         assert!(message(io::ErrorKind::PermissionDenied).starts_with("Refdesk is not allowed"));
         assert!(message(io::ErrorKind::StorageFull).starts_with("There is not enough disk space"));
         assert!(message(io::ErrorKind::TimedOut).starts_with("Refdesk could not read or write"));
-        let shared = refdesk_engine::data_dir().join("shared");
+        let default = Path::new("data/Workspace.refdesk");
         let locked = anyhow::anyhow!("Project is already open or locked: x");
-        assert!(open_message(&shared, &locked).starts_with("The shared board is already open"));
+        assert!(open_message(default, &locked).starts_with("Workspace.refdesk is already open"));
     }
 
     #[test]

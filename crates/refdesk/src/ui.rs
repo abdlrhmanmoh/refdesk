@@ -27,13 +27,17 @@ use std::{
 
 mod actions;
 mod clipboard;
+mod files;
 #[cfg(test)]
 mod flows;
 mod jobs;
 mod menu;
 
+pub use files::{remember, startup};
+
 use actions::Action;
 use clipboard::Clipboard;
+use files::Files;
 use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Task, block_on};
 use menu::Menu;
 
@@ -138,13 +142,15 @@ pub struct BoardApp {
     hidden: bool,
     adding: Option<Adding>,
     /// Files waiting for the ones before them, each batch with its board and
-    /// place.
-    queued: VecDeque<(Vec<PathBuf>, Storage, Pt)>,
+    /// place, and whether it was dropped.
+    queued: VecDeque<(Vec<PathBuf>, Storage, Pt, bool)>,
     copying: Option<(u64, Task<Result<PathBuf, String>>)>,
     /// Copied items and pasted pictures, through the system clipboard.
     clipboard: Clipboard,
     /// The right-click menu of the selection.
     menu: Menu,
+    /// The last board, and a picture being exported.
+    files: Files,
     leaving: Option<Leaving>,
     may_close: bool,
     /// The server's end, for tests to call as several AIs at once.
@@ -159,6 +165,11 @@ enum Asked {
     Add,
     /// A copy of the board with these files.
     Copy(Storage),
+    New,
+    Folder,
+    /// The board with these files under a new name, or as a picture.
+    SaveAs(Storage),
+    Export(Storage),
 }
 
 /// One line for the person, until they dismiss it.
@@ -174,6 +185,13 @@ enum Leaving {
     Close,
     /// For another board, and what converting it left out.
     Open(Box<Board>, Option<String>),
+    /// For the same board under a new name, once that is written. `close` is
+    /// set when the window was asked to close meanwhile.
+    SaveAs {
+        path: PathBuf,
+        task: Option<Task<Opened>>,
+        close: bool,
+    },
 }
 
 /// What the person answers while a board is being left or cannot be saved.
@@ -240,10 +258,12 @@ fn discard_elsewhere(storage: Storage, items: Vec<Item>) {
 }
 
 impl BoardApp {
-    /// `notice` is told to the person, such as what a conversion left out.
-    pub fn with_notice(board: Board, notice: Option<String>) -> Self {
-        let mut app = Self::with_socket(board, &data_dir().join("ipc").join("live.sock"));
-        app.notices.extend(notice.map(Notice::Text));
+    /// `notices` are told to the person, such as what a conversion left out.
+    pub fn with_notice(board: Board, notices: Vec<String>) -> Self {
+        let home = data_dir();
+        let mut app = Self::with_socket(board, &home.join("ipc").join("live.sock"));
+        app.note_boards_in(home);
+        app.notices.extend(notices.into_iter().map(Notice::Text));
         app
     }
 
@@ -310,6 +330,7 @@ impl BoardApp {
             copying: None,
             clipboard: Clipboard::default(),
             menu: Menu::default(),
+            files: Files::default(),
             leaving: None,
             may_close: false,
             #[cfg(test)]
@@ -362,8 +383,11 @@ impl BoardApp {
         };
         match asked {
             Asked::Open => self.open(first),
-            Asked::Add => self.add(files),
+            Asked::Add | Asked::Folder => self.add(files, false),
             Asked::Copy(storage) => self.write_copy(storage, first),
+            Asked::New => self.new_board(first),
+            Asked::SaveAs(storage) => self.save_as(storage, first),
+            Asked::Export(storage) => self.export(storage, first),
         }
     }
 
@@ -399,14 +423,14 @@ impl BoardApp {
     }
 
     /// Read `paths` for the board on screen, after any being read already.
-    fn add(&mut self, paths: Vec<PathBuf>) {
+    fn add(&mut self, paths: Vec<PathBuf>, dropped: bool) {
         if paths.is_empty() || matches!(self.leaving, Some(Leaving::Close)) || self.may_close {
             return;
         }
         let board = lock(&self.board);
         let (storage, at) = (board.storage.clone(), board.doc.view.center);
         drop(board);
-        self.queued.push_back((paths, storage, at));
+        self.queued.push_back((paths, storage, at, dropped));
         self.add_next();
         // The line that says so is drawn above where this was asked.
         self.wake.now();
@@ -414,12 +438,14 @@ impl BoardApp {
 
     fn add_next(&mut self) {
         while self.adding.is_none() {
-            let Some((paths, storage, at)) = self.queued.pop_front() else {
+            let Some((paths, storage, at, dropped)) = self.queued.pop_front() else {
                 return;
             };
             if same_storage(&lock(&self.board).storage, &storage) {
                 let importer = self.importer.clone();
-                self.adding = Some(Adding::start(&self.wake, importer, storage, paths, at));
+                self.adding = Some(Adding::start(
+                    &self.wake, importer, storage, paths, at, dropped,
+                ));
             } else {
                 self.other_board(paths.len());
             }
@@ -446,15 +472,17 @@ impl BoardApp {
                 return;
             };
             adding.ready = Some(done.unwrap_or_else(|| Added {
-                items: Vec::new(),
                 failed: vec!["the files (reading them failed unexpectedly)".into()],
+                ..Added::default()
             }));
         }
         let board = lock(&self.board);
         let here = same_storage(&board.storage, &adding.storage);
         let wanted = !adding.cancel.load(Ordering::SeqCst);
-        // Not into the middle of a drag.
-        if here && wanted && (board.is_live() || self.widget.busy()) {
+        // Not into the middle of a drag, nor into a board that is being written
+        // under a new name.
+        let writing = matches!(self.leaving, Some(Leaving::SaveAs { .. }));
+        if here && wanted && (board.is_live() || self.widget.busy() || writing) {
             return;
         }
         drop(board);
@@ -466,9 +494,11 @@ impl BoardApp {
         };
         if !here {
             discard_elsewhere(adding.storage, added.items);
-            self.other_board(adding.total);
+            self.other_board(adding.total.load(Ordering::SeqCst));
         } else if !wanted {
             discard_elsewhere(adding.storage, added.items);
+        } else if let Some(board) = added.board {
+            self.open(board);
         } else {
             self.put_on_board(added, adding.at);
         }
@@ -477,15 +507,27 @@ impl BoardApp {
     }
 
     fn put_on_board(&mut self, added: Added, at: Pt) {
-        let mut problem = !added.failed.is_empty();
+        let count = added.items.len();
+        let mut problem = !added.failed.is_empty() || added.folder && count == 0;
         if problem {
-            let list = added.failed.join("; ");
-            self.notices
-                .push(Notice::Text(format!("Not added: {list}")));
+            let line = match added.failed.first() {
+                Some(first) if added.folder => format!(
+                    "Imported {count} · {} skipped. The first: {first}",
+                    added.failed.len()
+                ),
+                Some(_) => format!("Not added: {}", added.failed.join("; ")),
+                None => "No supported images found.".into(),
+            };
+            self.notices.push(Notice::Text(line));
         }
         if !added.items.is_empty() {
             let mut board = lock(&self.board);
-            if let Err(e) = board.add_new(added.items, Some(at)) {
+            // As in GTK, several pictures are all brought into view.
+            let added = board.add_new(added.items, Some(at));
+            if let Err(e) = added.and_then(|ids| match ids.len() {
+                1 => Ok(()),
+                _ => board.focus(None),
+            }) {
                 problem = true;
                 self.notices
                     .push(Notice::Text(format!("The files were not added: {e:#}")));
@@ -610,12 +652,21 @@ impl BoardApp {
         let adding = self.adding.is_some() || !self.queued.is_empty();
         self.failed.is_none()
             && self.copying.is_none()
+            // Ends by itself, in `poll_files`.
+            && !matches!(self.leaving, Some(Leaving::SaveAs { .. }))
+            && !(self.files.busy() && matches!(self.leaving, Some(Leaving::Close)))
             && !(adding && matches!(self.leaving, Some(Leaving::Close)))
             && !lock(&self.board).save_pending()
     }
 
     fn close_requested(&mut self, ctx: &egui::Context) {
         if self.may_close || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        // The new file is written first; the close is asked for again then.
+        if let Some(Leaving::SaveAs { close, .. }) = &mut self.leaving {
+            *close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
         }
         if !matches!(self.leaving, Some(Leaving::Close)) {
@@ -638,7 +689,7 @@ impl BoardApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Some(Leaving::Open(board, left)) => self.show(ctx, board, left),
-            None => {}
+            Some(Leaving::SaveAs { .. }) | None => {}
         }
     }
 
@@ -765,6 +816,10 @@ impl BoardApp {
                 "Stay on this board",
                 format!("before opening {}", name_of(&board.root)),
             ),
+            Leaving::SaveAs { path, .. } => {
+                let name = name_of(path);
+                return self.saving_as_dialog(ctx, &name);
+            }
         };
         let board = lock(&self.board);
         let (name, saving) = (name_of(&board.root), board.save_pending());
@@ -810,6 +865,9 @@ impl BoardApp {
                         }
                     }
                     self.copy_status(ui, revision);
+                    if self.files.exporting() {
+                        ui.label("Exporting…");
+                    }
                     if ui.button(stay).clicked() {
                         choice = Some(Choice::Stay);
                     }
@@ -854,6 +912,9 @@ impl BoardApp {
         if self.copying.is_some() {
             busy.push("Saving a copy…".into());
         }
+        if self.files.exporting() {
+            busy.push("Exporting…".into());
+        }
         for line in busy {
             ui.separator();
             ui.label(line);
@@ -867,6 +928,7 @@ impl BoardApp {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let free = self.dialog.is_none() && self.leaving.is_none();
+                pick = self.board_menu(ui);
                 let open = egui::Button::new("Open…");
                 if ui
                     .add_enabled(free && self.opening.is_none(), open)
@@ -998,6 +1060,7 @@ impl eframe::App for BoardApp {
         self.window.get_or_init(|| ctx.clone());
         self.poll_saves(ctx);
         self.poll_dialog();
+        self.poll_files(ctx);
         self.poll_opening();
         self.poll_adding();
         self.poll_copy();
@@ -1080,6 +1143,8 @@ impl eframe::App for BoardApp {
             self.widget
                 .show(ui, &mut source, surface, self.assets.clone());
         });
+        let busy = self.leaving.is_some() || self.may_close || self.widget.busy();
+        self.file_keys(ui.ctx(), typing || busy);
         let dropped: Vec<PathBuf> = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -1087,7 +1152,7 @@ impl eframe::App for BoardApp {
                 .filter_map(|f| (!f.path().as_os_str().is_empty()).then(|| f.path().to_path_buf()))
                 .collect()
         });
-        self.add(dropped);
+        self.dropped(dropped);
         // A batch that waited for a drag to end.
         self.poll_adding();
         let off = typing || self.leaving.is_some() || self.may_close || self.widget.busy();
