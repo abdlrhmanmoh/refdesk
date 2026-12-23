@@ -1,5 +1,9 @@
 //! Stored ZIP64 layout and bounded reads, also used by the editor's writer.
-use crate::{AssetKind, Item, MAX_IMAGE, View, document::Document, valid_asset};
+use crate::{
+    AssetKind, Assets, Item, MAX_IMAGE, View,
+    document::{Comment, Document, V2},
+    valid_asset,
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
@@ -18,7 +22,12 @@ pub const TAIL: [&str; 4] = [
 ];
 pub const MIME: &[u8] = b"application/x-refdesk";
 pub const FORMAT: &str = "refdesk-zip/1";
-const MAX_THUMB: u64 = 2 << 20;
+/// Adds `videos/`, `models/` and `posters/<id>.png`. Holds `refdesk/2` boards.
+pub const FORMAT_2: &str = "refdesk-zip/2";
+pub const MAX_THUMB: u64 = 2 << 20;
+/// Largest video or model file.
+pub const MAX_MEDIA: u64 = 256 << 20;
+pub const MAX_POSTER: u64 = 16 << 20;
 pub const MAX_DOC: u64 = 128 << 20;
 type Reader = ZipArchive<BufReader<File>>;
 
@@ -28,20 +37,37 @@ pub struct PackedBoard {
     pub items: Vec<Item>,
     pub view: View,
     pub revision: u64,
+    pub comments: Arc<Vec<Comment>>,
+    pub background: Option<String>,
+    /// Damaged items left out by `open_loose`.
+    pub lost: usize,
     index: Index,
 }
 
 impl PackedBoard {
     pub fn open(path: &Path) -> Result<Self> {
-        let (mut index, doc) = Index::open(path)?;
+        let (index, doc) = Index::open(path)?;
+        Ok(Self::new(index, doc, 0))
+    }
+
+    /// Opens a board with damaged items, leaving them out.
+    pub fn open_loose(path: &Path) -> Result<Self> {
+        let (index, doc, lost) = Index::open_loose(path)?;
+        Ok(Self::new(index, doc, lost))
+    }
+
+    fn new(mut index: Index, doc: Document, lost: usize) -> Self {
         // Only the editor needs the original JSON for change detection.
         index.document = Vec::new();
-        Ok(Self {
+        Self {
             items: Arc::unwrap_or_clone(doc.items),
             view: doc.view,
             revision: doc.revision,
+            comments: doc.comments,
+            background: doc.background,
+            lost,
             index,
-        })
+        }
     }
 
     pub fn image(&self, key: &str) -> Result<Vec<u8>> {
@@ -53,16 +79,70 @@ impl PackedBoard {
     }
 }
 
-fn image_keys(doc: &Document) -> impl Iterator<Item = &str> {
+impl Assets for PackedBoard {
+    fn bytes(&self, kind: AssetKind, key: &str) -> Result<Vec<u8>> {
+        self.index.bytes(kind, key)
+    }
+    fn thumb(&self, key: &str) -> Option<Vec<u8>> {
+        self.index.thumb(key)
+    }
+    fn poster(&self, item: &Item, _side: u32) -> Option<Vec<u8>> {
+        self.index.poster(item.id)
+    }
+}
+
+/// Every image the board needs, including originals behind cut-outs.
+pub fn keys(doc: &Document) -> HashSet<String> {
     doc.items
         .iter()
         .flat_map(|i| i.assets())
         .filter(|(kind, _)| *kind == AssetKind::Image)
-        .map(|(_, key)| key)
+        .map(|(_, key)| key.to_owned())
+        .collect()
 }
 
-pub fn keys(doc: &Document) -> HashSet<String> {
-    image_keys(doc).map(str::to_owned).collect()
+/// Drops references to files the archive does not have. A missing main file is
+/// an error, or with `loose` costs the item. A missing original behind a cut-out
+/// is only needed for touching it up again, so only the reference goes.
+fn check_members(index: &Index, doc: &mut Document, loose: bool) -> Result<usize> {
+    let present = |item: &Item| {
+        item.asset()
+            .is_none_or(|(kind, key)| index.members(kind).contains(key))
+    };
+    let lost = doc.items.iter().filter(|&i| !present(i)).count();
+    if lost > 0 {
+        ensure!(
+            loose,
+            "archive missing one or more image, video or model members"
+        );
+        ensure!(
+            lost < doc.items.len(),
+            "This board is damaged and nothing on it could be read"
+        );
+        doc.items_mut().retain(present);
+        let ids: HashSet<u64> = doc.items.iter().map(|i| i.id).collect();
+        Arc::make_mut(&mut doc.navigation)
+            .groups
+            .retain(|_, members| {
+                members.retain(|id| ids.contains(id));
+                !members.is_empty()
+            });
+    }
+    let orphan = |item: &Item| {
+        item.picture()
+            .and_then(|p| p.cut.as_deref())
+            .is_some_and(|cut| !index.images.contains(cut))
+    };
+    if doc.items.iter().any(orphan) {
+        for item in doc.items_mut() {
+            if orphan(item)
+                && let Some(p) = item.picture_mut()
+            {
+                p.cut = None;
+            }
+        }
+    }
+    Ok(lost)
 }
 
 fn member(zip: &mut Reader, name: &str, limit: u64) -> Result<Vec<u8>> {
@@ -90,17 +170,48 @@ pub struct Index {
     pub tail: u64,
     pub document: Vec<u8>,
     pub preview_revision: u64,
+    pub videos: HashSet<String>,
+    pub models: HashSet<String>,
+    /// Item ids with a stored still.
+    pub posters: HashSet<u64>,
+    /// The container is `refdesk-zip/2`.
+    pub version_2: bool,
 }
 impl Index {
     pub fn open(path: &Path) -> Result<(Self, Document)> {
         let index = Self::parse(File::open(path)?)?;
-        let doc: Document = serde_json::from_slice(&index.document)?;
+        let mut doc: Document = serde_json::from_slice(&index.document)?;
         doc.validate()?;
-        ensure!(
-            image_keys(&doc).all(|key| index.images.contains(key)),
-            "archive missing one or more image members"
-        );
+        index.check_version(&doc)?;
+        check_members(&index, &mut doc, false)?;
         Ok((index, doc))
+    }
+
+    /// The container has to be sound; items in it may be damaged or missing
+    /// their files. Also returns how many were left out.
+    pub fn open_loose(path: &Path) -> Result<(Self, Document, usize)> {
+        let index = Self::parse(File::open(path)?)?;
+        let (mut doc, lost) = Document::parse_loose(&index.document)?;
+        index.check_version(&doc)?;
+        let missing = check_members(&index, &mut doc, true)?;
+        Ok((index, doc, lost + missing))
+    }
+
+    fn check_version(&self, doc: &Document) -> Result<()> {
+        ensure!(
+            !self.version_2 || doc.format == V2,
+            "a refdesk-zip/2 project holds a refdesk/2 board"
+        );
+        Ok(())
+    }
+
+    /// Files of one kind stored in the archive.
+    pub fn members(&self, kind: AssetKind) -> &HashSet<String> {
+        match kind {
+            AssetKind::Image => &self.images,
+            AssetKind::Video => &self.videos,
+            AssetKind::Model => &self.models,
+        }
     }
 
     /// Check the container without deserializing a document just written by the editor.
@@ -116,6 +227,9 @@ impl Index {
         );
         let first = zip.len() - TAIL.len();
         let mut images = HashSet::new();
+        let mut videos = HashSet::new();
+        let mut models = HashSet::new();
+        let mut posters = HashSet::new();
         let mut tail = 0;
         let mut end = 0;
         for i in 0..zip.len() {
@@ -151,6 +265,29 @@ impl Index {
                     "unsafe image member"
                 );
                 images.insert(k.to_owned());
+            } else if let Some(k) = name.strip_prefix("videos/") {
+                ensure!(
+                    AssetKind::Video.valid(k) && f.size() <= MAX_MEDIA,
+                    "unsafe video member"
+                );
+                videos.insert(k.to_owned());
+            } else if let Some(k) = name.strip_prefix("models/") {
+                ensure!(
+                    AssetKind::Model.valid(k) && f.size() <= MAX_MEDIA,
+                    "unsafe model member"
+                );
+                models.insert(k.to_owned());
+            } else if let Some(id) = name
+                .strip_prefix("posters/")
+                .and_then(|s| s.strip_suffix(".png"))
+            {
+                // Only the canonical spelling, so that the id finds it again.
+                let id = id
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| n.to_string() == id && f.size() <= MAX_POSTER)
+                    .context("unsafe poster member")?;
+                posters.insert(id);
             } else if let Some(k) = name
                 .strip_prefix("thumbnails/")
                 .and_then(|s| s.strip_suffix(".png"))
@@ -168,9 +305,14 @@ impl Index {
             "wrong document type"
         );
         let info: serde_json::Value = serde_json::from_slice(&member(&mut zip, TAIL[0], 65536)?)?;
+        let version_2 = info["format"] == FORMAT_2;
         ensure!(
-            info["format"] == FORMAT,
+            version_2 || info["format"] == FORMAT,
             "unsupported Refdesk container version"
+        );
+        ensure!(
+            version_2 || (videos.is_empty() && models.is_empty() && posters.is_empty()),
+            "videos and models need a refdesk-zip/2 project"
         );
         let document = member(&mut zip, TAIL[1], MAX_DOC)?;
         Ok(Self {
@@ -180,6 +322,10 @@ impl Index {
             tail,
             document,
             preview_revision: info["preview_revision"].as_u64().unwrap_or(u64::MAX),
+            videos,
+            models,
+            posters,
+            version_2,
         })
     }
     pub fn image(&self, key: &str) -> Result<Vec<u8>> {
@@ -192,6 +338,23 @@ impl Index {
             return None;
         }
         self.read(&format!("thumbnails/{key}.png"), MAX_THUMB).ok()
+    }
+
+    /// The original file behind an item.
+    pub fn bytes(&self, kind: AssetKind, key: &str) -> Result<Vec<u8>> {
+        ensure!(self.members(kind).contains(key), "unknown file");
+        let limit = match kind {
+            AssetKind::Image => MAX_IMAGE,
+            _ => MAX_MEDIA,
+        };
+        self.read(&format!("{}{key}", kind.folder()), limit)
+    }
+
+    pub fn poster(&self, id: u64) -> Option<Vec<u8>> {
+        if !self.posters.contains(&id) {
+            return None;
+        }
+        self.read(&format!("posters/{id}.png"), MAX_POSTER).ok()
     }
 
     pub fn read(&self, name: &str, limit: u64) -> Result<Vec<u8>> {

@@ -30,6 +30,12 @@ impl AssetKind {
             Self::Model => &["glb", "obj", "fbx", "stl", "ply"],
         }
     }
+    /// The kind a key belongs to. Extensions do not overlap between kinds.
+    pub fn of_key(key: &str) -> Option<Self> {
+        [Self::Image, Self::Video, Self::Model]
+            .into_iter()
+            .find(|kind| kind.valid(key))
+    }
     /// A basename that is safe as a ZIP member and as a file name.
     pub fn valid(self, key: &str) -> bool {
         key.rsplit_once('.').is_some_and(|(stem, ext)| {

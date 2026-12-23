@@ -1,10 +1,19 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+mod clean;
 mod eraser;
 mod media;
+mod parse;
+mod paths;
+mod snap;
+mod transform;
 
+pub use clean::*;
 pub use media::*;
+pub use paths::*;
+pub use snap::*;
+pub use transform::*;
 
 pub type Pt = [f64; 2];
 pub type Rect = [f64; 4];
@@ -128,7 +137,9 @@ fn turn(mut r: Rect, turns: u8) -> Rect {
 fn flip([x, y, w, h]: Rect, mirror: bool) -> Rect {
     [if mirror { 1. - x - w } else { x }, y, w, h]
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// `Deserialize` is written out in `board/parse.rs`: derived `flatten` is several
+/// times slower on large boards. A new field has to be added there too.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Item {
     pub id: u64,
     pub bounds: Rect,
@@ -391,8 +402,14 @@ impl Item {
         };
         let shown = [(l - x) / w, (t - y) / h, cw / w, ch / h];
         let whole = shown[2] > 0.9999 && shown[3] > 0.9999;
-        *crop = (!whole).then(|| turn(flip(shown, *mirror), (4 - *turns % 4) % 4));
-        self.bounds = [l, t, cw, ch];
+        *crop = (!whole)
+            .then(|| turn(flip(shown, *mirror), (4 - *turns % 4) % 4).map(|v| v.clamp(0., 1.)));
+        // A rotated item turns about its centre, which the crop moves. Shift it
+        // so that the remaining pixels stay where they were.
+        let from = self.center();
+        let to = [l + cw / 2., t + ch / 2.];
+        let [nx, ny] = rotate(to, from, self.rot);
+        self.bounds = [l + nx - to[0], t + ny - to[1], cw, ch];
         self.valid()
     }
     pub fn transform(&mut self, x: f64, y: f64, k: f64) {

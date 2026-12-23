@@ -1,5 +1,7 @@
 //! The on-disk board.json format, shared by packed and directory projects.
 use crate::{Item, Pt, Shape, View};
+
+mod loose;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -102,6 +104,20 @@ pub struct Comment {
     pub done: bool,
     pub thread: Vec<Message>,
 }
+impl Comment {
+    /// Where the pin is now. It follows the item it was pinned to and stays put
+    /// once that item is gone.
+    pub fn spot(&self, items: &[Item]) -> Pt {
+        let pinned = self.on.zip(self.uv);
+        let Some((item, [u, v])) =
+            pinned.and_then(|(id, uv)| Some((items.iter().find(|i| i.id == id)?, uv)))
+        else {
+            return self.at;
+        };
+        let [x, y, w, h] = item.outline();
+        [x + w * u, y + h * v]
+    }
+}
 fn no_comments(list: &Arc<Vec<Comment>>) -> bool {
     list.is_empty()
 }
@@ -153,6 +169,12 @@ impl Document {
         }
         ensure!(self.view.zoom > 0., "invalid viewport");
         self.navigation.validate(&seen)
+    }
+
+    /// Reads board.json, leaving out damaged items instead of refusing the
+    /// board. Also returns how many were left out.
+    pub fn parse_loose(bytes: &[u8]) -> Result<(Self, usize)> {
+        loose::parse(bytes)
     }
 
     /// The oldest format that can hold this board. Set `format` to this on save.

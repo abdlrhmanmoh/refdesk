@@ -2,10 +2,13 @@
 //! document and reading packed projects. No window, renderer or text layout.
 
 pub mod archive;
+pub mod arrange;
 mod assets;
 mod board;
 pub mod document;
+mod files;
 
 pub use archive::PackedBoard;
 pub use assets::{Assets, MAX_IMAGE, decode, valid_asset};
 pub use board::*;
+pub use files::*;
