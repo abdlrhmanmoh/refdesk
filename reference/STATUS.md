@@ -1,0 +1,29 @@
+# Where the native port stands (23 Dec 2026)
+
+Plan and rules: `/ARCHITECTURE.md`, `reference/WORKERS.md`. The GTK editor still builds from `main`, not from here.
+`crates/refdesk` is only a stub: this branch has no usable app yet.
+
+**Merged and tested here:** `refdesk-core` (v2 item types), `refdesk-mcp`, `refdesk-figure`, `refdesk-cutout`,
+`refdesk-pur`.
+
+**Unfinished, unreviewed, not merged.** Snapshots taken while the workers were running; they may not compile. A worker
+may have committed something newer on `pi-agent-<id>`; compare before continuing.
+
+| Branch | Worker id | Crates |
+| --- | --- | --- |
+| `wip/engine` | d73e1028 | `refdesk-engine`, and the rest of `refdesk-core` (geometry, zip/2, arranging) |
+| `wip/text-render` | 1bea7785 | `refdesk-text`, `refdesk-render` |
+| `wip/canvas` | 249fbd68 | `refdesk-canvas` |
+| `wip/model3d` | 649d45ff | `refdesk-model` |
+| `wip/media` | 522d87ae | `refdesk-media` (barely started: under 700 lines) |
+
+Merging: cherry-pick; only `Cargo.lock` should conflict (keep ours, let cargo add the new entries). Before the merge
+the stubs in `refdesk-text` and `refdesk-render` stand in for the real thing.
+
+**Then**
+1. `refdesk`: the window (egui), command line, headless and live MCP `Host`, wiring in 3D, video, cut-out, PureRef.
+2. Compare with the GTK version: exports, saves, shortcuts, `reference/gtk-tests`. A board saved here as version 1 must
+   open in the GTK app.
+3. Delete `reference/`, GTK packaging and CI steps, `install.sh` GTK parts; rewrite README, DEVELOPMENT, FORMAT, ROADMAP.
+4. Third-party notices: IBM Plex (OFL), U2-Net model (Apache-2.0), LazyRef (MIT), SQLite, and what the open crates add.
+5. By hand on a real desktop: pen, always on top, click-through, drag and drop, clipboard.
