@@ -77,6 +77,12 @@ impl Open {
         Self { h, dir }
     }
 
+    /// Run the frames that follow. A message on screen may ask for more than
+    /// `run` allows, so this does not insist that they stop.
+    fn settle(&mut self) {
+        let _ = self.h.try_run();
+    }
+
     fn at(&self, x: f64, y: f64) -> Pos2 {
         let view = lock(&self.h.state().board).doc.view;
         let c = self.h.state().widget.rect().center();
@@ -98,12 +104,12 @@ impl Open {
     fn drag(&mut self, from: [f64; 2], by: egui::Vec2) {
         let from = self.at(from[0], from[1]);
         self.h.hover_at(from);
-        self.h.run();
+        self.settle();
         self.mouse(from, true);
         self.h.hover_at(from + by * 0.5);
         self.h.hover_at(from + by);
         self.mouse(from + by, false);
-        self.h.run();
+        self.settle();
     }
 
     fn click(&mut self, x: f64, y: f64) {
@@ -112,13 +118,13 @@ impl Open {
 
     fn key(&mut self, key: Key) {
         self.h.key_press(key);
-        self.h.run();
+        self.settle();
     }
 
     fn button(&mut self, label: &str) {
-        self.h.run();
+        self.settle();
         self.h.get_by_label(label).click();
-        self.h.run();
+        self.settle();
     }
 
     fn until(&mut self, what: &str, done: impl Fn(&BoardApp) -> bool) {
@@ -187,7 +193,7 @@ impl Open {
             std::thread::sleep(Duration::from_millis(1));
         };
         assert!(reply.is_ok(), "{reply:?}");
-        self.h.run();
+        self.settle();
     }
 }
 
@@ -217,7 +223,7 @@ fn c_drag_and_enter_crop_in_one_step_that_undo_takes_back() {
     let (kind, key) = picture.asset().unwrap();
     assert_eq!(storage.bytes(kind, &key).unwrap(), file());
     w.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
-    w.h.run();
+    w.settle();
     near(w.picture().bounds, PICTURE);
 }
 
@@ -266,7 +272,7 @@ fn the_toolbar_and_the_menu_start_a_crop() {
             modifiers: Modifiers::NONE,
         });
     }
-    w.h.run();
+    w.settle();
     assert!(!w.shows("Delete   Del"));
     assert_eq!(w.tool(), Tool::Crop);
 
@@ -305,7 +311,7 @@ fn an_ai_edit_during_a_crop_is_kept_and_the_crop_applies_on_top() {
     near(w.picture().bounds, [x, y, width, height / 2.]);
     // The person's step is taken back, and the AI's stays.
     w.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
-    w.h.run();
+    w.settle();
     assert_eq!(w.picture(), turned);
 }
 
@@ -317,7 +323,7 @@ fn an_ai_deleting_the_picture_ends_the_crop_quietly() {
     w.h.hover_at(from);
     w.mouse(from, true);
     w.h.hover_at(from - vec2(100., 0.));
-    w.h.run();
+    w.settle();
     w.ai(json!({"op": "delete", "id": 1}));
     let revision = w.revision();
     assert_eq!(w.tool(), Tool::Select);
@@ -350,7 +356,7 @@ fn opening_another_board_ends_the_crop_on_the_one_left() {
     w.h.state_mut()
         .start_leaving(Leaving::Open(Box::new(other), None));
     w.until("the other board", |app| app.leaving.is_none());
-    w.h.run();
+    w.settle();
     assert_eq!(w.tool(), Tool::Select);
     near(w.picture().bounds, PICTURE);
 }
@@ -361,9 +367,9 @@ fn the_picker_takes_the_original_color_and_returns_to_the_arrow() {
     w.key(Key::A);
     // Grayscale and zoom are only how the board is shown.
     w.h.key_press_modifiers(Modifiers::SHIFT, Key::G);
-    w.h.run();
+    w.settle();
     lock(&w.h.state().board).doc.view.zoom = 0.1;
-    w.h.run();
+    w.settle();
     let revision = w.revision();
     w.key(Key::I);
     assert_eq!(w.tool(), Tool::Picker);
@@ -423,7 +429,7 @@ fn only_the_last_pick_counts() {
     w.key(Key::I);
     let at = w.at(-100., -50.);
     w.h.hover_at(at);
-    w.h.run();
+    w.settle();
     // The read starts, and is not looked at while the button is down.
     w.mouse(at, true);
     w.h.step();
@@ -441,7 +447,7 @@ fn only_the_last_pick_counts() {
     w.h.step();
     w.mouse(next, false);
     w.until("the color", |app| !app.eyedropper.busy());
-    w.h.run();
+    w.settle();
     assert_eq!(w.color(), GREEN);
 }
 
@@ -452,7 +458,7 @@ fn a_color_read_for_another_board_or_after_another_choice_is_dropped() {
         w.key(Key::I);
         let at = w.at(-100., -50.);
         w.h.hover_at(at);
-        w.h.run();
+        w.settle();
         // The read starts, and is not looked at while the button is down.
         w.mouse(at, true);
         w.h.step();
@@ -468,7 +474,7 @@ fn a_color_read_for_another_board_or_after_another_choice_is_dropped() {
         let expected = w.color();
         w.mouse(at, false);
         w.until("the color", |app| !app.eyedropper.busy());
-        w.h.run();
+        w.settle();
         assert_eq!(w.color(), expected, "other board: {other_board}");
         assert!(!w.shows(&format!("Picked {RED}")));
     }
