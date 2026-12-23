@@ -118,7 +118,8 @@ struct Timing {
 }
 impl Timing {
     fn new(gpu: &Gpu) -> Self {
-        let wanted = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        let wanted =
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         let query = gpu.device.features().contains(wanted).then(|| {
             gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: None,
@@ -143,7 +144,12 @@ impl Timing {
 }
 
 /// One frame: CPU time of prepare and paint, and GPU time, in milliseconds.
-fn measure(h: &mut Harness, timing: &Timing, target: &wgpu::TextureView, frame: &Frame) -> [f64; 2] {
+fn measure(
+    h: &mut Harness,
+    timing: &Timing,
+    target: &wgpu::TextureView,
+    frame: &Frame,
+) -> [f64; 2] {
     let start = Instant::now();
     let mut encoder = h.gpu.device.create_command_encoder(&Default::default());
     if let Some(q) = &timing.query {
@@ -172,7 +178,8 @@ fn measure(h: &mut Harness, timing: &Timing, target: &wgpu::TextureView, frame: 
             .unwrap();
         let data = timing.read.slice(..).get_mapped_range().unwrap();
         let t: &[u64] = bytemuck::cast_slice(&data);
-        gpu = (t[1].saturating_sub(t[0])) as f64 * f64::from(h.gpu.queue.get_timestamp_period()) / 1e6;
+        gpu = (t[1].saturating_sub(t[0])) as f64 * f64::from(h.gpu.queue.get_timestamp_period())
+            / 1e6;
         drop(data);
         timing.read.unmap();
     }
@@ -272,7 +279,9 @@ fn boards(gpu: &Gpu, timing: &Timing) {
 
                 h.canvas.set_items(&items);
                 h.settle(&target, &frame);
-                let chosen: Vec<usize> = (0..500.min(count)).map(|n| n * (count / 500).max(1)).collect();
+                let chosen: Vec<usize> = (0..500.min(count))
+                    .map(|n| n * (count / 500).max(1))
+                    .collect();
                 let mut moved: HashMap<u64, Item> = HashMap::new();
                 let drag: Vec<_> = (0..FRAMES)
                     .map(|_| {
@@ -323,10 +332,14 @@ fn photos(gpu: &Gpu) -> Result<()> {
         start.elapsed().as_secs_f64(),
         Options::default().workers
     );
-    let items: Vec<Item> = (0..200)
+    let items: Vec<Item> = (0..200u32)
         .map(|n| {
             let (x, y) = (f64::from(n % 20), f64::from(n / 20));
-            picture(u64::from(n) + 1, &format!("{n}.jpg"), [x * 310., y * 210., 300., 200.])
+            picture(
+                u64::from(n) + 1,
+                &format!("{n}.jpg"),
+                [x * 310., y * 210., 300., 200.],
+            )
         })
         .collect();
     let items = Arc::new(items);
