@@ -13,7 +13,7 @@
 
 use crate::host::{BoardHost, Desk, Wake, Waking, same_storage};
 use refdesk_core::{Assets, Edit, Item, Pt, View};
-use refdesk_engine::{archive::Storage, assets, board::Board, data_dir};
+use refdesk_engine::{archive::Storage, assets, board::Board, data_dir, platform};
 use refdesk_ui::{BoardSource, BoardWidget, Command, Surface, Tool, commands};
 use std::{
     collections::VecDeque,
@@ -35,6 +35,7 @@ mod files;
 mod flows;
 mod jobs;
 mod menu;
+mod navigator;
 #[cfg(test)]
 mod notes;
 mod toast;
@@ -47,6 +48,7 @@ use eyedropper::Eyedropper;
 use files::Files;
 use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Releases, Task, block_on};
 use menu::Menu;
+use navigator::Navigator;
 use toast::Toast;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -163,6 +165,8 @@ pub struct BoardApp {
     toast: Toast,
     /// The last board, and a picture being exported.
     files: Files,
+    /// The Find dialog, while it is up.
+    navigator: Option<Navigator>,
     leaving: Option<Leaving>,
     may_close: bool,
     /// The server's end, for tests to call as several AIs at once.
@@ -341,6 +345,7 @@ impl BoardApp {
             eyedropper: Eyedropper::default(),
             toast: Toast::default(),
             files: Files::default(),
+            navigator: None,
             leaving: None,
             may_close: false,
             #[cfg(test)]
@@ -635,6 +640,7 @@ impl BoardApp {
     /// Stop AI edits and save what is not on disk yet. Stays when a note being
     /// typed cannot be saved.
     fn start_leaving(&mut self, leaving: Leaving) {
+        self.navigator = None;
         let shared = self.board.clone();
         let mut board = lock(&shared);
         // What is being dragged is what the person sees.
@@ -742,6 +748,7 @@ impl BoardApp {
         // Its ids are those of the board being left.
         self.widget.tools.cancel();
         self.widget.drop_note();
+        self.widget.forget_return();
         let old = std::mem::replace(&mut *lock(&self.board), *fresh);
         self.releases.add(move || drop(old));
         self.refuse.store(false, Ordering::SeqCst);
@@ -957,6 +964,7 @@ impl BoardApp {
         let mut pick = None;
         let mut edit = None;
         let mut command = None;
+        let mut find = false;
         egui::Panel::top("toolbar").show(ui, |ui| {
             // Narrow windows must not push buttons out of reach.
             ui.horizontal_wrapped(|ui| {
@@ -1013,6 +1021,8 @@ impl BoardApp {
                         command = Some(zoom);
                     }
                 }
+                let hint = platform::keys("Ctrl+F");
+                find = ui.button("Find").on_hover_text(hint).clicked();
                 let cropping = self.widget.tools.tool() == Tool::Crop;
                 let menu = ui.add_enabled(!cropping, egui::Button::new("Edit"));
                 if menu.clicked() {
@@ -1097,6 +1107,9 @@ impl BoardApp {
         if let Some(command) = command {
             self.command(command);
         }
+        if find {
+            self.find();
+        }
     }
 
     /// A command of the widget's from a button or menu.
@@ -1141,8 +1154,11 @@ impl eframe::App for BoardApp {
                 error: &mut self.error,
             },
         );
+        self.find_key(ui.ctx());
         // Also the frame in which Enter or Escape takes the focus from the field.
+        // The Find dialog has all keys while it is up.
         let typing = self.widget.editing()
+            || self.navigator.is_some()
             || ui.memory(|m| m.has_focus(ask_field()) || m.had_focus_last_frame(ask_field()));
         let leaving = self.leaving.is_some() || self.may_close;
         if !typing && !leaving && !self.widget.busy() && ui.input(|i| i.key_pressed(egui::Key::Tab))
@@ -1242,6 +1258,7 @@ impl eframe::App for BoardApp {
                 || self.widget.tools.tool() == Tool::Crop,
             self.widget.busy(),
         );
+        self.navigator_dialog(ui.ctx());
         self.toast.ui(ui.ctx(), self.widget.rect());
         self.leaving_dialog(ui.ctx());
         // What the person did this frame; a comment of theirs calls an AI.
