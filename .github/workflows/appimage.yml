@@ -34,11 +34,24 @@ jobs:
           docker run --rm -v "$PWD/target/appimage:/dist:ro" \
             -v "$PWD/packaging/appimage:/tests:ro" ubuntu:24.04 bash -ec '
               apt-get update
-              apt-get install -y --no-install-recommends python3 xvfb xauth fonts-dejavu-core fontconfig libgl1
+              apt-get install -y --no-install-recommends python3 xvfb xauth weston fonts-dejavu-core fontconfig libgl1
               test ! -e /usr/lib/x86_64-linux-gnu/libgtk-4.so.1
               cd /dist
               sha256sum -c *.sha256
-              APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a python3 /tests/smoke.py /dist/*.AppImage
+              export APPIMAGE_EXTRACT_AND_RUN=1
+              xvfb-run -a python3 /tests/smoke.py /dist/*.AppImage
+
+              export XDG_RUNTIME_DIR=$(mktemp -d) WAYLAND_DISPLAY=wayland-0
+              weston --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" --idle-time=0 &
+              compositor=$!
+              for i in {1..100}; do
+                test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
+                kill -0 "$compositor"
+                sleep 0.1
+              done
+              test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+              GDK_BACKEND=wayland python3 /tests/smoke.py /dist/*.AppImage
+              kill "$compositor"
             '
       - uses: actions/upload-artifact@v7
         with:

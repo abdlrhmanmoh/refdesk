@@ -11,6 +11,11 @@ fn renderer() -> (gdk::Surface, gsk::Renderer) {
     println!("{}", renderer.type_().name());
     (surface, renderer)
 }
+fn teardown(surface: gdk::Surface, renderer: gsk::Renderer) {
+    renderer.unrealize();
+    // gdk_surface_destroy consumes a reference, despite taking &self in gtk-rs.
+    std::mem::ManuallyDrop::new(surface).destroy();
+}
 /// The two ways the widget can fill its snapshot.
 fn node(u: &mut Workspace, s: Pt, gpu: bool) -> gsk::RenderNode {
     let snap = gtk::Snapshot::new();
@@ -159,8 +164,7 @@ fn gpu_and_cairo_draw_the_same_board() {
         }
         assert!(u.layers.crowded());
     }
-    r.unrealize();
-    surface.destroy();
+    teardown(surface, r);
     assert!(worst.is_empty(), "{worst:?}");
 }
 
@@ -240,8 +244,7 @@ fn gpu_benchmark() {
             }
         }
     }
-    r.unrealize();
-    surface.destroy();
+    teardown(surface, r);
 }
 fn limit() -> usize {
     std::env::var("REFDESK_STRESS_ITEMS").map_or(usize::MAX, |n| n.parse().unwrap())

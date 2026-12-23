@@ -3,6 +3,8 @@ use crate::{arrange::How, board::*, bridge, platform, render};
 mod bench;
 #[cfg(test)]
 mod gpu_tests;
+#[cfg(test)]
+mod pacing;
 mod canvas;
 mod controls;
 mod dialogs;

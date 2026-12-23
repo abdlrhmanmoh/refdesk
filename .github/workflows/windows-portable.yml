@@ -1,0 +1,38 @@
+name: Windows x64 portable TEST
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-librsvg
+            mingw-w64-ucrt-x86_64-fontconfig
+            mingw-w64-ucrt-x86_64-hicolor-icon-theme
+      - name: Build and bundle Refdesk
+        run: python packaging/windows/build.py
+      - name: Smoke test the extracted ZIP without MSYS2 on PATH
+        run: python packaging/windows/smoke.py target/Refdesk-windows-x64-TEST.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          path: target/Refdesk-windows-x64-TEST.zip
+          archive: false
+          if-no-files-found: error

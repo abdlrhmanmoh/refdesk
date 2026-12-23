@@ -1,7 +1,8 @@
 """Linux smoke test: xvfb-run -a python3 packaging/appimage/smoke.py PATH.AppImage
 
-Use --headless-only without X11. The AppImage runtime inherits the caller's
-APPIMAGE_EXTRACT_AND_RUN setting. No installed Refdesk or fixtures required.
+Use --headless-only without a display. Defaults to X11 and Cairo; set
+GDK_BACKEND and GSK_RENDERER for a different desktop. The AppImage runtime
+inherits APPIMAGE_EXTRACT_AND_RUN. No installed Refdesk or fixtures required.
 """
 
 import argparse
@@ -118,8 +119,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='refdesk-') as root, chdir(root):
         home = Path(root, 'home')
         home.mkdir()
-        os.environ.update(HOME=str(home), REFDESK_HOME=str(home / 'refdesk'),
-                          TMPDIR=root, GSK_RENDERER='cairo', GDK_BACKEND='x11')
+        os.environ.update(HOME=str(home), REFDESK_HOME=str(home / 'refdesk'), TMPDIR=root)
+        os.environ.setdefault('GDK_BACKEND', 'x11')
+        os.environ.setdefault('GSK_RENDERER', 'cairo')
         for name in ('XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME'):
             os.environ.pop(name, None)
         help_text = cli(app, '--help')

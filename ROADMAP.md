@@ -18,8 +18,9 @@ is in the repository; it does not mean a download has been published.
 - [x] Show a quiet loading indicator for visible previews that take over 250 ms.
 - [x] Draw the board on the GPU through GTK, with a setting to turn it off and
   the Cairo path as a fallback.
-- [ ] Check frame pacing on real mixed boards at 1080p and 4K on Windows and Linux.
-- [ ] Prepare a Windows portable build early for hands-on testing. Verify image
+- [ ] Check [on-screen frame pacing](DEVELOPMENT.md#on-screen-frame-pacing) on real
+  mixed boards at 1080p and 4K on Windows and Linux.
+- [ ] Run the [Windows portable test build](packaging/windows/README.md). Verify image
   import, drawing, MCP and repeated saves of a packed board (`platform::replace`).
 
 ## 0.5 — Artist workflow

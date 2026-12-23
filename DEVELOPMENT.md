@@ -41,8 +41,16 @@ The AppImage does not install file associations or register MCP clients.
 
 The smoke test uses a temporary home and board and checks CLI, stdio MCP and
 a live GTK window. Use `--headless-only` without Xvfb; omit
-`APPIMAGE_EXTRACT_AND_RUN=1` to test FUSE. Before publishing, also check the file
-picker, save/reopen, clipboard, drag-and-drop and an MCP client on X11 and Wayland.
+`APPIMAGE_EXTRACT_AND_RUN=1` to test FUSE. The default is X11 with Cairo.
+On a Wayland desktop, test the native backend without Xvfb:
+
+```sh
+GDK_BACKEND=wayland GSK_RENDERER=ngl python3 packaging/appimage/smoke.py target/appimage/*.AppImage
+```
+
+Use `ngl` for the Ubuntu 24.04 build (GTK 4.14), `gl` for GTK 4.18+.
+Before publishing, also check the file picker, save/reopen, clipboard,
+drag-and-drop and an MCP client on X11 and Wayland.
 
 **Actions → Linux AppImage → Run workflow** builds a test artifact without a
 release. Pushing a tag matching `v<version>` also prepares a **draft** with the
@@ -50,7 +58,8 @@ AppImage and checksum after the tests pass. Review it and publish manually.
 
 ## Other platforms
 
-See [Windows setup](README.md#windows) for the MSYS2 UCRT64 build. CI runs the
+See [Windows setup](README.md#windows) for the MSYS2 UCRT64 build and
+[portable test build](packaging/windows/README.md) for the manual workflow. CI runs the
 test suite on Windows and Linux; macOS is manual. Windows and macOS desktop
 behavior still needs hands-on verification. The desktop file, MIME rules and
 `install.sh` are Linux-only. For an additional type check from Linux:
@@ -167,6 +176,28 @@ GSK_RENDERER=gl REFDESK_STRESS_PROJECT=/tmp/refdesk-bench/Scale.refdesk \
 ```
 
 These are not display or end-to-end input timings. Compare release builds on the same fixture. Production images, cold disks, the graphics backend and viewport size affect results.
+
+### On-screen frame pacing
+
+Run on a 1080p display and again at native 4K on Windows and Linux. Use an
+existing mixed board with images, ink and notes. To try the bundled study
+instead, create a **new** test file once with
+`target/release/refdesk -b target/Pacing.refdesk --run examples/study.json`.
+
+```sh
+REFDESK_STRESS_PROJECT=target/Pacing.refdesk \
+  cargo test --locked --release --bin refdesk frame_pacing -- --ignored --nocapture
+```
+
+This opens the actual canvas fullscreen, without controls, autosaves or MCP.
+Keep it visible until it closes. Check the **reported pixel dimensions** and
+renderer, not just the desktop resolution. Each path pans and zooms from fit
+with 30 warm-up frames and 120 measured intervals. Compare median, p95 and
+maximum intervals on the same board, monitor, refresh rate and GTK backend.
+At 60 Hz, a steady interval is about 16.67 ms. Tick intervals measure GTK
+callbacks, not presentation. GDK presentation feedback is backend-dependent;
+check the sample count and report missing feedback rather than substituting
+tick times. A fallback to Cairo during the GPU pass fails the comparison.
 
 ### How the board is drawn
 
