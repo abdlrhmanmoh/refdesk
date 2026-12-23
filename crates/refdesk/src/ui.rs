@@ -1527,8 +1527,13 @@ pub(super) mod tests {
     }
 
     /// The whole window, with its server on a socket of its own.
+    /// Frames `run` may take. Saves and other threads wake the window when they
+    /// finish, which on a busy computer can be during any of them.
+    pub(super) const SETTLES: u64 = 60;
     pub(super) fn app(board: Board, socket: &Path) -> Harness<'static, BoardApp> {
-        let mut h = Harness::builder().build_eframe(|_| BoardApp::with_socket(board, socket));
+        let mut h = Harness::builder()
+            .with_max_steps(SETTLES)
+            .build_eframe(|_| BoardApp::with_socket(board, socket));
         h.run();
         h
     }
@@ -1536,6 +1541,7 @@ pub(super) mod tests {
     fn app_fast(board: Board, socket: &Path) -> Harness<'static, BoardApp> {
         let mut h = Harness::builder()
             .with_step_dt(1. / 60.)
+            .with_max_steps(SETTLES)
             .build_eframe(|_| BoardApp::with_socket(board, socket));
         h.run();
         h

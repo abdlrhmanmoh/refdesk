@@ -1,7 +1,7 @@
 //! Typing notes in the window: placing one, saving and cancelling, and what
 //! happens to the typing when others change the board or it is left.
 
-use super::tests::board;
+use super::tests::{SETTLES, board};
 use super::*;
 use egui::{Event, ImeEvent, Key, Modifiers, PointerButton, Pos2, ViewportEvent, ViewportId, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
@@ -23,6 +23,7 @@ fn window() -> Window {
     // Short frames, so that two clicks can make a double one.
     let mut h = Harness::builder()
         .with_step_dt(1. / 60.)
+        .with_max_steps(SETTLES)
         .build_eframe(|_| BoardApp::with_socket(board, &socket));
     h.run();
     Window { h, dir }
