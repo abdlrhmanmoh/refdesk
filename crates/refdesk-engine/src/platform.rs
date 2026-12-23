@@ -69,6 +69,23 @@ pub fn stamp(m: &fs::Metadata) -> Stamp {
     use std::os::windows::fs::MetadataExt;
     Stamp(m.file_size(), m.last_write_time())
 }
+/// Other targets (wasm32) get size and modification time only.
+#[cfg(not(any(unix, windows)))]
+#[derive(PartialEq, Eq)]
+pub struct Stamp(u64, u64, u64);
+#[cfg(not(any(unix, windows)))]
+pub fn stamp(m: &fs::Metadata) -> Stamp {
+    let modified = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    Stamp(
+        m.len(),
+        modified.as_secs(),
+        u64::from(modified.subsec_nanos()),
+    )
+}
 
 fn temp_name() -> tempfile::Builder<'static, 'static> {
     let mut b = tempfile::Builder::new();

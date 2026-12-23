@@ -105,6 +105,7 @@ impl Server {
 
     /// Listens for [`forward`](crate::forward) and [`call`](crate::call). The folder of `path` is made and
     /// closed to other people, so give the socket a folder of its own. Fails if another window is listening there.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn listen_socket(&mut self, path: &Path) -> Result<()> {
         ensure!(self.socket.is_none(), "Already listening on a socket");
         let dir = path
@@ -169,12 +170,15 @@ impl Drop for Server {
         self.shared.calls.closed.store(true, Ordering::SeqCst);
         lock(&self.shared.calls.running).iter().for_each(Stop::set);
         // A connection of our own wakes each accept loop, so that its port or socket is free when this returns.
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some((path, thread)) = self.socket.take()
             && UnixStream::connect(&path).is_ok()
         {
             finish(&thread);
             let _ = std::fs::remove_file(path);
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = self.socket.take();
         if let Some((port, thread)) = self.http.take()
             && TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok()
         {
@@ -193,6 +197,7 @@ fn finish(thread: &thread::JoinHandle<()>) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn private_dir(dir: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir)?;
     // On Windows the caller's folder is in the user's own application data, which others cannot open.
@@ -262,6 +267,7 @@ macro_rules! sock {
     };
 }
 sock!(TcpStream);
+#[cfg(not(target_arch = "wasm32"))]
 sock!(UnixStream);
 
 /// Reads that must all be over by one moment: a timeout per read would let a client send a byte now and then.
@@ -339,6 +345,7 @@ impl<S: Sock> Drop for Watcher<S> {
 }
 
 /// One line with the call, one line with the CallToolResult, then the connection closes.
+#[cfg(not(target_arch = "wasm32"))]
 fn serve_socket(shared: &Shared, mut stream: UnixStream) -> io::Result<()> {
     let line = client::read_line(&mut Until(&mut stream, Instant::now() + PATIENCE), MOST)?;
     let mut ask: Value = serde_json::from_slice(&line)?;

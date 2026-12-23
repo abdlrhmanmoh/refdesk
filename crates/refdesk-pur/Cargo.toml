@@ -12,6 +12,8 @@ refdesk-core.workspace = true
 memchr = "2"
 # Version 2 boards are SQLite databases. No Rust reader of the format is mature
 # enough to trust with damaged files; SQLite is, and is built here from source.
+# The bundled C build does not compile for wasm32, where v2 reads fail cleanly.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "serialize", "limits", "hooks"] }
 
 [dev-dependencies]

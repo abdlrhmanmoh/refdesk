@@ -28,6 +28,7 @@ pub fn serve(host: &dyn Host, input: impl BufRead, output: impl Write + Send) ->
 
 /// `refdesk mcp`: passes tool calls on to the window listening on `socket`, and answers everything else itself, so
 /// that AI apps connect while the window is closed. `open` may start the window when a call finds none.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn forward(
     socket: &Path,
     open: Option<&(dyn Fn() + Sync)>,

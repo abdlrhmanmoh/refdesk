@@ -20,8 +20,20 @@ const UI_CRATES: &[&str] = &[
 ];
 
 /// Packages that must keep compiling for wasm32. Grow this list as tiers
-/// land (engine, text, render) — never shrink it to make a break pass.
-const WASM_PACKAGES: &[&str] = &["refdesk-core"];
+/// land — never shrink it to make a break pass. Excluded on purpose:
+/// `refdesk` (desktop shell), `refdesk-pur` (bundled SQLite C build;
+/// v1 reads still work on wasm, v2 fails cleanly), and the stub crates
+/// `refdesk-media` / `refdesk-model` until they hold real code.
+const WASM_PACKAGES: &[&str] = &[
+    "refdesk-core",
+    "refdesk-text",
+    "refdesk-render",
+    "refdesk-figure",
+    "refdesk-cutout",
+    "refdesk-mcp",
+    "refdesk-canvas",
+    "refdesk-engine",
+];
 
 /// Tier per workspace crate. A crate may depend only on lower tiers.
 fn tier(name: &str) -> Option<u8> {

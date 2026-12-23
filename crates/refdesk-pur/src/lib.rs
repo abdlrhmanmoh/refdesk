@@ -7,7 +7,17 @@
 mod item;
 mod text;
 mod v1;
+#[cfg(not(target_arch = "wasm32"))]
 mod v2;
+#[cfg(target_arch = "wasm32")]
+mod v2 {
+    use super::{Found, Skipped};
+    use anyhow::{Result, bail};
+
+    pub(crate) fn read(_bytes: &[u8]) -> Result<(Vec<Found>, Skipped)> {
+        bail!("PureRef 2 boards need SQLite, which this build does not have")
+    }
+}
 
 pub use item::{note_item, to_item};
 

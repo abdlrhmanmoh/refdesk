@@ -12,9 +12,12 @@ mod server;
 mod stdio;
 mod tools;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub use client::call;
 pub use server::{PORTS, Server};
-pub use stdio::{forward, serve};
+#[cfg(not(target_arch = "wasm32"))]
+pub use stdio::forward;
+pub use stdio::serve;
 pub use tools::tools;
 
 use serde_json::Value;

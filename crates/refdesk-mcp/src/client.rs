@@ -65,6 +65,7 @@ pub fn request(agent: &Agent, tool: &str, args: Value) -> Vec<u8> {
 }
 
 /// Sends one call and waits for its CallToolResult. Closing the connection is how a call is cancelled.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn exchange(socket: &Path, request: &[u8], stop: &Stop) -> Result<Value, Failure> {
     let mut stream = UnixStream::connect(socket).map_err(|_| Failure::Closed)?;
     send(&mut stream, request).map_err(|_| Failure::Lost)?;
@@ -97,6 +98,7 @@ pub fn exchange(socket: &Path, request: &[u8], stop: &Stop) -> Result<Value, Fai
 }
 
 /// Does one tool call on the open window, for the command line. A failed call is an error with the window's words.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn call(socket: &Path, tool: &str, args: Value) -> Result<Reply> {
     let agent = Agent {
         id: "cli".into(),
