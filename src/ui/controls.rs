@@ -327,6 +327,84 @@ fn menu_button(pop: &gtk::Popover, tip: &str) -> gtk::MenuButton {
     menu.add_css_class("rd-menu");
     menu
 }
+fn pin_button(area: &gtk::DrawingArea, state: &Shared) -> gtk::Button {
+    let pin = canvas_button(area, state, |area, state| {
+        let Some(win) = area.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let Some(surface) = win.surface() else {
+            return;
+        };
+        if let Some(active) = platform::pin::active(&surface) {
+            if !platform::pin::set(&surface, !active) {
+                state.borrow_mut().show("Could not change window stacking");
+                area.queue_draw();
+            }
+        } else {
+            gtk::AlertDialog::builder()
+                .message("Always on top")
+                .detail(platform::pin::help())
+                .build()
+                .show(Some(&win));
+        }
+    });
+    pin.set_child(Some(&row("Always on top", "")));
+    pin.connect_map(|pin| {
+        let active = pin
+            .root()
+            .and_downcast::<gtk::Window>()
+            .and_then(|win| win.surface())
+            .and_then(|surface| platform::pin::active(&surface));
+        let status = match active {
+            Some(true) => "On",
+            Some(false) => "Off",
+            None => "How to…",
+        };
+        pin.set_child(Some(&row("Always on top", status)));
+        identify(pin, &format!("Always on top: {status}"));
+    });
+    pin
+}
+#[test]
+#[ignore = "Opens a test window; needs Windows or X11 with an EWMH window manager"]
+fn pin_window_round_trip() {
+    gtk::init().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let board = Board::open(dir.path().to_owned()).unwrap();
+    let state = Rc::new(RefCell::new(Workspace::new(board)));
+    let area = canvas::new(&state);
+    let win = gtk::Window::builder()
+        .title("Refdesk pin test")
+        .child(&area)
+        .build();
+    let pin = pin_button(&area, &state);
+    let list = gtk::Box::new(Vertical, 1);
+    list.append(&pin);
+    let menu = menu(&area, &state, &list, "Test menu");
+    let bar = gtk::HeaderBar::new();
+    bar.pack_start(&menu);
+    win.set_titlebar(Some(&bar));
+    win.present();
+    let surface = win.surface().unwrap();
+    let wait = |expected| {
+        let start = Instant::now();
+        while !surface.is_mapped()
+            || area.width() == 0
+            || platform::pin::active(&surface) != Some(expected)
+        {
+            assert!(start.elapsed().as_secs() < 3, "expected pin = {expected}");
+            glib::MainContext::default().iteration(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait(false);
+    for expected in [true, false] {
+        menu.popup();
+        pin.emit_clicked();
+        wait(expected);
+    }
+    win.close();
+}
 fn project_menu(
     area: &gtk::DrawingArea,
     state: &Shared,
@@ -360,6 +438,7 @@ fn project_menu(
     // Its on/off state is filled in by `sync`.
     let gpu = button(area, state, Gpu, "GPU acceleration");
     list.append(&gpu);
+    list.append(&pin_button(area, state));
     let file = menu(area, state, &list, "Board menu");
     let name = gtk::Box::new(Horizontal, 8);
     let bytes = glib::Bytes::from_static(include_bytes!("../../assets/io.refdesk.Refdesk.svg"));

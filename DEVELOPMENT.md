@@ -6,7 +6,7 @@ Refdesk is a native Rust application using GTK 4.10+, Cairo and Pango. GTK draws
 
 ## Build and install on Linux
 
-Install a recent stable Rust toolchain (1.89+ with `std::fs::File::try_lock`), pkg-config, a C linker and the GTK 4 development libraries. On Arch: `gtk4 base-devel`. On Ubuntu 24.04: `libgtk-4-dev build-essential pkg-config`.
+Install a recent stable Rust toolchain (1.89+ with `std::fs::File::try_lock`), pkg-config, a C linker, GTK 4 with its X11 backend and Xlib development files. On Arch: `gtk4 libx11 base-devel`. On Ubuntu 24.04: `libgtk-4-dev libx11-dev build-essential pkg-config`.
 
 ```sh
 cargo test --locked
@@ -66,9 +66,20 @@ behavior still needs hands-on verification. The desktop file, MIME rules and
 
 ```sh
 rustup target add x86_64-pc-windows-gnu aarch64-apple-darwin
-PKG_CONFIG_ALLOW_CROSS=1 cargo check --all-targets --target x86_64-pc-windows-gnu
+SYSTEM_DEPS_GTK4_WIN32_NO_PKG_CONFIG=1 SYSTEM_DEPS_GTK4_WIN32_LIB=gtk-4 \
+  PKG_CONFIG_ALLOW_CROSS=1 cargo check --all-targets --target x86_64-pc-windows-gnu
 PKG_CONFIG_ALLOW_CROSS=1 cargo check --all-targets --target aarch64-apple-darwin
 ```
+
+### Test always on top
+
+`cargo test --locked --bin refdesk pin_window_round_trip -- --ignored` opens a
+small test window, uses the menu control and checks the native stacking state
+in both directions. Run on Windows or set `GDK_BACKEND=x11` on a desktop
+whose window manager supports `_NET_WM_STATE_ABOVE`. Bare Xvfb lacks a
+window manager. On Wayland, check the menu guidance and use the compositor's
+pin command; Refdesk never changes desktop rules or pins a different window
+by issuing a command against global focus.
 
 ## Projects and imports
 

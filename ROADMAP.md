@@ -8,8 +8,10 @@ is in the repository; it does not mean a download has been published.
 - [x] Build a portable x86-64 Linux AppImage with GTK, an application icon,
   desktop metadata and the same CLI and MCP entry points as the source build.
 - [x] Add a tagged-release workflow with SHA-256 checksums and a draft for review.
-- [ ] Verify the workflow on GitHub and test the AppImage on clean Linux desktops
-  (X11 and Wayland), including a real MCP client, before publishing.
+- [x] Verify the GitHub build under Xvfb and Weston without system GTK, and
+  test the downloaded AppImage with the MCP SDK on Wayland and XWayland.
+- [ ] Before publishing, check file dialogs, clipboard, drag-and-drop and MCP
+  on clean native X11 and Wayland desktops.
 - [x] Document Windows source builds and connections for Claude, Codex and Pi.
 - [x] Prioritize visible previews, cancel outdated loads and accelerate panning
   across large image-only overviews. Add a repeatable [jump test](DEVELOPMENT.md#large-board-test).
@@ -20,13 +22,16 @@ is in the repository; it does not mean a download has been published.
   the Cairo path as a fallback.
 - [ ] Check [on-screen frame pacing](DEVELOPMENT.md#on-screen-frame-pacing) on real
   mixed boards at 1080p and 4K on Windows and Linux.
-- [ ] Run the [Windows portable test build](packaging/windows/README.md). Verify image
-  import, drawing, MCP and repeated saves of a packed board (`platform::replace`).
+- [x] Run the [Windows portable test build](packaging/windows/README.md). Verify
+  image import, MCP drawing, live reads and repeated packed saves on the runner.
+- [ ] Verify pointer drawing, GPU rendering and save/reopen by hand on a Windows
+  desktop without MSYS2.
 
 ## 0.5 — Artist workflow
 
-- [ ] Always on top. GTK 4 has no portable API for this; investigate native
-  window controls and compositor rules, particularly on Wayland.
+- [x] [Always on top](README.md#keep-references-above-another-app) on Windows
+  and supported X11 desktops. On Wayland, show compositor-specific guidance
+  where available instead of a switch the app cannot enforce.
 - [ ] Adjustable transparency, borderless mode and click-through with a reliable
   way to get control of the window back.
 - [ ] Animated GIF playback (currently only the still frame).

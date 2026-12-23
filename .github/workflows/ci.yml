@@ -56,3 +56,5 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-rust
       - run: cargo test --locked
+      - name: Pin and unpin a GTK window
+        run: GSK_RENDERER=cairo cargo test --locked --bin refdesk pin_window_round_trip -- --ignored

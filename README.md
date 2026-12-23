@@ -30,6 +30,12 @@ A small spinner appears if visible references take more than a quarter second to
 
 Refdesk draws the board with your graphics card when it can. If images look wrong or the board flickers, open the board menu at the top left and turn off **GPU acceleration**. **On, no driver** means GTK found no usable graphics driver, so your processor does the drawing. The setting applies to this computer, not to a board.
 
+## Keep references above another app
+
+Open the board menu at the top left and choose **Always on top**. On Windows and supported X11 desktops, choose it again to unpin the window. This applies to the current window, not the board.
+
+On Wayland the desktop controls pinning. **Always on top → How to…** shows guidance instead of a switch. Try right-clicking the title bar and choosing **Always on Top** or **Keep Above Others**. On Umbriel, focus Refdesk and press **Mod+P** (the default `window-toggle-pinned` shortcut). If you use a compositor rule, match the Wayland application ID `io.refdesk.Refdesk`.
+
 ## Study a reference
 
 | What you want to do | How |

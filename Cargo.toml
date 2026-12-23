@@ -22,8 +22,14 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gdk4-x11 = { version = "0.10", features = ["xlib"] }
+x11 = { version = "2", features = ["xlib"] }
+
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1"
+gdk4-win32 = "0.10"
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 [profile.dev]
 debug = 0

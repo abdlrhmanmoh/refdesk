@@ -7,6 +7,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+pub mod pin;
+
 // Windows 10+ has Unix domain sockets, but std does not expose them there.
 #[cfg(unix)]
 pub use std::os::unix::net::{UnixListener, UnixStream};
