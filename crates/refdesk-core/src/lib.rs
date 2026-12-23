@@ -1,4 +1,5 @@
-//! Board geometry, image decoding and read-only Refdesk projects.
+//! The board model shared by every part of Refdesk: items, geometry, the
+//! document and reading packed projects. No window, renderer or text layout.
 
 pub mod archive;
 mod assets;
@@ -6,5 +7,5 @@ mod board;
 pub mod document;
 
 pub use archive::PackedBoard;
-pub use assets::{MAX_IMAGE, decode, valid_asset};
+pub use assets::{Assets, MAX_IMAGE, decode, valid_asset};
 pub use board::*;

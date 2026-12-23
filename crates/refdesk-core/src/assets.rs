@@ -1,3 +1,4 @@
+use crate::{AssetKind, Item};
 use anyhow::{Context, Result, ensure};
 use image::DynamicImage;
 use std::io::Cursor;
@@ -15,11 +16,21 @@ pub fn decode(bytes: &[u8]) -> Result<DynamicImage> {
     reader.decode().context("Could not decode image")
 }
 pub fn valid_asset(key: &str) -> bool {
-    key.rsplit_once('.').is_some_and(|(stem, ext)| {
-        !stem.is_empty()
-            && stem
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            && matches!(ext, "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp")
-    })
+    AssetKind::Image.valid(key)
+}
+
+/// Where renderers and exporters get bytes from: an open project, a read-only
+/// file, or the window's own cache. Implementations are called from workers.
+pub trait Assets: Send + Sync {
+    /// The original file.
+    fn bytes(&self, kind: AssetKind, key: &str) -> Result<Vec<u8>>;
+    /// A small encoded preview of an image, if one is stored.
+    fn thumb(&self, _key: &str) -> Option<Vec<u8>> {
+        None
+    }
+    /// An encoded still of a video or a rendered model, if one is available.
+    /// `side` is the wanted length of the longer edge in pixels.
+    fn poster(&self, _item: &Item, _side: u32) -> Option<Vec<u8>> {
+        None
+    }
 }

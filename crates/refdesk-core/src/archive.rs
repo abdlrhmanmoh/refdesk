@@ -1,5 +1,5 @@
 //! Stored ZIP64 layout and bounded reads, also used by the editor's writer.
-use crate::{Item, MAX_IMAGE, Shape, View, document::Document, valid_asset};
+use crate::{AssetKind, Item, MAX_IMAGE, View, document::Document, valid_asset};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
@@ -54,10 +54,11 @@ impl PackedBoard {
 }
 
 fn image_keys(doc: &Document) -> impl Iterator<Item = &str> {
-    doc.items.iter().filter_map(|i| match &i.shape {
-        Shape::Image { asset, .. } => Some(asset.as_str()),
-        _ => None,
-    })
+    doc.items
+        .iter()
+        .flat_map(|i| i.assets())
+        .filter(|(kind, _)| *kind == AssetKind::Image)
+        .map(|(_, key)| key)
 }
 
 pub fn keys(doc: &Document) -> HashSet<String> {

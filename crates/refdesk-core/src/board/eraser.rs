@@ -10,7 +10,8 @@ impl Item {
     pub fn erased_by(&self, from: Pt, to: Pt, radius: f64) -> bool {
         // Stored arrow bounds cover only the shaft.
         let pad = match self.shape {
-            Shape::Image { .. } | Shape::Note { .. } => return false,
+            _ if self.is_media() => return false,
+            Shape::Note { .. } => return false,
             Shape::Arrow { .. } => self.size * ARROW_WING,
             _ => 0.,
         };
@@ -19,7 +20,7 @@ impl Item {
         let top = from[1].min(to[1]) - reach;
         let right = from[0].max(to[0]) + reach;
         let bottom = from[1].max(to[1]) + reach;
-        let [x, y, w, h] = self.bounds;
+        let [x, y, w, h] = self.outline();
         if x - pad > right || y - pad > bottom || x + w + pad < left || y + h + pad < top {
             return false;
         }
@@ -41,13 +42,16 @@ impl Item {
         };
         let path = |pts: &[Pt]| pts.windows(2).any(|p| hits(p[0], p[1]));
         match &self.shape {
-            Shape::Stroke { points } => match points.as_slice() {
+            Shape::Stroke { points, .. } => match points.as_slice() {
                 [p] => segment(*p, from, to) <= reach,
                 pts => path(pts),
             },
             Shape::Arrow { points } => path(points) || path(&arrow_head(*points, self.size)),
-            Shape::Rect => path(&[[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]),
-            Shape::Image { .. } | Shape::Note { .. } => false,
+            Shape::Rect => {
+                let [a, b, c, d] = self.corners();
+                path(&[a, b, c, d, a])
+            }
+            _ => false,
         }
     }
 }
@@ -57,13 +61,14 @@ mod tests {
     use super::*;
 
     fn item(shape: Shape) -> Item {
-        Item::path(1, shape, crate::board::CORAL.into(), 4.)
+        Item::path(1, shape, crate::board::CORAL, 4.)
     }
 
     #[test]
     fn sweep_crosses_between_endpoints_and_respects_width() {
         let line = item(Shape::Stroke {
             points: vec![[0., 0.], [100., 0.]],
+            pressure: vec![],
         });
         assert!(line.erased_by([41., -100000.], [41., 100000.], 1.));
         assert!(line.erased_by([10., 3.], [90., 3.], 1.));
@@ -75,6 +80,7 @@ mod tests {
     fn stroke_follows_each_segment_not_its_bounding_box() {
         let stroke = item(Shape::Stroke {
             points: vec![[0., 0.], [0., 40.], [40., 40.]],
+            pressure: vec![],
         });
         assert!(stroke.erased_by([20., 20.], [20., 60.], 1.));
         assert!(!stroke.erased_by([10., 10.], [30., 30.], 1.));
@@ -84,6 +90,7 @@ mod tests {
     fn dot_and_tap_use_round_boundaries() {
         let dot = item(Shape::Stroke {
             points: vec![[0., 0.]],
+            pressure: vec![],
         });
         assert!(dot.erased_by([3., 4.], [3., 4.], 3.));
         assert!(!dot.erased_by([3., 4.01], [3., 4.01], 3.));
@@ -120,15 +127,7 @@ mod tests {
             text: "note".into(),
             min_height: None,
         };
-        let image = Shape::Image {
-            asset: String::new(),
-            name: String::new(),
-            source: None,
-            pixels: None,
-            turns: 0,
-            mirror: false,
-            crop: None,
-        };
+        let image = Shape::Image(Default::default());
         for shape in [note, image] {
             let mut i = item(shape);
             i.bounds = [0., 0., 100., 100.];

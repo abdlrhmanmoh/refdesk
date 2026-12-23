@@ -2,10 +2,14 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 mod eraser;
+mod media;
+
+pub use media::*;
 
 pub type Pt = [f64; 2];
 pub type Rect = [f64; 4];
 pub const CORAL: &str = "#ff855e";
+pub const PAPER: &str = "#ffe4a1";
 pub const BG: &str = "#181a1f";
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct View {
@@ -47,6 +51,15 @@ impl View {
 pub fn dist(a: Pt, b: Pt) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
+/// Turn a point clockwise (y points down) about `c`.
+pub fn rotate([x, y]: Pt, c: Pt, degrees: f64) -> Pt {
+    if degrees == 0. {
+        return [x, y];
+    }
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let (a, b) = (x - c[0], y - c[1]);
+    [c[0] + a * cos - b * sin, c[1] + a * sin + b * cos]
+}
 const ARROW_WING: f64 = 4.5;
 /// Open arrowhead polyline, with the tip in the middle.
 pub fn arrow_head([a, b]: [Pt; 2], size: f64) -> [Pt; 3] {
@@ -82,19 +95,11 @@ pub fn check_rect([x, y, w, h]: Rect) -> Result<()> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Shape {
-    Image {
-        asset: String,
-        name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        source: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pixels: Option<[u32; 2]>,
-        turns: u8,
-        mirror: bool,
-        /// Visible part as fractions of the stored file, before turns and mirror.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        crop: Option<Rect>,
-    },
+    Image(Picture),
+    /// `refdesk/2`. The file is under `videos/`; bounds, turns and crop work as for pictures.
+    Video(Picture),
+    /// `refdesk/2`. The file is under `models/`.
+    Model(Box<Model>),
     Note {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +107,9 @@ pub enum Shape {
     },
     Stroke {
         points: Vec<Pt>,
+        /// Pen width factor for every point, or empty for an even line.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pressure: Vec<f32>,
     },
     Arrow {
         points: [Pt; 2],
@@ -124,26 +132,143 @@ fn flip([x, y, w, h]: Rect, mirror: bool) -> Rect {
 pub struct Item {
     pub id: u64,
     pub bounds: Rect,
+    #[serde(default = "paper")]
     pub color: String,
+    #[serde(default = "one")]
     pub size: f64,
+    /// Clockwise degrees about the centre of `bounds`. Strokes and arrows bake
+    /// rotation into their points instead, so theirs is always 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rot: f64,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub opacity: f64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub gray: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
+    /// Items sharing a number are selected and moved together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<u64>,
     #[serde(flatten)]
     pub shape: Shape,
 }
+fn paper() -> String {
+    PAPER.into()
+}
+fn one() -> f64 {
+    1.
+}
+fn is_zero(v: &f64) -> bool {
+    *v == 0.
+}
+fn is_one(v: &f64) -> bool {
+    *v == 1.
+}
+fn is_false(v: &bool) -> bool {
+    !v
+}
 impl Item {
-    pub fn path(id: u64, shape: Shape, color: String, size: f64) -> Self {
-        let mut a = Self {
+    pub fn new(id: u64, shape: Shape, bounds: Rect, color: impl Into<String>, size: f64) -> Self {
+        Self {
             id,
-            bounds: [0.; 4],
-            shape,
-            color,
+            bounds,
+            color: color.into(),
             size,
-        };
+            rot: 0.,
+            opacity: 1.,
+            gray: false,
+            locked: false,
+            hidden: false,
+            group: None,
+            shape,
+        }
+    }
+    /// A stroke or arrow, whose bounds follow from its points.
+    pub fn path(id: u64, shape: Shape, color: impl Into<String>, size: f64) -> Self {
+        let mut a = Self::new(id, shape, [0.; 4], color, size);
         a.rebound();
         a
     }
+    pub fn picture(&self) -> Option<&Picture> {
+        match &self.shape {
+            Shape::Image(p) | Shape::Video(p) => Some(p),
+            _ => None,
+        }
+    }
+    pub fn picture_mut(&mut self) -> Option<&mut Picture> {
+        match &mut self.shape {
+            Shape::Image(p) | Shape::Video(p) => Some(p),
+            _ => None,
+        }
+    }
+    pub fn model(&self) -> Option<&Model> {
+        match &self.shape {
+            Shape::Model(m) => Some(m),
+            _ => None,
+        }
+    }
+    /// Pictures, videos and models: items backed by a file, which never recolor.
+    pub fn is_media(&self) -> bool {
+        matches!(
+            self.shape,
+            Shape::Image(_) | Shape::Video(_) | Shape::Model(_)
+        )
+    }
+    /// Strokes and arrows.
+    pub fn is_path(&self) -> bool {
+        matches!(self.shape, Shape::Stroke { .. } | Shape::Arrow { .. })
+    }
+    /// Main file, with the archive folder it lives in.
+    pub fn asset(&self) -> Option<(AssetKind, &str)> {
+        match &self.shape {
+            Shape::Image(p) => Some((AssetKind::Image, &p.asset)),
+            Shape::Video(p) => Some((AssetKind::Video, &p.asset)),
+            Shape::Model(m) => Some((AssetKind::Model, &m.asset)),
+            _ => None,
+        }
+    }
+    /// Every file this item needs, including the original behind a cut-out.
+    pub fn assets(&self) -> impl Iterator<Item = (AssetKind, &str)> {
+        let cut = match &self.shape {
+            Shape::Image(p) => p.cut.as_deref(),
+            _ => None,
+        };
+        self.asset()
+            .into_iter()
+            .chain(cut.map(|key| (AssetKind::Image, key)))
+    }
+    pub fn center(&self) -> Pt {
+        let [x, y, w, h] = self.bounds;
+        [x + w / 2., y + h / 2.]
+    }
+    /// The corners as seen on the board, clockwise from the item's top left.
+    pub fn corners(&self) -> [Pt; 4] {
+        let [x, y, w, h] = self.bounds;
+        let c = self.center();
+        [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|p| rotate(p, c, self.rot))
+    }
+    /// Upright box around the item as rotated, without pen width.
+    pub fn outline(&self) -> Rect {
+        if self.rot == 0. {
+            return self.bounds;
+        }
+        bounds(self.corners().into_iter().map(|[x, y]| [x, y, 0., 0.])).unwrap()
+    }
+    /// Upright box around everything the item paints.
+    pub fn ink_bounds(&self) -> Rect {
+        let pad = match self.shape {
+            Shape::Stroke { .. } | Shape::Rect => self.size,
+            Shape::Arrow { .. } => 4. * self.size,
+            _ => 0.,
+        };
+        let [x, y, w, h] = self.outline();
+        [x - pad, y - pad, w + 2. * pad, h + 2. * pad]
+    }
     fn points(&self) -> &[Pt] {
         match &self.shape {
-            Shape::Stroke { points } => points,
+            Shape::Stroke { points, .. } => points,
             Shape::Arrow { points } => points,
             _ => &[],
         }
@@ -160,10 +285,17 @@ impl Item {
             (0.05..=2000.).contains(&self.size),
             "invalid pen or font size"
         );
+        ensure!(self.rot.is_finite(), "invalid rotation");
+        ensure!((0.0..=1.).contains(&self.opacity), "invalid opacity");
         match &self.shape {
-            Shape::Image { asset, crop, .. } => {
-                ensure!(crate::assets::valid_asset(asset), "invalid image key");
-                if let Some([x, y, w, h]) = *crop {
+            Shape::Image(p) | Shape::Video(p) => {
+                let kind = self.asset().unwrap().0;
+                ensure!(kind.valid(&p.asset), "invalid image key");
+                ensure!(
+                    p.cut.as_deref().is_none_or(crate::assets::valid_asset),
+                    "invalid cut-out key"
+                );
+                if let Some([x, y, w, h]) = p.crop {
                     let e = 1e-6;
                     ensure!(
                         x >= -e
@@ -176,12 +308,19 @@ impl Item {
                     );
                 }
             }
+            Shape::Model(m) => {
+                ensure!(AssetKind::Model.valid(&m.asset), "invalid model key");
+                m.valid()?;
+            }
             Shape::Note { text, .. } => ensure!(
                 !text.trim().is_empty() && text.len() <= 8192 && !text.contains('\0'),
                 "invalid note (1–8192 bytes)"
             ),
-            Shape::Stroke { points } => ensure!(
-                !points.is_empty() && points.len() <= 100000,
+            Shape::Stroke { points, pressure } => ensure!(
+                !points.is_empty()
+                    && points.len() <= 100000
+                    && (pressure.is_empty() || pressure.len() == points.len())
+                    && pressure.iter().all(|p| (0.0..=10.).contains(p)),
                 "invalid point count"
             ),
             _ => {}
@@ -195,6 +334,7 @@ impl Item {
         Ok(())
     }
     pub fn hit(&self, p: Pt, t: f64) -> bool {
+        let p = rotate(p, self.center(), -self.rot);
         let d = t + self.size / 2.;
         if !inside(self.bounds, p, d) {
             return false;
@@ -206,28 +346,25 @@ impl Item {
             }
             Shape::Rect => !inside(self.bounds, p, -d),
             // A 5 px hit halo can cover the adjacent thumbnail at overview zoom.
-            Shape::Image { .. } | Shape::Note { .. } => inside(self.bounds, p, 0.),
+            _ => inside(self.bounds, p, 0.),
         }
     }
     /// Caught by a selection rectangle. A drawn frame around other items only
     /// counts when its outline is reached, not when selecting inside it.
     pub fn touches(&self, [x, y, w, h]: Rect) -> bool {
-        let [l, t, iw, ih] = self.bounds;
+        let [l, t, iw, ih] = self.outline();
         let overlap = l <= x + w && x <= l + iw && t <= y + h && y <= t + ih;
         let within = l < x && t < y && x + w < l + iw && y + h < t + ih;
         overlap && !(matches!(self.shape, Shape::Rect) && within)
     }
-    /// Where the whole image would be on the board if it were not cropped.
+    /// Where the whole image would be if it were not cropped, before `rot`.
     pub fn full(&self) -> Option<Rect> {
-        let Shape::Image {
+        let Picture {
             crop,
             turns,
             mirror,
             ..
-        } = &self.shape
-        else {
-            return None;
-        };
+        } = self.picture()?;
         let [x, y, w, h] = self.bounds;
         let [cx, cy, cw, ch] = flip(turn(crop.unwrap_or(WHOLE), *turns), *mirror);
         let (fw, fh) = (w / cw, h / ch);
@@ -243,12 +380,12 @@ impl Item {
             cw > w * 1e-3 && ch > h * 1e-3,
             "The crop leaves nothing of the image"
         );
-        let Shape::Image {
+        let Some(Picture {
             crop,
             turns,
             mirror,
             ..
-        } = &mut self.shape
+        }) = self.picture_mut()
         else {
             unreachable!()
         };
@@ -268,11 +405,11 @@ impl Item {
         }
         let [ox, oy, w, h] = self.bounds;
         self.bounds = [x, y, w * k, h * k];
-        if !matches!(self.shape, Shape::Image { .. }) {
+        if !self.is_media() {
             self.size *= k;
         }
         let pts: &mut [Pt] = match &mut self.shape {
-            Shape::Stroke { points } => points,
+            Shape::Stroke { points, .. } => points,
             Shape::Arrow { points } => points,
             _ => &mut [],
         };

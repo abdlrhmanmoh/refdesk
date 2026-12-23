@@ -1,5 +1,5 @@
 //! The on-disk board.json format, shared by packed and directory projects.
-use crate::{Item, View};
+use crate::{Item, Pt, Shape, View};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -71,7 +71,39 @@ impl Navigation {
 }
 
 fn format_version() -> String {
-    "refdesk/1".to_owned()
+    V1.to_owned()
+}
+pub const V1: &str = "refdesk/1";
+/// Adds videos, 3D models and freely rotated items.
+pub const V2: &str = "refdesk/2";
+
+/// One message under a comment. `by` is empty for the person at the board.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    #[serde(default)]
+    pub by: String,
+    pub text: String,
+    /// Milliseconds since 1970.
+    #[serde(default)]
+    pub time: f64,
+}
+/// A pinned conversation. IDs come from the same counter as items. Comments
+/// are saved with the board, but like messages they are not part of undo.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: u64,
+    pub at: Pt,
+    /// The item it is pinned to, and where on it as fractions of its outline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<Pt>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+    pub thread: Vec<Message>,
+}
+fn no_comments(list: &Arc<Vec<Comment>>) -> bool {
+    list.is_empty()
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Document {
@@ -82,6 +114,11 @@ pub struct Document {
     pub items: Arc<Vec<Item>>,
     #[serde(default, skip_serializing_if = "Navigation::is_empty")]
     pub navigation: Arc<Navigation>,
+    #[serde(default, skip_serializing_if = "no_comments")]
+    pub comments: Arc<Vec<Comment>>,
+    /// Board color, when it is not the usual dark one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
     pub next: u64,
     pub view: View,
     pub revision: u64,
@@ -92,6 +129,8 @@ impl Document {
             format: format_version(),
             items: Arc::default(),
             navigation: Arc::default(),
+            comments: Arc::default(),
+            background: None,
             next: 1,
             view: View::new(),
             revision: 0,
@@ -100,7 +139,7 @@ impl Document {
 
     pub fn validate(&self) -> Result<()> {
         ensure!(
-            self.format == format_version(),
+            matches!(self.format.as_str(), V1 | V2),
             "unsupported project format"
         );
         ensure!(self.next > 0, "invalid next item id");
@@ -114,6 +153,12 @@ impl Document {
         }
         ensure!(self.view.zoom > 0., "invalid viewport");
         self.navigation.validate(&seen)
+    }
+
+    /// The oldest format that can hold this board. Set `format` to this on save.
+    pub fn needed_format(&self) -> &'static str {
+        let new = |i: &Item| i.rot != 0. || matches!(i.shape, Shape::Video(_) | Shape::Model(_));
+        if self.items.iter().any(new) { V2 } else { V1 }
     }
 
     pub fn items_mut(&mut self) -> &mut Vec<Item> {

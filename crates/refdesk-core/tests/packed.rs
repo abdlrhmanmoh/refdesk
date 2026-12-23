@@ -57,7 +57,7 @@ fn loads_original_and_optional_thumbnail_from_workers() -> Result<()> {
     assert_eq!(board.revision, 17);
     assert_eq!(board.view.center, [-2., 3.]);
     assert_eq!(board.view.zoom, 1.5);
-    assert!(matches!(&board.items[0].shape, Shape::Image { asset, .. } if asset == "ref.png"));
+    assert!(matches!(&board.items[0].shape, Shape::Image(p) if p.asset == "ref.png"));
     std::thread::scope(|scope| {
         scope.spawn(|| assert_eq!(board.image("ref.png").unwrap(), b"original"));
         scope.spawn(|| assert_eq!(board.thumb("ref.png").unwrap(), b"thumbnail"));
@@ -73,7 +73,7 @@ fn rejects_bad_versions_references_ids_and_geometry() -> Result<()> {
     let file = pack("refdesk-zip/2", &document(), &assets)?;
     assert!(PackedBoard::open(file.path()).is_err());
     for (pointer, value) in [
-        ("/format", json!("refdesk/2")),
+        ("/format", json!("refdesk/3")),
         ("/items/0/asset", json!("missing.png")),
         ("/items/0/id", json!(0)),
         ("/next", json!(1)),
