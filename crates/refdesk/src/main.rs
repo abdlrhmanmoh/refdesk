@@ -3,7 +3,7 @@ mod ui;
 
 use anyhow::{Context, Result, bail, ensure};
 use refdesk_core::Assets;
-use refdesk_engine::{archive, board::Board, data_dir};
+use refdesk_engine::{archive, assets, board::Board, data_dir};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -33,14 +33,22 @@ fn main() -> Result<()> {
                 refdesk_mcp::forward(&socket, None, stdin, &mut stdout).map_err(anyhow::Error::from)
             }
             (Some("--headless"), Some(path), None) => {
-                let board = open_board(Path::new(&path))?;
+                let board = open_or_create(Path::new(&path))?;
+                let revision = board.doc.revision;
+                let board = Arc::new(Mutex::new(board));
                 let host = host::BoardHost {
-                    board: Arc::new(Mutex::new(board)),
+                    board: board.clone(),
                     say: Arc::new(Mutex::new(String::new())),
                 };
                 let stdin = io::BufReader::new(io::stdin());
                 let mut stdout = io::stdout();
-                refdesk_mcp::serve(&host, stdin, &mut stdout).map_err(anyhow::Error::from)
+                let served = refdesk_mcp::serve(&host, stdin, &mut stdout);
+                // Every edit already saved itself; this refreshes the stored preview.
+                let board = board.lock().unwrap_or_else(|e| e.into_inner());
+                if board.doc.revision != revision {
+                    board.checkpoint()?;
+                }
+                served.map_err(anyhow::Error::from)
             }
             _ => bail!("usage: refdesk mcp [--headless BOARD]"),
         },
@@ -110,6 +118,27 @@ refdesk board_history JSON      Undo or redo"
         Some(path) if Path::new(path).is_dir() => run_window(Some(PathBuf::from(path))),
         _ => bail!("See refdesk --help"),
     }
+}
+
+/// Open a project, creating an empty packed `.refdesk` file first when the
+/// path names one that does not exist yet.
+fn open_or_create(path: &Path) -> Result<Board> {
+    if is_packed_name(path) && !path.try_exists()? {
+        let stage = tempfile::tempdir()?;
+        let fresh = Board::open(stage.path().to_path_buf())?;
+        // Never overwrites. Losing the race to another creator is fine.
+        if let Err(e) = archive::create(path, &fresh)
+            && !path.is_file()
+        {
+            return Err(e).with_context(|| format!("creating {}", path.display()));
+        }
+    }
+    open_board(path)
+}
+
+fn is_packed_name(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("refdesk"))
 }
 
 fn live_socket() -> PathBuf {
@@ -254,6 +283,32 @@ struct Job {
     read: bool,
 }
 
+/// Apply every import and edit without saving; the caller saves once all of
+/// them worked.
+fn apply_job(board: &mut Board, job: &Job, say: &Arc<Mutex<String>>) -> Result<()> {
+    board.defer_saves(true);
+    let mut imported = Vec::new();
+    let result = (|| {
+        for import in &job.imports {
+            let items = assets::import(&board.storage, import, None)
+                .with_context(|| format!("importing {}", import.display()))?;
+            imported.extend(items.iter().cloned());
+            board.add_new(items, None)?;
+        }
+        if let Some(script) = &job.script {
+            // Silent on success: --read output must stay machine-readable JSON.
+            host::handle(board, say, "", "board_edit", script)?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        // A folder project keeps files in place, so take the new ones back.
+        assets::discard(&board.storage, &imported);
+    }
+    board.defer_saves(false);
+    result
+}
+
 fn script_value(path: &str) -> Result<Value> {
     let (mut batch, base): (Value, PathBuf) = if path == "-" {
         (serde_json::from_reader(io::stdin())?, PathBuf::from("."))
@@ -273,12 +328,11 @@ fn script_value(path: &str) -> Result<Value> {
         .and_then(Value::as_array_mut)
         .context("Expected a JSON board_edit object with ops, or an array of operations")?;
     for op in ops {
-        if op["op"] == "image"
+        if matches!(op["op"].as_str(), Some("image" | "video" | "model"))
             && let Some(name) = op["path"].as_str()
         {
             op["path"] = serde_json::to_value(
-                base.join(name)
-                    .canonicalize()
+                refdesk_engine::platform::canonical(&base.join(name))
                     .with_context(|| format!("reading {name}"))?,
             )?;
         }
@@ -313,23 +367,39 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
     }
     let editing = !job.imports.is_empty() || job.script.is_some();
-    let mut board = open_board(&path)?;
+    // Refuse a bad --render before anything is changed.
+    if job.output.as_deref() == Some(Path::new("-")) {
+        ensure!(!job.read, "--read and --render - both write to stdout");
+    } else if let Some(out) = &job.output {
+        ensure!(
+            out.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("png")),
+            "--render needs a .png filename or -"
+        );
+        ensure!(!out.try_exists()?, "{} already exists", out.display());
+    }
+    let create = !path.try_exists()?;
+    if create {
+        ensure!(editing, "No board at {}", path.display());
+        ensure!(is_packed_name(&path), "New boards need a .refdesk filename");
+    }
     let say = Arc::new(Mutex::new(String::new()));
-
-    for import in &job.imports {
-        let items = refdesk_engine::assets::import(&board.storage, import, None)
-            .with_context(|| format!("importing {}", import.display()))?;
-        board.add_new(items, None)?;
-    }
-    if let Some(script) = &job.script {
-        let reply = host::handle(&mut board, &say, "", "board_edit", script)?;
-        for text in &reply.text {
-            println!("{text}");
+    // A new NAME.refdesk is built privately and only packed into place once
+    // every import and edit succeeded, so failures leave nothing behind.
+    let mut board = if create {
+        let stage = tempfile::tempdir()?;
+        let mut fresh = Board::open(stage.path().to_path_buf())?;
+        apply_job(&mut fresh, &job, &say)?;
+        archive::create(&path, &fresh)?;
+        open_board(&path)?
+    } else {
+        let mut board = open_board(&path)?;
+        if editing {
+            apply_job(&mut board, &job, &say)?;
+            board.checkpoint()?;
         }
-    }
-    if editing {
-        board.save()?;
-    }
+        board
+    };
     if let Some(out) = &job.output {
         let png = refdesk_render::export(
             &board.doc,
@@ -343,12 +413,9 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
         if out == Path::new("-") {
             io::stdout().lock().write_all(&png)?;
         } else {
-            ensure!(
-                out.extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("png")),
-                "--render needs a .png filename or -"
-            );
-            fs::write(out, png)?;
+            fs::File::create_new(out)
+                .and_then(|mut file| file.write_all(&png))
+                .with_context(|| format!("writing {}", out.display()))?;
         }
     }
     if job.read || (!editing && job.output.is_none()) {
