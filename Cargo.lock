@@ -2343,6 +2343,7 @@ dependencies = [
  "refdesk-pur",
  "refdesk-render",
  "refdesk-text",
+ "refdesk-ui",
  "rfd",
  "serde_json",
  "tempfile",
@@ -2485,6 +2486,17 @@ dependencies = [
  "swash",
  "unicode-script",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "refdesk-ui"
+version = "0.4.0"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "refdesk-canvas",
+ "refdesk-core",
+ "wgpu",
 ]
 
 [[package]]

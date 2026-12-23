@@ -22,6 +22,7 @@ refdesk-media = { path = "crates/refdesk-media" }
 refdesk-cutout = { path = "crates/refdesk-cutout" }
 refdesk-pur = { path = "crates/refdesk-pur" }
 refdesk-mcp = { path = "crates/refdesk-mcp" }
+refdesk-ui = { path = "crates/refdesk-ui" }
 
 anyhow = "1"
 serde = { version = "1", features = ["derive", "rc"] }

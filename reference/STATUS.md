@@ -14,6 +14,10 @@ exercised manually. Undo is `Patch` diffs with `begin`/`commit` gesture grouping
 `Arc` pointer swaps. The canvas cache is content-hash keyed with a 512 MiB byte budget
 and a 2048px atlas.
 
+The window widget now lives in `refdesk-ui` behind a `BoardSource` intent trait (desktop adapts the
+engine board); every tier compiles for wasm32 (`cargo xtask wasm`), with the runtime caveats recorded
+in `ARCHITECTURE.md`.
+
 **Still stubbed, by decision:** `refdesk-media` and `refdesk-model` (the `wip/media` and
 `wip/model3d` branches were never compiled; video/3D items have no live rendering yet).
 Window lacks pen/note/comment editing and figure posing (MCP ops can create them).

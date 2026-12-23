@@ -33,6 +33,7 @@ const WASM_PACKAGES: &[&str] = &[
     "refdesk-mcp",
     "refdesk-canvas",
     "refdesk-engine",
+    "refdesk-ui",
 ];
 
 /// Tier per workspace crate. A crate may depend only on lower tiers.
@@ -43,7 +44,7 @@ fn tier(name: &str) -> Option<u8> {
         | "refdesk-media" => 1,
         "refdesk-render" | "refdesk-model" => 2,
         "refdesk-canvas" => 3,
-        "refdesk-engine" => 4,
+        "refdesk-engine" | "refdesk-ui" => 4,
         "refdesk" => 5,
         _ => return None,
     })
@@ -111,7 +112,11 @@ fn check_layers(graph: &BTreeMap<String, Vec<String>>) -> Result<(), Vec<String>
     for (name, deps) in graph {
         let own = tier(name).expect("tiered crate");
         for dep in deps {
-            if UI_CRATES.contains(&dep.as_str()) && name != "refdesk" {
+            // The app may use every UI crate; the shared widget crate may
+            // use egui/egui-wgpu but never eframe, winit or rfd.
+            let ui_ok = name == "refdesk"
+                || (name == "refdesk-ui" && matches!(dep.as_str(), "egui" | "egui-wgpu"));
+            if UI_CRATES.contains(&dep.as_str()) && !ui_ok {
                 problems.push(format!("{name} depends on UI crate {dep}"));
             }
             if let Some(dep_tier) = tier(dep)
@@ -183,6 +188,10 @@ mod tests {
         let graph: BTreeMap<String, Vec<String>> = BTreeMap::from([
             ("refdesk-core".into(), vec!["serde".into()]),
             ("refdesk-engine".into(), vec!["refdesk-core".into()]),
+            (
+                "refdesk-ui".into(),
+                vec!["egui".into(), "refdesk-canvas".into()],
+            ),
             (
                 "refdesk".into(),
                 vec!["eframe".into(), "refdesk-engine".into()],

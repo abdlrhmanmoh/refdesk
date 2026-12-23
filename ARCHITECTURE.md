@@ -15,14 +15,16 @@ no GTK, Cairo, Pango or web view. Each crate knows only the ones above it.
 | `refdesk-figure` | The posable body: builds, joints, poses, skin |
 | `refdesk-model` | 3D: loading, posing, drawing, picking, lines on surfaces |
 | `refdesk-canvas` | The window's GPU board renderer |
+| `refdesk-ui` | The shared board widget (canvas callback, hit-testing, pan/zoom/drag intents) over a `BoardSource` trait; the desktop shell adapts the engine board, the web shell will adapt a memory document. Depends on egui/egui-wgpu only, never eframe/winit/rfd |
 | `refdesk-mcp` | MCP messages, tool list and transports, behind a `Host` trait |
 | `refdesk` | The window, the command line, and everything wired together |
 
 ## Tiers and the web build
 
 `cargo xtask layers` enforces the tiers (0 `core`, 1 `text`/`pur`/`figure`/`cutout`/`mcp`/`media`, 2
-`render`/`model`, 3 `canvas`, 4 `engine`, 5 the `refdesk` app): only the app may depend on egui, eframe,
-winit or rfd, and no crate may depend on a higher tier. `cargo xtask wasm` keeps the wasm-safe list
+`render`/`model`, 3 `canvas`, 4 `engine`/`ui`, 5 the `refdesk` app): only the app may depend on eframe,
+winit or rfd, and only the app and `refdesk-ui` on egui/egui-wgpu, and no crate may depend on a higher
+tier. `cargo xtask wasm` keeps the wasm-safe list
 compiling for `wasm32-unknown-unknown` (all of the above except `pur`, whose bundled SQLite C build is
 native-only — PureRef v1 reads still work on wasm, v2 fails cleanly — and the stub `media`/`model`).
 
@@ -36,10 +38,9 @@ Compiling for wasm is not the same as running there. Runtime caveats, by crate:
   are native-only (`cfg(not(target_arch = "wasm32"))`).
 - `refdesk-render` falls back to one decode thread where parallelism is unavailable, which wasm gets.
 
-The web shell (`apps/refdesk-web`, not yet built) is planned as a third shell over the same crates:
-a shared `refdesk-ui` widget crate (canvas callback, hit-testing, pan/zoom/drag intents) that the
-desktop app drives from the engine board and the web app from a memory document, with file handles
-kept in IndexedDB and only the board JSON and thumbnails in OPFS.
+The web shell (`apps/refdesk-web`, not yet built) will be a third shell over the same crates, driving
+the shared `refdesk-ui` widget from a memory document, with file handles kept in IndexedDB and only
+the board JSON and thumbnails in OPFS.
 
 ## Rules
 
