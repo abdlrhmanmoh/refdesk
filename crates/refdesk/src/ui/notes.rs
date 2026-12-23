@@ -84,18 +84,6 @@ impl Window {
         }
         self.h.run();
     }
-    fn drag(&mut self, from: Pt, to: Pt) {
-        self.h.run_steps(30);
-        let (from, to) = (self.screen(from), self.screen(to));
-        self.h.hover_at(from);
-        self.h.run();
-        self.button(from, true, Modifiers::NONE);
-        self.h.step();
-        self.h.hover_at(to);
-        self.h.step();
-        self.button(to, false, Modifiers::NONE);
-        self.h.run();
-    }
     fn key(&mut self, key: Key) {
         self.h.key_press(key);
         self.h.run();
