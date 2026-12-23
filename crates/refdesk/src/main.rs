@@ -15,6 +15,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 fn main() -> Result<()> {
@@ -308,12 +309,45 @@ fn native_window(title: String, x11: bool, make: MakeApp) -> Result<(), eframe::
     if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON) {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         event_loop_builder: force_x11(x11),
         ..Default::default()
     };
-    eframe::run_native("Refdesk", options, Box::new(move |_cc| Ok(make())))
+    if x11 {
+        // Nothing slows an XWayland window down to the screen's pace, so while
+        // the mouse moves its frames pile up in the driver's queue and dragging
+        // trails by up to three of them. Without the queue the newest frame is
+        // shown, and the Wayland compositor still keeps it from tearing.
+        options.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
+    }
+    eframe::run_native(
+        "Refdesk",
+        options,
+        Box::new(move |cc| {
+            if x11 {
+                limit_frames(&cc.egui_ctx);
+            }
+            Ok(make())
+        }),
+    )
+}
+
+/// Without vsync a wheel zoom would draw thousands of frames a second. This is
+/// above what nearly every screen shows and below what a hand can feel.
+fn limit_frames(ctx: &egui::Context) {
+    const APART: Duration = Duration::from_millis(4);
+    let last = Mutex::new(None::<Instant>);
+    ctx.on_begin_pass(
+        "limit frames",
+        Arc::new(move |_| {
+            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(early) = last.and_then(|t| APART.checked_sub(t.elapsed())) {
+                std::thread::sleep(early);
+            }
+            *last = Some(Instant::now());
+        }),
+    );
 }
 
 /// Whether to take X11 (XWayland) although winit would take Wayland, where it
@@ -595,6 +629,19 @@ mod tests {
             let var = |name: &str| one.contains(&name).then(|| "1".into());
             assert!(!prefer_x11(var, || panic!("asked")));
         }
+    }
+
+    #[test]
+    fn frames_are_kept_a_little_apart() {
+        let ctx = egui::Context::default();
+        limit_frames(&ctx);
+        let start = Instant::now();
+        for _ in 0..6 {
+            ctx.run_ui(Default::default(), |_| {})
+                .textures_delta
+                .clear();
+        }
+        assert!(start.elapsed() >= Duration::from_millis(20));
     }
 
     #[test]
