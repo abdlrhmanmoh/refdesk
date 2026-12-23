@@ -11,7 +11,7 @@ may have committed something newer on `pi-agent-<id>`; compare before continuing
 
 | Branch | Worker id | Crates |
 | --- | --- | --- |
-| `wip/engine` | d73e1028 | `refdesk-engine`, and the rest of `refdesk-core` (geometry, zip/2, arranging) |
+| `wip/engine` | d73e1028 | `refdesk-core` part is done and tested (commit `905caf1`, can be merged by itself after review). `refdesk-engine` was never compiled: storage, versions, imports, board, ops, undo, clipboard, comments and saves are written; `lib.rs` is still a stub, and `project.rs` (sessions, batch import), tests and benchmarks are missing |
 | `wip/text-render` | 1bea7785 | `refdesk-text`, `refdesk-render`: worker says finished with tests passing; needs review and merging |
 | `wip/canvas` | 249fbd68 | `refdesk-canvas`: feature code written, its 27 tests passed. Fix `examples/bench.rs` line 329 (use `0..200u32`) or `cargo test` fails to build; then run the benchmarks (no speed numbers exist), `cargo fmt`, and test with the real `refdesk_render::note`. Missing: text on failed placeholders, mips for live pictures |
 | `wip/model3d` | 649d45ff | `refdesk-model`: never compiled. Loaders, posing, picking and the shader are written; `render/mod.rs` (Renderer, Gpu, readback), tests and benchmarks are missing, so it cannot build |
