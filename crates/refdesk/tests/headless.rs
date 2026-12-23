@@ -209,3 +209,25 @@ fn headless_mcp_creates_and_saves() {
     let index = Index::parse(File::open(dir.path().join(BOARD)).unwrap()).unwrap();
     assert_eq!(json!(index.preview_revision), state["revision"]);
 }
+
+#[test]
+fn build_takes_the_files_of_a_folder_and_says_what_it_leaves_out() {
+    let dir = tempdir().unwrap();
+    let refs = dir.path().join("refs");
+    fs::create_dir(&refs).unwrap();
+    fs::copy(PNG, refs.join("a.png")).unwrap();
+    let said = |board: &str| {
+        let out = run(&dir, &["build", board, "refs"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(read(&dir, board)["total"], 1);
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert_eq!(said("none.refdesk"), "");
+    // Only the folder itself is looked into, so what is in these is not counted.
+    fs::create_dir_all(refs.join("hands/left")).unwrap();
+    fs::copy(PNG, refs.join("hands/b.png")).unwrap();
+    assert!(said("one.refdesk").starts_with("Left out 1 subfolder:"));
+    fs::create_dir(refs.join("feet")).unwrap();
+    assert!(said("two.refdesk").starts_with("Left out 2 subfolders:"));
+}
