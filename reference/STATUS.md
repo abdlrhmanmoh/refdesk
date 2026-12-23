@@ -39,7 +39,8 @@ The window has no always-on-top, clipboard, export or Save as, and does not keep
 - Saves and imports run on the window thread.
 - Drops do not work on Wayland (winit has no file drop there).
 - `--import`, drops and `build` do not take folders (`build` is flat).
-- `board_watch` misses changes made between calls, and every selection click wakes it.
+- The window does not say what a PureRef import left out, or that a damaged board was copied aside.
+- Linux error dialogs need `zenity`.
 - `examples/study.py` expects five tools; `examples/stress.py` expects `build` to recurse.
 
 **Then**

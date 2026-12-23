@@ -33,7 +33,7 @@ Start `refdesk`, or `refdesk NAME.refdesk` to open a board. **Open…** picks an
 
 **Files you can add:** PNG, JPEG, WebP, BMP and GIF (still frame only), up to 64 MB and 20,000 pixels per side. SVG, TIFF and icons are converted to PNG or JPEG. A ZIP of pictures adds each one. Video and 3D model files are stored, but this build doesn't play or render them; it can only show a still already saved in the board.
 
-**PureRef boards:** opening `NAME.pur` converts it into a folder board called `NAME.refdesk` beside it. Pictures that PureRef only linked to are left out, and PureRef drawings aren't converted. Refdesk won't overwrite an existing `NAME.refdesk`; open that instead.
+**PureRef boards:** opening `NAME.pur` converts it into a `NAME.refdesk` file beside it. Linked or unreadable pictures and PureRef drawings are left out; the terminal says how many. Refdesk won't overwrite an existing `NAME.refdesk`; open that instead.
 
 ## Save and share
 
@@ -128,7 +128,13 @@ Add a local **stdio** server named `refdesk`. Set the command to the absolute ex
 
 **To work without a window**, use a separate project. Set `args` to `["mcp", "--headless", "C:\\Users\\YOU\\Study.refdesk"]` on Windows or `["mcp", "--headless", "/home/YOU/Study.refdesk"]` on Linux. The server opens the board, or creates it. Stop it before opening that file in the window. The marks stay editable, but undo history ends with the session.
 
-The tools are `board_read`, `board_view`, `board_edit`, `board_watch`, `board_say`, `board_add_image`, `board_focus` and `board_history`. Some things the tool list mentions, such as posable figures and background removal, don't work yet. [Tool details and command-line examples](DEVELOPMENT.md#bridge)
+The tools are `board_read`, `board_view`, `board_edit`, `board_watch`, `board_say`, `board_add_image`, `board_focus` and `board_history`. [Tool details and command-line examples](DEVELOPMENT.md#bridge)
+
+### Work together live
+
+Tell your assistant to work live with you on the board. Then change what you like, and when you want its help, type in **Ask AI** at the bottom of the window and press **Enter**. Send it empty to mean "look at what I did". It gets your message, your selection and a short list of what you changed.
+
+Nothing else you do calls it, so it doesn't spend your usage while you work. If no assistant is waiting, your message is kept for the next one that looks.
 
 ### Try these prompts
 

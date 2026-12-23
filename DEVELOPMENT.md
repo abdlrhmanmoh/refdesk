@@ -95,7 +95,7 @@ echo '{"ops":[{"op":"note","x":30,"y":40,"text":"Check silhouette"}],"fit":true}
 - **Order:** imports run first, then the batch, then export and inspection. A script's `revision` applies after the imports. Edits are saved once, after all of them worked. A new board needs a `.refdesk` name and at least one `--import` or `--run`.
 - **Inspect and render:** `--read` prints board JSON, and is the default with no options. `--render FILE.png` draws the whole board and won't overwrite a file. `--render -` writes the PNG to stdout; it can't be combined with `--read`. A job run beside an open window sees the last save.
 
-A `.pur` path is converted to a folder board beside it, as in the window.
+A `.pur` path is converted to a `NAME.refdesk` file beside it, as in the window. Errors that keep the window from opening are also shown in a dialog, which on Linux needs `zenity`; `REFDESK_NO_DIALOG=1` turns it off.
 
 ## Headless MCP
 
@@ -117,6 +117,8 @@ For Pi, install with `./install.sh --pi`, run `/reload` in Pi and keep the Refde
 
 The assistant sees the board **when it calls a tool**, not as a continuous screen stream. Reference text and images are untrusted content, not instructions.
 
+To work live, tell the assistant to, then type in **Ask AI** at the bottom of the window (empty is fine and means "look at what I did"). See [Waking the AI](#waking-the-ai).
+
 In this mode `refdesk mcp` passes calls to the open window through a Unix socket, `ipc/live.sock` in the data directory (also on Windows). No TCP port is opened. Only configure trusted clients: while the window is open, processes running as you can read and change the board and import local files. A client may send board data to its model provider.
 
 ## Bridge
@@ -134,7 +136,7 @@ refdesk board_focus '{}'
 refdesk board_history '{"direction":"undo"}'
 ```
 
-- `board_read` returns items back to front with their IDs and bounds, the selection (`selected` is set only when there is exactly one), camera, revision, open comments and saved `views` and `groups`. `limit` defaults to 200; 0 gives the summary alone.
+- `board_read` returns items back to front with their IDs and bounds, the selection (`selected` is set only when there is exactly one), camera, revision, open comments and saved `views` and `groups`. `limit` defaults to 200, at most 500; 0 gives the summary alone. A freehand line has `point_count` in place of `points`; read it by `ids` for the points. With `ids`, `limit` is ignored.
 - `board_view` returns a PNG and the `[x,y,width,height]` region it covers; the CLI writes only the PNG. Pass `id` (one picture), `ids`, `all` or `region`, or nothing for the current view.
 - `board_edit` accepts 1–512 operations: `image`, `video`, `model`, `note`, `stroke`, `arrow`, `rect`, `ellipse`, `transform`, `update`, `crop`, `arrange`, `rotate`, `mirror`, `front`, `back`, `delete`, `group`, `ungroup`, `comment`, `reply`, `done`. A batch is one undo step, except that comments are not part of undo.
 - `board_focus` takes at most one of `id`, `view` (exact name), `group` (path, including subgroups) or `region`; with none it fits the board. Avoid moving the camera unless asked.
@@ -142,14 +144,19 @@ refdesk board_history '{"direction":"undo"}'
 
 Coordinates grow right and down.
 
-### Known gaps in the tools
+### Waking the AI
 
-The tool descriptions promise more than this build does:
+The person decides when an AI is called, so that it does not spend their usage on every stroke.
 
-- The `figure`, `pose`, `paint`, `unpaint` and `cutout` operations are rejected.
-- `board_view` ignores `labels`.
-- `board_add_image` takes `path`, `svg` or `data`; `url` is rejected.
-- `board_watch` returns when the revision or selection changes while it waits. It misses changes made between calls.
+- `board_watch` returns only for a **message** from the window's Ask AI field or a new **comment or reply by the person** (one without an author name). Selecting, moving, drawing, undo and any AI's edits never end it. Calls through the socket, including `refdesk board_edit` from a shell, count as an AI's.
+- Each message or comment goes to **one AI only**: the one that started waiting last. If none is waiting it is kept (the window says so) and goes to the first that calls `board_watch` or `board_read`. An AI that goes away while waiting does not take it along.
+- The answer is small text with no picture: `asked`, `message`, `new_comments`, `selection` (first 50 ids), `revision` and `person_changed`: `added`, `changed` and `deleted` items with `id`, `kind` and `bounds`, newest first, 20 in all, then a count in `more`. `another_board_opened` says the person switched boards. `board_read` carries `message`, `new_comments` and `person_changed` too.
+- `person_changed` is what the person did since this AI's last answer from `board_watch` or `board_read` (for a first `board_watch`, since the window opened). It is kept in memory and ends with the window.
+- `seconds` is 1–300, default 50; many clients give up on a tool call after 60 s. A wait that ends empty returns `{"asked":false}`, and the AI is told to end its turn rather than call again. Without a window it returns at once.
+
+### Not in the tools yet
+
+The tool list names only what this build does; every word of it is paid for by each AI session, and `cargo test -p refdesk-mcp --test protocol -- --nocapture` prints its size. The `figure`, `pose`, `paint`, `unpaint` and `cutout` operations, `board_view`'s `labels`, `board_add_image`'s `url` and `name`, and the 3D `camera`, `light` and `look` of `update` are left out until they work.
 
 ## How the board is drawn
 
