@@ -1,0 +1,336 @@
+//! Bringing files into a project. Originals are stored byte for byte; only
+//! files a board cannot hold (SVG, TIFF, icons, `.gltf`) are converted.
+//!
+//! Everything here reads and decodes, so call it from a worker.
+use crate::archive::Storage;
+use anyhow::{Context, Result, bail, ensure};
+use image::{DynamicImage, ImageFormat};
+use refdesk_core::{
+    FileKind, Item, MAX_IMAGE, Model, PAPER, Picture, Shape, archive::MAX_MEDIA, decode,
+    exif_orientation, sniff,
+};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{Cursor, Read},
+    path::{Component, Path},
+};
+
+pub(crate) mod gltf;
+mod svg;
+mod video;
+
+const MEDIA_LIMIT: u64 = MAX_MEDIA;
+/// A ZIP of pictures or a model with its files.
+const ZIP_ENTRIES: usize = 10_000;
+const ZIP_BYTES: u64 = 1 << 30;
+/// Width of an imported picture or video when none is asked for.
+const WIDTH: f64 = 480.;
+const MODEL_SIDE: f64 = 420.;
+
+/// A regular file of at most `limit` bytes.
+pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let info = path.metadata()?;
+    ensure!(info.is_file(), "expected a file");
+    ensure!(info.len() <= limit, "file is over {} MB", limit >> 20);
+    let mut out = Vec::with_capacity(info.len() as usize);
+    fs::File::open(path)?
+        .take(limit + 1)
+        .read_to_end(&mut out)?;
+    ensure!(out.len() as u64 <= limit, "file is over {} MB", limit >> 20);
+    Ok(out)
+}
+
+/// The small preview kept beside each picture.
+pub fn thumbnail(bytes: &[u8]) -> Result<Vec<u8>> {
+    encode(&decode(bytes)?.thumbnail(128, 128), ImageFormat::Png)
+}
+
+fn encode(image: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>> {
+    let mut out = Cursor::new(Vec::new());
+    if format == ImageFormat::Jpeg {
+        let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 93);
+        image.to_rgb8().write_with_encoder(encoder)?;
+    } else {
+        image.write_to(&mut out, format)?;
+    }
+    Ok(out.into_inner())
+}
+
+/// A preview for pictures large enough to need one, written while the decoded
+/// pixels are at hand. Saving makes any that are missing.
+fn save_preview(storage: &Storage, key: &str, image: &DynamicImage) {
+    if image.width().max(image.height()) <= 128 {
+        return;
+    }
+    let path = storage.preview_file(key);
+    if let Some(dir) = path.parent()
+        && fs::create_dir_all(dir).is_ok()
+        && let Ok(mut file) = fs::File::create_new(path)
+    {
+        let _ = image
+            .thumbnail(128, 128)
+            .write_to(&mut file, ImageFormat::Png);
+    }
+}
+
+/// An item of `size` board units at the origin, without an id yet.
+fn item(shape: Shape, size: [f64; 2]) -> Result<Item> {
+    let item = Item::new(0, shape, [0., 0., size[0], size[1]], PAPER, 1.);
+    item.valid()?;
+    Ok(item)
+}
+
+fn picture(
+    storage: &Storage,
+    name: String,
+    ext: &str,
+    bytes: &[u8],
+    width: Option<f64>,
+) -> Result<Item> {
+    ensure!(bytes.len() as u64 <= MAX_IMAGE, "This picture is over 64 MB");
+    let image = decode(bytes)?;
+    let pixels = [image.width(), image.height()];
+    let (turns, mirror) = exif_orientation(bytes);
+    let [w, h] = if turns % 2 == 1 {
+        [pixels[1], pixels[0]]
+    } else {
+        pixels
+    };
+    let width = width.unwrap_or(f64::from(w).min(WIDTH));
+    let key = storage.add(ext, bytes)?;
+    save_preview(storage, &key, &image);
+    item(
+        Shape::Image(Picture {
+            asset: key,
+            name,
+            pixels: Some(pixels),
+            turns,
+            mirror,
+            ..Picture::default()
+        }),
+        [width, width * f64::from(h) / f64::from(w)],
+    )
+}
+
+fn movie(
+    storage: &Storage,
+    name: String,
+    ext: &str,
+    bytes: &[u8],
+    width: Option<f64>,
+) -> Result<Item> {
+    let pixels = video::size(bytes, ext).context("This video is damaged or has no picture")?;
+    let width = width.unwrap_or(f64::from(pixels[0]).min(WIDTH));
+    let height = width * f64::from(pixels[1]) / f64::from(pixels[0]);
+    let key = storage.add(ext, bytes)?;
+    item(
+        Shape::Video(Picture {
+            asset: key,
+            name,
+            pixels: Some(pixels),
+            ..Picture::default()
+        }),
+        [width, height],
+    )
+}
+
+fn model(
+    storage: &Storage,
+    name: String,
+    ext: &str,
+    bytes: &[u8],
+    width: Option<f64>,
+) -> Result<Item> {
+    ensure!(!bytes.is_empty(), "This model is empty");
+    let side = width.unwrap_or(MODEL_SIDE);
+    let key = storage.add(ext, bytes)?;
+    let model = Model {
+        asset: key,
+        name,
+        ..Model::default()
+    };
+    item(Shape::Model(Box::new(model)), [side, side])
+}
+
+/// The files of a dropped ZIP, decompressed within limits.
+fn unzip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("This ZIP file is damaged")?;
+    ensure!(zip.len() <= ZIP_ENTRIES, "This ZIP has too many files");
+    ensure!(
+        zip.index_for_name("board.json").is_none(),
+        "This is a Refdesk board. Open it instead of adding it to a board"
+    );
+    let mut out = Vec::new();
+    let mut total = 0;
+    for n in 0..zip.len() {
+        let mut entry = zip.by_index(n).context("This ZIP file is damaged")?;
+        let name = entry
+            .name()
+            .context("This ZIP file is damaged")?
+            .into_owned();
+        let hidden = name
+            .split('/')
+            .any(|part| part.starts_with('.') || part == "__MACOSX");
+        if !entry.is_file() || hidden {
+            continue;
+        }
+        let mut data = Vec::new();
+        (&mut entry)
+            .take(MEDIA_LIMIT + 1)
+            .read_to_end(&mut data)
+            .context("This ZIP file is damaged")?;
+        total += data.len() as u64;
+        ensure!(
+            data.len() as u64 <= MEDIA_LIMIT && total <= ZIP_BYTES,
+            "This ZIP is too large"
+        );
+        out.push((name, data));
+    }
+    Ok(out)
+}
+
+fn extension(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn base_name(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().unwrap_or(name)
+}
+
+/// A model in a ZIP, otherwise every picture in it.
+fn archive(storage: &Storage, bytes: &[u8], width: Option<f64>) -> Result<Vec<Item>> {
+    let files = unzip(bytes)?;
+    let models = ["glb", "gltf", "fbx", "obj", "stl", "ply"];
+    if let Some((name, data)) = files
+        .iter()
+        .find(|(name, _)| models.contains(&extension(name).as_str()))
+    {
+        let by_name: HashMap<&str, &[u8]> = files
+            .iter()
+            .map(|(n, d)| (base_name(n), d.as_slice()))
+            .collect();
+        let side = |uri: &str| {
+            by_name
+                .get(base_name(uri))
+                .map(|d| d.to_vec())
+                .with_context(|| format!("This model needs another file: {}", base_name(uri)))
+        };
+        return one(storage, base_name(name), data, width, &side);
+    }
+    let pictures = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+    let mut out = Vec::new();
+    for (name, data) in &files {
+        if pictures.contains(&extension(name).as_str()) {
+            out.extend(one(storage, base_name(name), data, width, &no_side)?);
+        }
+    }
+    ensure!(
+        !out.is_empty(),
+        "This ZIP has no board, pictures or 3D model inside"
+    );
+    Ok(out)
+}
+
+fn no_side(uri: &str) -> Result<Vec<u8>> {
+    bail!(
+        "This model needs its other files too ({}). Add the whole folder, or its .zip",
+        base_name(uri)
+    )
+}
+
+fn one(
+    storage: &Storage,
+    name: &str,
+    bytes: &[u8],
+    width: Option<f64>,
+    side: &gltf::Side,
+) -> Result<Vec<Item>> {
+    ensure!(
+        width.is_none_or(|w| w > 0. && w <= 1e6),
+        "width must be positive"
+    );
+    let kind = sniff(bytes, name).context("Refdesk cannot open this kind of file")?;
+    let title = name.to_owned();
+    let item = match kind {
+        FileKind::Image(ext) => picture(storage, title, ext, bytes, width)?,
+        FileKind::Video(ext) => movie(storage, title, ext, bytes, width)?,
+        FileKind::Model(ext) => model(storage, title, ext, bytes, width)?,
+        FileKind::Gltf => model(storage, title, "glb", &gltf::pack(bytes, side)?, width)?,
+        FileKind::Zip => return archive(storage, bytes, width),
+        FileKind::Svg => picture(storage, title, "png", &svg::to_png(bytes)?, width)?,
+        FileKind::Tiff | FileKind::Ico => {
+            let image = decode(bytes)?;
+            // Photos stay small as JPEG; transparency and icons need PNG.
+            let (format, ext) = if kind == FileKind::Ico || image.color().has_alpha() {
+                (ImageFormat::Png, "png")
+            } else {
+                (ImageFormat::Jpeg, "jpg")
+            };
+            picture(storage, title, ext, &encode(&image, format)?, width)?
+        }
+        FileKind::Pur => bail!("This is a PureRef board. Open it instead of adding it to a board"),
+        FileKind::Heic => {
+            bail!("Refdesk cannot read HEIC photos. Export it as JPG or PNG first")
+        }
+        FileKind::Avif => {
+            bail!("Refdesk cannot read AVIF pictures. Export it as JPG or PNG first")
+        }
+        FileKind::Jxl => {
+            bail!("Refdesk cannot read JPEG XL pictures. Export it as JPG or PNG first")
+        }
+    };
+    Ok(vec![item])
+}
+
+/// Items for a file that is already in memory, such as a pasted picture. A
+/// `.gltf` model can then only use data it carries itself.
+///
+/// The items have no id yet and sit at the origin; `Board::add_new` places them.
+pub fn import_bytes(
+    storage: &Storage,
+    name: &str,
+    bytes: &[u8],
+    width: Option<f64>,
+) -> Result<Vec<Item>> {
+    ensure!(bytes.len() as u64 <= MEDIA_LIMIT, "This file is over 256 MB");
+    one(storage, base_name(name), bytes, width, &no_side)
+}
+
+/// Items for one file of any kind: a picture, video or 3D model, or a ZIP of
+/// them. `.gltf` models take the files beside them along.
+pub fn import(storage: &Storage, path: &Path, width: Option<f64>) -> Result<Vec<Item>> {
+    let name = path
+        .file_name()
+        .context("missing filename")?
+        .to_string_lossy()
+        .into_owned();
+    let dir = crate::platform::parent(path);
+    let side = |uri: &str| {
+        // Only files at or below the model's folder, never an address elsewhere.
+        let relative = Path::new(uri);
+        let inside = relative
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+        let found = inside
+            .then(|| dir.join(relative))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| dir.join(base_name(uri)));
+        read_limited(&found, MEDIA_LIMIT)
+            .with_context(|| format!("This model needs another file: {}", base_name(uri)))
+    };
+    let bytes = read_limited(path, MEDIA_LIMIT)?;
+    one(storage, &name, &bytes, width, &side)
+}
+
+/// Delete the staged files of items that will not be added after all.
+pub fn discard<'a>(storage: &Storage, items: impl IntoIterator<Item = &'a Item>) {
+    for (kind, key) in items.into_iter().flat_map(Item::assets) {
+        let shared = matches!(storage, Storage::Packed(p) if p.index().members(kind).contains(key));
+        if !shared {
+            storage.discard(kind, key);
+        }
+    }
+}
