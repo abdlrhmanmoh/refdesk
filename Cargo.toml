@@ -41,6 +41,11 @@ egui_kittest = { version = "0.38.1", features = ["wgpu"] }
 # eframe's winit, for a title bar on GNOME under native Wayland.
 winit = { version = "0.30.13", default-features = false, features = ["wayland-csd-adwaita"] }
 
+[patch.crates-io]
+# winit 0.30.13 and https://github.com/rust-windowing/winit/pull/4729, which
+# brings files dropped on a native Wayland window. Goes with winit 0.31.
+winit = { git = "https://github.com/rust-windowing/winit", rev = "7a962fd46470a137d9a7a1945bf5b5d0b95a002c" }
+
 [profile.dev]
 debug = 0
 # Decoders and rasterizers are unusably slow without optimization.

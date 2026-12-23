@@ -154,16 +154,14 @@ fn only_the_window_on_a_display_shows_an_error() {
     ];
     let asked_since = |seen: &AtomicUsize| seen.swap(0, Ordering::SeqCst);
 
-    // The X server does not answer: the window goes to Wayland, not nowhere.
+    // Native Wayland, which keeps frames and drops right, over XWayland.
     let (out, _) = run(dir, "fake", &both, &[]);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert!(asked_since(&x) > 0, "X11 is tried first: {}", stderr(&out));
-    assert!(asked_since(&wayland) > 0, "then Wayland: {}", stderr(&out));
-
-    let mut chosen = both.to_vec();
-    chosen.push(("REFDESK_WAYLAND", "1"));
-    let (out, _) = run(dir, "fake", &chosen, &[]);
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert_eq!(asked_since(&x), 0, "X11 is left alone");
     assert!(asked_since(&wayland) > 0, "{}", stderr(&out));
+    assert_eq!(asked_since(&x), 0, "X11 is left alone");
+
+    // How to ask for X11, which can keep the window on top on some desktops.
+    let (out, _) = run(dir, "fake", &[both[0], ("WAYLAND_DISPLAY", "")], &[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(asked_since(&x) > 0, "{}", stderr(&out));
 }

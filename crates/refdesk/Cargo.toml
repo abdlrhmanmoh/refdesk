@@ -26,11 +26,10 @@ wgpu.workspace = true
 rfd = "0.17"
 tempfile.workspace = true
 
-# What eframe's X11 and Wayland backend already loads, to choose between them.
+# What eframe's X11 backend already loads, to ask whether the window is on top.
 [target.'cfg(target_os = "linux")'.dependencies]
 winit.workspace = true
 x11-dl = "2.21"
-xkbcommon-dl = { version = "0.4", features = ["x11"] }
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }

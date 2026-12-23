@@ -4,16 +4,17 @@ Plan and rules: `/ARCHITECTURE.md`, `reference/WORKERS.md`. The GTK editor still
 
 **Handover (23 Dec 2026, night).** All steps of `TOOLS.md` are built: notes, crop, color picker, board files (reopen last,
 New, Save as, export, folders, dropped boards), Find with saved views and sets, and the GTK layout with icons, board menu,
-status, shortcuts and always on top. 489 tests pass on Linux.
+status, shortcuts and always on top. 487 tests pass on Linux.
 
-**Lag when dragging.** Under XWayland the app is not slowed to the screen's pace, so with vsync the driver's queue (three
-images on NVIDIA) stayed full and dragging trailed the mouse. The owner compared three modes on an RTX 3080: vsync under
-XWayland lags, native Wayland and XWayland without vsync are great. So `main.rs` turns vsync off under XWayland and keeps
-frames 4 ms apart. Native Wayland, plain X11 and Windows still use vsync; plain X11 on NVIDIA may lag the same way.
+**Native Wayland (23 Dec 2026).** Under XWayland nothing slowed the app to the screen's pace, so the driver's queue (three
+images on NVIDIA) stayed full and dragging trailed the mouse. The window was on XWayland only because winit 0.30 takes no
+drops on Wayland. PhotoCraft, whose design this port follows, patches winit for that; we pin the same work, winit PR #4729,
+in the workspace `Cargo.toml`. So the window is native Wayland now and the choice between the two servers is gone.
+GNOME has no data-control protocol, so pasting a picture there may not work; not tried.
 
 Next, in this order:
 1. The owner tries the new window on a copy of a board with a separate `REFDESK_HOME`. Never seen on a desktop: the new
-   layout, always on top (Umbriel's XWayland says it supports it), file dialogs, and dropping folders and boards.
+   layout, file dialogs, and dropping folders and boards.
 2. Try the AppImage and the Windows portable build.
 3. A second launch that hands its board to the open window.
 
@@ -56,7 +57,6 @@ The window does not show comments (MCP can create them;
 The window does not keep earlier versions.
 
 **Known problems (from reading the code; window ones not seen on a desktop):**
-- Drops do not work on native Wayland (winit has no file drop there until 0.31), so the window prefers XWayland.
 - On Windows a console window opens beside the board; Microsoft's `consoleAllocationPolicy=detached` manifest is the plan.
 - `--import` and `build` do not take folders (`build` is flat).
 - In a folder shared by several users, only the one whose lock file it is can edit a board.

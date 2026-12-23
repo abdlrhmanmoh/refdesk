@@ -36,7 +36,7 @@ Start `refdesk` to go on with your last board, or `refdesk NAME.refdesk` to open
 | Undo / redo | **Ctrl+Z** / **Ctrl+Shift+Z** or **Ctrl+Y** (**Cmd** on macOS), or the buttons |
 | Cancel a drag | **Esc** |
 
-**Wayland:** Refdesk runs through XWayland so that files can be dropped on it. A few tiling desktops, such as niri, don't pass drops on yet; use **Add images…** there. If the window looks blurry on a scaled display, `REFDESK_WAYLAND=1` uses native Wayland, but without drops.
+**Wayland:** Refdesk uses native Wayland. There the desktop decides which windows stay on top. Starting it with `WAYLAND_DISPLAY= refdesk` uses XWayland instead, where **Always on top** can work, but dragging may feel less direct.
 
 **Files you can add:** PNG, JPEG, WebP, BMP and GIF (still frame only), up to 64 MB and 20,000 pixels per side. SVG, TIFF and icons are converted to PNG or JPEG. A ZIP of pictures adds each one. Video and 3D model files are stored, but this build doesn't play or render them; it can only show a still already saved in the board.
 

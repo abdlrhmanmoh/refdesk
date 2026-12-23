@@ -1,8 +1,8 @@
 """Linux smoke test: xvfb-run -a python3 packaging/appimage/smoke.py PATH.AppImage
 
 The window is tried on every display server the environment names: X11 alone,
-native Wayland alone, and with both (X11 is chosen, REFDESK_WAYLAND=1 keeps
-Wayland, a dead DISPLAY falls back). --both fails unless both are there; the X
+native Wayland alone, and with both (Wayland is chosen, an empty WAYLAND_DISPLAY
+asks for X11). --both fails unless both are there; the X
 server is also what shows that a Wayland window is not an XWayland one. Use
 --headless-only without a display. The AppImage runtime inherits
 APPIMAGE_EXTRACT_AND_RUN. No installed Refdesk or fixtures required.
@@ -179,14 +179,12 @@ def windows(app):
         print('X11 window passed', flush=True)
     if wayland:
         desktop(app, {'WAYLAND_DISPLAY': wayland}, x11=False)
-        dead = {'DISPLAY': ':999', 'WAYLAND_DISPLAY': wayland}
-        desktop(app, dead, x11=False)
-        print('Native Wayland window and fallback from a dead DISPLAY passed', flush=True)
+        print('Native Wayland window passed', flush=True)
     if x and wayland:
         both = {'DISPLAY': x, 'WAYLAND_DISPLAY': wayland}
-        desktop(app, both, x11=True)
-        desktop(app, both | {'REFDESK_WAYLAND': '1'}, x11=False)
-        print('X11 preference and REFDESK_WAYLAND passed', flush=True)
+        desktop(app, both, x11=False)
+        desktop(app, both | {'WAYLAND_DISPLAY': ''}, x11=True)
+        print('Wayland preference and asking for X11 passed', flush=True)
 
 
 def timeout(signum, frame):
@@ -209,7 +207,7 @@ def main():
         home.mkdir()
         os.environ.update(HOME=str(home), REFDESK_HOME=str(home / 'refdesk'), TMPDIR=root)
         for name in ('XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME',
-                     'REFDESK_WAYLAND', 'REFDESK_NO_DIALOG'):
+                     'REFDESK_NO_DIALOG'):
             os.environ.pop(name, None)
         help_text = cli(app, '--help')
         assert 'refdesk mcp' in help_text and '--headless' in help_text, help_text

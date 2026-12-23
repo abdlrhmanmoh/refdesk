@@ -10,12 +10,10 @@ use refdesk_core::Assets;
 use refdesk_engine::{archive, assets, board::Board, data_dir, lock};
 use serde_json::{Value, json};
 use std::{
-    ffi::OsString,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
 };
 
 fn main() -> Result<()> {
@@ -209,23 +207,19 @@ fn holds_pur(path: &Path) -> Result<bool> {
 /// no terminal.
 fn run_window(path: Option<PathBuf>) -> Result<()> {
     let env = |name: &str| std::env::var_os(name);
-    let x11 = prefer_x11(env, x11_answers);
     match board_window(path) {
         Ok((make, title)) => {
-            if let Err(e) = native_window(title, x11, make) {
+            if let Err(e) = native_window(title, make) {
                 let message = dialog::window_message(&e);
                 // Printed first: the dialog stays until it is dismissed.
                 dialog::report(&data_dir(), &message, &anyhow::anyhow!("{e}"));
-                if x11 {
-                    eprintln!("REFDESK_WAYLAND=1 tries native Wayland instead of X11.");
-                }
                 dialog::show(&message);
                 std::process::exit(1);
             }
         }
         Err((message, error)) => {
             dialog::report(&data_dir(), &message, &error);
-            if !(dialog::wanted(env) && explain(x11, &message)) {
+            if !(dialog::wanted(env) && explain(&message)) {
                 std::process::exit(1);
             }
         }
@@ -235,7 +229,7 @@ fn run_window(path: Option<PathBuf>) -> Result<()> {
 
 /// Our own window for why the board cannot be opened. True when another board
 /// was opened from it.
-fn explain(x11: bool, message: &str) -> bool {
+fn explain(message: &str) -> bool {
     let opened = std::rc::Rc::new(std::cell::Cell::new(false));
     let done = opened.clone();
     let pick = || {
@@ -254,7 +248,7 @@ fn explain(x11: bool, message: &str) -> bool {
         }
     };
     let app = failed::Failed::new(message.to_owned(), pick, open);
-    if let Err(e) = native_window("Refdesk".into(), x11, Box::new(|| Box::new(app))) {
+    if let Err(e) = native_window("Refdesk".into(), Box::new(|| Box::new(app))) {
         // No window of ours either: the system's dialog is what is left.
         eprintln!("Error: {e}");
         dialog::show(message);
@@ -301,7 +295,7 @@ fn board_window(path: Option<PathBuf>) -> Result<(MakeApp, String), (String, any
 const APP_ID: &str = "io.refdesk.Refdesk";
 const ICON: &[u8] = include_bytes!("../../../assets/io.refdesk.Refdesk.png");
 
-fn native_window(title: String, x11: bool, make: MakeApp) -> Result<(), eframe::Error> {
+fn native_window(title: String, make: MakeApp) -> Result<(), eframe::Error> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title)
         .with_app_id(APP_ID)
@@ -311,104 +305,11 @@ fn native_window(title: String, x11: bool, make: MakeApp) -> Result<(), eframe::
     if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON) {
         viewport = viewport.with_icon(icon);
     }
-    let mut options = eframe::NativeOptions {
+    let options = eframe::NativeOptions {
         viewport,
-        event_loop_builder: force_x11(x11),
         ..Default::default()
     };
-    if x11 {
-        // Nothing slows an XWayland window down to the screen's pace, so while
-        // the mouse moves its frames pile up in the driver's queue and dragging
-        // trails by up to three of them. Without the queue the newest frame is
-        // shown, and the Wayland compositor still keeps it from tearing.
-        options.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
-    }
-    eframe::run_native(
-        "Refdesk",
-        options,
-        Box::new(move |cc| {
-            if x11 {
-                limit_frames(&cc.egui_ctx);
-            }
-            Ok(make())
-        }),
-    )
-}
-
-/// Without vsync a wheel zoom would draw thousands of frames a second. This is
-/// above what nearly every screen shows and below what a hand can feel.
-fn limit_frames(ctx: &egui::Context) {
-    const APART: Duration = Duration::from_millis(4);
-    let last = Mutex::new(None::<Instant>);
-    ctx.on_begin_pass(
-        "limit frames",
-        Arc::new(move |_| {
-            let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(early) = last.and_then(|t| APART.checked_sub(t.elapsed())) {
-                std::thread::sleep(early);
-            }
-            *last = Some(Instant::now());
-        }),
-    );
-}
-
-/// Whether to take X11 (XWayland) although winit would take Wayland, where it
-/// cannot receive dropped files. `REFDESK_WAYLAND=1` keeps native Wayland.
-fn prefer_x11(var: impl Fn(&str) -> Option<OsString>, x11_answers: impl FnOnce() -> bool) -> bool {
-    let set = |name| var(name).is_some_and(|v| !v.is_empty());
-    // With only one of the two there, winit takes that one by itself.
-    (set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET"))
-        && set("DISPLAY")
-        && !set("REFDESK_WAYLAND")
-        && x11_answers()
-}
-
-/// Whether winit's X11 backend can start. It has to be found out beforehand:
-/// the event loop cannot be made a second time after a failure.
-#[cfg(target_os = "linux")]
-fn x11_answers() -> bool {
-    use x11_dl::{xcursor::Xcursor, xinput2::XInput2, xlib::Xlib, xlib_xcb::Xlib_xcb};
-    let Ok(xlib) = Xlib::open() else {
-        return false;
-    };
-    // SAFETY: the calls Xlib documents, on the display they return. winit does
-    // the same later and needs threads to be set up first.
-    let connected = unsafe {
-        (xlib.XInitThreads)();
-        let display = (xlib.XOpenDisplay)(std::ptr::null());
-        if !display.is_null() {
-            (xlib.XCloseDisplay)(display);
-        }
-        !display.is_null()
-    };
-    // The rest of what winit loads for X11; it panics without the last one.
-    connected
-        && Xcursor::open().is_ok()
-        && Xlib_xcb::open().is_ok()
-        && XInput2::open().is_ok()
-        && xkbcommon_dl::x11::xkbcommon_x11_option().is_some()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn x11_answers() -> bool {
-    false
-}
-
-#[cfg(target_os = "linux")]
-fn force_x11(x11: bool) -> Option<eframe::EventLoopBuilderHook> {
-    use winit::platform::x11::EventLoopBuilderExtX11;
-    x11.then(|| {
-        Box::new(
-            |builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>| {
-                builder.with_x11();
-            },
-        ) as eframe::EventLoopBuilderHook
-    })
-}
-
-#[cfg(not(target_os = "linux"))]
-fn force_x11(_: bool) -> Option<eframe::EventLoopBuilderHook> {
-    None
+    eframe::run_native("Refdesk", options, Box::new(move |_cc| Ok(make())))
 }
 
 fn unpack(src: &Path, dst: &Path) -> Result<()> {
@@ -610,40 +511,6 @@ mod tests {
             .unwrap()
             .parse()
             .unwrap()
-    }
-
-    #[test]
-    fn x11_is_taken_on_wayland_only_when_it_answers_and_nobody_says_no() {
-        let with = |names: &[&str], answers: bool| {
-            let var = |name: &str| names.contains(&name).then(|| "1".into());
-            prefer_x11(var, || answers)
-        };
-        for wayland in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"] {
-            assert!(with(&[wayland, "DISPLAY"], true));
-            // A DISPLAY that no server answers leaves winit on Wayland.
-            assert!(!with(&[wayland, "DISPLAY"], false));
-            assert!(!with(&[wayland, "DISPLAY", "REFDESK_WAYLAND"], true));
-        }
-        // Nothing to decide, and no server to ask.
-        let empty = |name: &str| (name != "DISPLAY").then(OsString::new);
-        assert!(!prefer_x11(empty, || panic!("asked")));
-        for one in [&["DISPLAY"][..], &["WAYLAND_DISPLAY"], &[]] {
-            let var = |name: &str| one.contains(&name).then(|| "1".into());
-            assert!(!prefer_x11(var, || panic!("asked")));
-        }
-    }
-
-    #[test]
-    fn frames_are_kept_a_little_apart() {
-        let ctx = egui::Context::default();
-        limit_frames(&ctx);
-        let start = Instant::now();
-        for _ in 0..6 {
-            ctx.run_ui(Default::default(), |_| {})
-                .textures_delta
-                .clear();
-        }
-        assert!(start.elapsed() >= Duration::from_millis(20));
     }
 
     #[test]
