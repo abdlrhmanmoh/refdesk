@@ -2,6 +2,7 @@
 use crate::{Item, Pt, Shape, View};
 
 mod loose;
+pub(crate) mod strict;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -171,8 +172,9 @@ impl Document {
         self.navigation.validate(&seen)
     }
 
-    /// Reads board.json, leaving out damaged items instead of refusing the
-    /// board. Also returns how many were left out.
+    /// Reads board.json, leaving out what is damaged or unknown instead of
+    /// refusing the board. Also returns how many records and values were left
+    /// out or replaced; saving keeps everything only when that is zero.
     pub fn parse_loose(bytes: &[u8]) -> Result<(Self, usize)> {
         loose::parse(bytes)
     }

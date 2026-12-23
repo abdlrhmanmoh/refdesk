@@ -75,9 +75,13 @@ fn save_preview(storage: &Storage, key: &str, image: &DynamicImage) {
 }
 
 /// An item of `size` board units at the origin, without an id yet.
-fn item(shape: Shape, size: [f64; 2]) -> Result<Item> {
+/// Its file is already stored and goes again when the item cannot be used.
+fn item(storage: &Storage, shape: Shape, size: [f64; 2]) -> Result<Item> {
     let item = Item::new(0, shape, [0., 0., size[0], size[1]], PAPER, 1.);
-    item.valid()?;
+    if let Err(e) = item.valid() {
+        discard(storage, [&item]);
+        return Err(e);
+    }
     Ok(item)
 }
 
@@ -104,6 +108,7 @@ fn picture(
     let key = storage.add(ext, bytes)?;
     save_preview(storage, &key, &image);
     item(
+        storage,
         Shape::Image(Picture {
             asset: key,
             name,
@@ -128,6 +133,7 @@ fn movie(
     let height = width * f64::from(pixels[1]) / f64::from(pixels[0]);
     let key = storage.add(ext, bytes)?;
     item(
+        storage,
         Shape::Video(Picture {
             asset: key,
             name,
@@ -153,7 +159,7 @@ fn model(
         name,
         ..Model::default()
     };
-    item(Shape::Model(Box::new(model)), [side, side])
+    item(storage, Shape::Model(Box::new(model)), [side, side])
 }
 
 /// The files of a dropped ZIP, decompressed within limits.
@@ -227,7 +233,13 @@ fn archive(storage: &Storage, bytes: &[u8], width: Option<f64>) -> Result<Vec<It
     let mut out = Vec::new();
     for (name, data) in &files {
         if pictures.contains(&extension(name).as_str()) {
-            out.extend(one(storage, base_name(name), data, width, &no_side)?);
+            match one(storage, base_name(name), data, width, &no_side) {
+                Ok(items) => out.extend(items),
+                Err(e) => {
+                    discard(storage, &out);
+                    return Err(e);
+                }
+            }
         }
     }
     ensure!(

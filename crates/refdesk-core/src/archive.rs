@@ -39,7 +39,7 @@ pub struct PackedBoard {
     pub revision: u64,
     pub comments: Arc<Vec<Comment>>,
     pub background: Option<String>,
-    /// Damaged items left out by `open_loose`.
+    /// Records and values left out or replaced by `open_loose`.
     pub lost: usize,
     index: Index,
 }
@@ -50,7 +50,7 @@ impl PackedBoard {
         Ok(Self::new(index, doc, 0))
     }
 
-    /// Opens a board with damaged items, leaving them out.
+    /// Opens a damaged board, leaving out what cannot be read.
     pub fn open_loose(path: &Path) -> Result<Self> {
         let (index, doc, lost) = Index::open_loose(path)?;
         Ok(Self::new(index, doc, lost))
@@ -103,7 +103,8 @@ pub fn keys(doc: &Document) -> HashSet<String> {
 
 /// Drops references to files the archive does not have. A missing main file is
 /// an error, or with `loose` costs the item. A missing original behind a cut-out
-/// is only needed for touching it up again, so only the reference goes.
+/// is only needed for touching it up again, so only the reference goes. Returns
+/// how many of either were dropped.
 fn check_members(index: &Index, doc: &mut Document, loose: bool) -> Result<usize> {
     let present = |item: &Item| {
         item.asset()
@@ -133,16 +134,18 @@ fn check_members(index: &Index, doc: &mut Document, loose: bool) -> Result<usize
             .and_then(|p| p.cut.as_deref())
             .is_some_and(|cut| !index.images.contains(cut))
     };
+    let mut orphans = 0;
     if doc.items.iter().any(orphan) {
         for item in doc.items_mut() {
             if orphan(item)
                 && let Some(p) = item.picture_mut()
             {
                 p.cut = None;
+                orphans += 1;
             }
         }
     }
-    Ok(lost)
+    Ok(lost + orphans)
 }
 
 fn member(zip: &mut Reader, name: &str, limit: u64) -> Result<Vec<u8>> {
@@ -187,8 +190,8 @@ impl Index {
         Ok((index, doc))
     }
 
-    /// The container has to be sound; items in it may be damaged or missing
-    /// their files. Also returns how many were left out.
+    /// The container has to be sound; what is in it may be damaged or missing
+    /// its files. Also returns how much was left out, as `parse_loose` counts.
     pub fn open_loose(path: &Path) -> Result<(Self, Document, usize)> {
         let index = Self::parse(File::open(path)?)?;
         let (mut doc, lost) = Document::parse_loose(&index.document)?;

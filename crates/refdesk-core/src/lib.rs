@@ -10,5 +10,6 @@ mod files;
 
 pub use archive::PackedBoard;
 pub use assets::{Assets, MAX_IMAGE, decode, valid_asset};
+pub(crate) use board::parse;
 pub use board::*;
 pub use files::*;

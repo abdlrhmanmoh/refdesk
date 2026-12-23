@@ -379,12 +379,34 @@ impl Board {
         for item in &mut items {
             item.move_by(at[0] - (x + w / 2.), at[1] - (y + h / 2.));
         }
-        self.change(|list| {
+        let added = items.clone();
+        if let Err(e) = self.change(|list| {
             list.extend(items);
             Ok(())
-        })?;
+        }) {
+            self.discard_unused(&added);
+            return Err(e);
+        }
         self.selection = ids.clone();
         Ok(ids)
+    }
+
+    /// Delete the staged files of items that did not get onto the board, unless
+    /// the board or its history uses them too.
+    fn discard_unused(&self, items: &[Item]) {
+        let mut used = HashSet::new();
+        self.keep_history_assets(&mut used);
+        used.extend(
+            self.doc
+                .items
+                .iter()
+                .flat_map(Item::assets)
+                .map(|(_, key)| key.to_owned()),
+        );
+        let unused = items
+            .iter()
+            .filter(|i| i.assets().all(|(_, key)| !used.contains(key)));
+        crate::assets::discard(&self.storage, unused);
     }
 
     /// Keep earlier versions of this board under `data_dir` while it is edited.
@@ -448,6 +470,12 @@ impl Board {
         }
         let lost = count - items.len();
         self.kept = None;
+        // Kept here, while the board still has its own color.
+        if (doc.items != self.doc.items || doc.background != self.doc.background)
+            && self.version_due(&self.doc.items)
+        {
+            self.keep_version(self.doc.items.clone());
+        }
         self.doc.next = self.doc.next.max(doc.next);
         let background = self.doc.background.clone();
         self.doc.background = doc.background;

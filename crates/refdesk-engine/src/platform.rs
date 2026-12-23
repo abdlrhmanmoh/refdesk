@@ -127,8 +127,10 @@ pub fn clone_beside(path: &Path) -> Result<NamedTempFile> {
 pub fn replace(out: NamedTempFile, path: &Path) -> Result<()> {
     #[cfg(unix)]
     out.persist(path)?;
-    // tempfile uses MoveFileEx, which refuses to replace an open file. std's
-    // rename asks for POSIX semantics first, which allows it on NTFS.
+    // MoveFileEx, which tempfile uses, refuses to replace an open file. std's
+    // rename then asks for POSIX semantics, which NTFS allows as long as every
+    // handle shares deletion, as File::open and tempfile's reopen do. Other
+    // file systems may still refuse; the save then fails and the file stays.
     #[cfg(windows)]
     {
         let (file, tmp) = out.keep()?;

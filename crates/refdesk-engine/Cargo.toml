@@ -12,7 +12,8 @@ refdesk-core.workspace = true
 refdesk-text.workspace = true
 refdesk-render.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# Without float_roundtrip a saved number can come back one bit off.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 base64.workspace = true
 # TIFF and icons are converted to PNG or JPEG when they are imported.
 image = { workspace = true, features = ["tiff", "ico"] }

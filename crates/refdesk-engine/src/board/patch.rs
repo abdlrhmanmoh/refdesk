@@ -172,13 +172,22 @@ impl Patch {
 
     /// Items of `after` this change made or altered.
     pub fn touched<'a>(&'a self, after: &'a [Item]) -> impl Iterator<Item = &'a Item> {
+        // Replaced positions are those from before the items changed places.
+        let order = self.steps.iter().find_map(|step| match step {
+            Step::Reorder { start, from } => Some((*start, from)),
+            _ => None,
+        });
+        let now = move |n: usize| match order {
+            Some((s, from)) if (s..s + from.len()).contains(&n) => s + from[n - s] as usize,
+            _ => n,
+        };
         self.steps.iter().flat_map(move |step| {
             let (replaced, span): (&[(usize, Item)], &[Item]) = match step {
                 Step::Replace(values) => (values, &[]),
                 Step::Splice { start, remove, .. } => (&[], &after[*start..start + remove]),
                 Step::Reorder { .. } => (&[], &[]),
             };
-            replaced.iter().map(move |v| &after[v.0]).chain(span)
+            replaced.iter().map(move |v| &after[now(v.0)]).chain(span)
         })
     }
 

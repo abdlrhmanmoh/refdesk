@@ -45,11 +45,14 @@ fn main() {
         let parse = median(|| {
             black_box(serde_json::from_slice::<Document>(&bytes).unwrap());
         });
+        let loose = median(|| {
+            black_box(Document::parse_loose(&bytes).unwrap());
+        });
         let write = median(|| {
             black_box(serde_json::to_vec(&doc).unwrap());
         });
         println!(
-            "{count} items, {:.1} MB: parse {parse:.1} ms, write {write:.1} ms",
+            "{count} items, {:.1} MB: parse {parse:.1} ms, parse_loose {loose:.1} ms, write {write:.1} ms",
             bytes.len() as f64 / 1e6
         );
     }

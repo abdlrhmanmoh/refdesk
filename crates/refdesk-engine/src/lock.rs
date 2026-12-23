@@ -96,7 +96,7 @@ pub fn window(data_dir: &Path) -> Option<File> {
 mod tests {
     use super::*;
     use crate::board::Board;
-    use std::{sync::mpsc, time::Duration};
+    use std::sync::mpsc;
 
     #[test]
     fn the_names_are_the_gtk_editors_and_the_last_holder_frees_them() -> Result<()> {
@@ -127,16 +127,13 @@ mod tests {
         board.after_save(move |_| {
             let _ = wait.recv();
         });
-        drop(board);
+        // Dropping waits for the save thread, so it happens elsewhere.
+        let closing = std::thread::spawn(move || drop(board));
         assert!(project(dir.path()).is_err());
         go.send(())?;
-        for _ in 0..500 {
-            if project(dir.path()).is_ok() {
-                return Ok(());
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        anyhow::bail!("the save thread kept the lock")
+        closing.join().expect("dropping the board");
+        project(dir.path())?;
+        Ok(())
     }
 
     #[test]

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 mod clean;
 mod eraser;
 mod media;
-mod parse;
+pub(crate) mod parse;
 mod paths;
 mod snap;
 mod transform;

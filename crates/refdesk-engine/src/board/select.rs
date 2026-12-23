@@ -2,7 +2,7 @@
 //! copy and paste, and taking back one earlier change.
 use super::Board;
 use anyhow::{Context, Result, ensure};
-use refdesk_core::{AssetKind, Assets, Item, Pt, bounds, inside};
+use refdesk_core::{AssetKind, Assets, Item, Pt, bounds, check_rect, inside};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -182,6 +182,60 @@ impl Board {
             .filter(|i| !i.hidden && !i.locked)
             .map(|i| i.id)
             .collect();
+    }
+
+    /// Move the selection, as a step of a drag: this starts a change if none is
+    /// in progress, so end it with `commit` or `cancel`. Locked items stay. A
+    /// hidden item only goes along with a visible member of its group, which
+    /// keeps the group together. Nothing moves if any item would leave the
+    /// board's limits. True when something moved.
+    pub fn move_selected(&mut self, dx: f64, dy: f64) -> bool {
+        if dx == 0. && dy == 0. {
+            return false;
+        }
+        let mut at = self.chosen();
+        let items = &self.doc.items;
+        at.retain(|&n| !items[n].locked);
+        let seen: HashSet<u64> = at
+            .iter()
+            .filter(|&&n| !items[n].hidden)
+            .filter_map(|&n| items[n].group)
+            .collect();
+        at.retain(|&n| !items[n].hidden || items[n].group.is_some_and(|g| seen.contains(&g)));
+        let fits = |&n: &usize| {
+            let [x, y, w, h] = items[n].bounds;
+            check_rect([x + dx, y + dy, w, h]).is_ok()
+        };
+        if at.is_empty() || !at.iter().all(fits) {
+            return false;
+        }
+        self.begin();
+        let items = self.doc.items_mut();
+        for n in at {
+            items[n].move_by(dx, dy);
+        }
+        true
+    }
+
+    /// Delete the selection as one undo step and return how many items went.
+    /// Hidden items cannot be seen to be selected and locked ones are
+    /// protected, so both stay.
+    pub fn delete_selected(&mut self) -> Result<usize> {
+        self.idle_only()?;
+        let gone: HashSet<u64> = self
+            .chosen()
+            .into_iter()
+            .map(|n| &self.doc.items[n])
+            .filter(|i| !i.hidden && !i.locked)
+            .map(|i| i.id)
+            .collect();
+        if !gone.is_empty() {
+            self.change(|items| {
+                items.retain(|i| !gone.contains(&i.id));
+                Ok(())
+            })?;
+        }
+        Ok(gone.len())
     }
 
     /// Add copies moved by `offset`, keeping their groups apart from the

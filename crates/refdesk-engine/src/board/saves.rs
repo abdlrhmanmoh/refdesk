@@ -61,6 +61,21 @@ pub(super) struct Writer {
     tx: mpsc::Sender<Work>,
     done: mpsc::Receiver<Result<bool>>,
     outstanding: Cell<usize>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+/// Dropping the board finishes what is queued, so that a program which ends
+/// right afterwards loses nothing.
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // Closing the channel ends the thread once it has done the rest.
+        drop(std::mem::replace(&mut self.tx, mpsc::channel().0));
+        if let Some(thread) = self.thread.take()
+            // A callback on the save thread may hold the last owner of the board.
+            && thread.thread().id() != thread::current().id()
+        {
+            let _ = thread.join();
+        }
+    }
 }
 impl Writer {
     fn start(storage: Storage, lock: Option<Lock>) -> Result<Self> {
@@ -68,7 +83,7 @@ impl Writer {
         let (reply, done) = mpsc::channel();
         let next = Arc::new(Mutex::new(None::<Save>));
         let slot = next.clone();
-        thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("refdesk-save".into())
             .spawn(move || {
                 // Queued saves outlive a dropped board, so the lock does too.
@@ -104,6 +119,7 @@ impl Writer {
             tx,
             done,
             outstanding: Cell::new(0),
+            thread: Some(thread),
         })
     }
     fn queue(&self, save: Save) -> Result<()> {
@@ -182,6 +198,8 @@ impl Board {
             })
             .find(|p| !p.exists())
             .context("too many damaged copies beside the board")?;
+        // On disk before the save that replaces the original.
+        copy.as_file().sync_all()?;
         copy.persist_noclobber(&target)
             .context("Could not keep a copy of the damaged board")?;
         let _ = self.rescued.set(target);
@@ -230,6 +248,8 @@ impl Board {
             .is_some_and(|w| w.outstanding.get() > 0)
     }
     /// Run `callback` after the preceding save with its error, without blocking.
+    /// It must not wait for whoever owns the board: dropping the board waits for
+    /// the save thread.
     pub fn after_save(&self, callback: impl FnOnce(Option<String>) + Send + 'static) {
         if let Some(writer) = &self.writer {
             if let Err(mpsc::SendError(Work::AfterSave(cb))) =
@@ -268,6 +288,7 @@ impl Board {
     /// that neither the board nor undo needs.
     pub fn idle(&self) {
         if let (Some(writer), Storage::Packed(p)) = (&self.writer, &self.storage)
+            && !self.read_only
             && writer.outstanding.get() == 0
             && self.live.is_none()
             && p.take_dirty()

@@ -136,9 +136,19 @@ impl Storage {
         let path = self.file(kind, key);
         fs::create_dir_all(path.parent().context("invalid staging path")?)?;
         let mut out = File::create_new(&path)?;
-        if let Err(e) = out.write_all(bytes) {
+        // A folder keeps originals here for good, so they must be on disk before
+        // a board that names them. A packed board only stages them.
+        let keeps = matches!(self, Self::Folder(..));
+        let written = out.write_all(bytes).and_then(|()| match keeps {
+            true => out.sync_all(),
+            false => Ok(()),
+        });
+        if let Err(e) = written {
             let _ = fs::remove_file(&path);
             return Err(e.into());
+        }
+        if keeps {
+            platform::sync_parent(&path);
         }
         Ok(())
     }
@@ -374,6 +384,17 @@ pub fn create(path: &Path, src: &Board) -> Result<()> {
     Ok(())
 }
 
+/// Keep files the archive is about to drop, because undo or a change that is
+/// still waiting to be saved may bring them back.
+fn stage(old: &Index, src: &Storage, dropped: &Files) -> Result<()> {
+    for (kind, key) in dropped {
+        if !src.file(*kind, key).is_file() {
+            src.put(*kind, key, &old.bytes(*kind, key)?)?;
+        }
+    }
+    Ok(())
+}
+
 fn members(index: &Index) -> Files {
     [AssetKind::Image, AssetKind::Video, AssetKind::Model]
         .into_iter()
@@ -489,12 +510,7 @@ impl Package {
                 dropped.insert(file);
             }
         }
-        // Undo may bring these back, so they wait in the staging folder.
-        for (kind, key) in &dropped {
-            if !src.file(*kind, key).is_file() {
-                src.put(*kind, key, &old.bytes(*kind, key)?)?;
-            }
-        }
+        stage(old, src, &dropped)?;
         if let Some(versions) = versions {
             versions.rescue(&dropped, src);
         }
@@ -517,7 +533,12 @@ impl Package {
             }
         }
         for &id in &new.posters {
-            if poster_ids(doc).contains(&id) {
+            // A newer still than the stored one waits for the next rewrite.
+            if poster_ids(doc).contains(&id)
+                && src
+                    .staged_poster(id)
+                    .is_some_and(|png| new.poster(id) == Some(png))
+            {
                 let _ = fs::remove_file(src.poster_file(id));
             }
         }
@@ -605,6 +626,8 @@ impl Package {
                 versions.rescue(&dropped, src);
             }
             self.unchanged(&old)?;
+            // A paste or an agent may be reusing one of these right now.
+            stage(&old, src, &dropped)?;
             complete(&self.path, src, doc, &data, &files, &png, doc.revision)?
         } else {
             self.update(&old, src, doc, &data, Some(&png))?
