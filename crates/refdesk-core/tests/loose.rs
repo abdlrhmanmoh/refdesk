@@ -37,14 +37,16 @@ fn board() -> Value {
     })
 }
 
+/// The board and how much of it was damaged. Nothing here is lost for being new.
 fn load(doc: &Value) -> (Document, usize) {
-    Document::parse_loose(&serde_json::to_vec(doc).unwrap()).unwrap()
+    let (doc, lost) = Document::parse_loose(&serde_json::to_vec(doc).unwrap()).unwrap();
+    assert_eq!(lost.newer, 0);
+    (doc, lost.damaged)
 }
 
-/// Something this version does not know, which sends a board to the loose reader.
-/// It counts 1.
-fn newer(doc: &mut Value) {
-    doc["newer"] = json!(1);
+/// A bad setting, which sends a board to the loose reader. It counts 1.
+fn broken(doc: &mut Value) {
+    doc["background"] = json!(7);
 }
 
 /// Loads the board with one change made to it.
@@ -106,7 +108,7 @@ fn a_bad_comment_is_counted() {
     // Nothing in it would be lost by saving, so it is left alone.
     let (read, lost) = load(&doc);
     assert_eq!((read.comments.len(), lost), (2, 0));
-    newer(&mut doc);
+    broken(&mut doc);
     let (read, lost) = load(&doc);
     assert_eq!((read.comments.len(), lost), (1, 2));
 }
@@ -118,7 +120,7 @@ fn a_comment_with_a_bad_number_is_kept() {
         let mut doc = board();
         doc["comments"] = json!([comment(3), {"id": id, "at": [0, 0], "thread": [note("t")]}]);
         doc["next"] = json!(9);
-        newer(&mut doc);
+        broken(&mut doc);
         let (doc, lost) = load(&doc);
         assert_eq!((lost, doc.comments.len()), (2, 2), "{id}");
         let ids = [doc.comments[0].id, doc.comments[1].id];
@@ -149,7 +151,7 @@ fn bad_replies_and_long_text_are_counted() {
     ] {
         let mut doc = board();
         set(&mut doc, pointer, bad.clone());
-        newer(&mut doc);
+        broken(&mut doc);
         let (doc, lost) = load(&doc);
         assert!(lost > 1, "{pointer} {bad}");
         assert_eq!(doc.comments[0].thread[0].text, "keep", "{pointer}");
@@ -164,16 +166,16 @@ fn comments_and_replies_over_the_limit_are_counted() {
         (2003, 0),
         "a healthy board keeps them all"
     );
-    let mut many: Vec<Value> = (10..2013).map(comment).collect();
-    many[0]["newer"] = json!(1);
+    let many: Vec<Value> = (10..2013).map(comment).collect();
     let mut doc = board();
+    broken(&mut doc);
     doc["comments"] = many.into();
     doc["next"] = json!(3000);
     let (doc, lost) = load(&doc);
     assert_eq!((doc.comments.len(), lost), (2000, 4));
     let mut doc = board();
     doc["comments"][0]["thread"] = (0..503).map(|_| note("t")).collect();
-    doc["extra"] = json!(1);
+    broken(&mut doc);
     let (doc, lost) = load(&doc);
     assert_eq!((doc.comments[0].thread.len(), lost), (500, 4));
 }
@@ -249,64 +251,6 @@ fn a_bad_view_background_or_counter_is_counted() {
 }
 
 #[test]
-fn unknown_fields_are_counted() {
-    let mut doc = board();
-    doc["items"].as_array_mut().unwrap().push(model(5));
-    doc["next"] = json!(6);
-    let parts = &mut doc["items"][2];
-    parts["camera"] = json!({"yaw": 1.0});
-    parts["light"] = json!({"yaw": 1.0});
-    parts["pose"] = json!({"joints": {"a": [1.0, 0.0, 0.0]}});
-    parts["ink"] = json!([{"color": "#ff855e", "size": 0.01, "at": [0, 0, 0.5, 0.5]}]);
-    let (read, lost) = load(&doc);
-    assert_eq!(lost, 0);
-    // What is left out of a camera or light keeps its usual value.
-    let parts = read.items[2].model().unwrap();
-    assert_eq!((parts.camera.zoom, parts.light.power), (1.0, 1.0));
-    for object in [
-        "",
-        "/items/0",
-        "/items/2",
-        "/items/2/camera",
-        "/items/2/light",
-        "/items/2/pose",
-        "/items/2/ink/0",
-        "/navigation",
-        "/navigation/views/A",
-        "/comments/0",
-        "/comments/0/thread/0",
-        "/view",
-    ] {
-        let mut doc = doc.clone();
-        doc.pointer_mut(object).unwrap()["newer"] = json!({"a": [1]});
-        let (read, lost) = load(&doc);
-        assert_eq!(lost, 1, "{object}");
-        assert_eq!((read.items.len(), read.comments.len()), (3, 1), "{object}");
-        assert_eq!(names(&read).0.len() + names(&read).1.len(), 4, "{object}");
-    }
-}
-
-/// A field another kind of item has is just as unknown on this one.
-#[test]
-fn fields_the_kind_does_not_have_are_counted() {
-    for (key, value) in [
-        ("text", json!("words")),
-        ("points", json!([[1, 2]])),
-        ("pressure", json!([1])),
-        ("camera", json!({"yaw": 1})),
-        (
-            "ink",
-            json!([{"color": "#ff855e", "size": 0.1, "at": [0, 0, 0, 0]}]),
-        ),
-        ("figure", json!("man")),
-        ("time", json!(1)),
-    ] {
-        let (doc, lost) = damaged(&format!("/items/0/{key}"), value);
-        assert_eq!((lost, doc.items.len()), (1, 2), "{key}");
-    }
-}
-
-#[test]
 fn a_name_given_twice_is_counted() {
     let text = serde_json::to_string(&board()).unwrap();
     let once = format!("\"B\":{}", view(2.0));
@@ -321,7 +265,7 @@ fn a_name_given_twice_is_counted() {
         assert!(text.contains(&from), "{from}");
         let text = text.replace(&from, &to);
         let (doc, lost) = Document::parse_loose(text.as_bytes()).unwrap();
-        assert_eq!(lost, 1, "{to}");
+        assert_eq!((lost.damaged, lost.newer), (1, 0), "{to}");
         assert_eq!(doc.navigation.views.len(), 2);
     }
 }
@@ -335,7 +279,7 @@ fn replaced_item_details_are_counted() {
     ] {
         let mut doc = board();
         doc["items"][0][key] = bad;
-        newer(&mut doc);
+        broken(&mut doc);
         let (doc, lost) = load(&doc);
         assert_eq!((lost, doc.items.len()), (2, 2), "{key}");
     }
@@ -380,7 +324,7 @@ fn replaced_model_settings_are_counted() {
         let mut doc = board();
         doc["items"][0] = model(1);
         doc["items"][0][key] = bad.clone();
-        doc["extra"] = json!(1);
+        broken(&mut doc);
         let (read, lost) = load(&doc);
         assert_eq!((lost, read.items.len()), (2, 2), "{key} {bad}");
         assert!(matches!(read.items[0].shape, Shape::Model(_)));
@@ -391,7 +335,7 @@ fn replaced_model_settings_are_counted() {
     let mut doc = board();
     doc["items"][0] = model(1);
     doc["items"][0]["ink"] = strokes.into();
-    doc["extra"] = json!(1);
+    broken(&mut doc);
     let (read, lost) = load(&doc);
     assert_eq!((read.items[0].model().unwrap().ink.len(), lost), (4000, 4));
 }

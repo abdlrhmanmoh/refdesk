@@ -2,7 +2,7 @@
 //! never inside the project. Files that the project later drops are copied
 //! beside them, so that a version can still be shown.
 use crate::{
-    archive::{Files, Storage, files_of},
+    archive::{Files, Storage, files_of_board},
     platform,
 };
 use anyhow::{Context, Result};
@@ -108,7 +108,7 @@ impl Versions {
             items: doc.items.len(),
             bytes: 0,
         };
-        let keys: Vec<String> = files_of(doc.items.iter())
+        let keys: Vec<String> = files_of_board(doc)
             .into_iter()
             .map(|(_, key)| key)
             .collect();

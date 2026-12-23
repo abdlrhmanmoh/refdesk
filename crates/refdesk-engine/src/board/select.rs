@@ -88,7 +88,10 @@ impl Board {
             return vec![];
         }
         (0..self.doc.items.len())
-            .filter(|&n| ids.contains(&self.doc.items[n].id))
+            .filter(|&n| {
+                let item = &self.doc.items[n];
+                ids.contains(&item.id) && !item.is_unknown()
+            })
             .collect()
     }
     pub(super) fn prune_selection(&mut self) {
@@ -339,7 +342,12 @@ impl Board {
                 keys.insert(key.to_owned(), new);
             }
         }
+        let renamed = |key: &str| {
+            let new = keys.get(key)?.as_deref()?;
+            (new != key).then_some(new)
+        };
         for item in items.iter_mut() {
+            item.extras_mut().for_each(|e| e.rename_files(renamed));
             if let Some(p) = item.picture_mut()
                 && let Some(cut) = p.cut.take()
             {

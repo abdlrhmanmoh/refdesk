@@ -12,6 +12,7 @@
 //!   one batch as one undo step, and nowhere if another board is opened.
 
 use crate::host::{BoardHost, Desk, Wake, Waking, same_storage};
+use crate::left_out;
 use refdesk_core::{Assets, Edit, Item, Pt, View};
 use refdesk_engine::{archive::Storage, assets, board::Board, data_dir};
 use refdesk_ui::{BoardSource, BoardWidget, Command, Surface, Tool, commands};
@@ -189,11 +190,46 @@ enum Asked {
 }
 
 /// One line for the person, until they dismiss it.
-#[derive(PartialEq)]
 enum Notice {
     Text(String),
     /// Items of this board could not be read.
     Damaged,
+    /// A newer version made items this one cannot show.
+    Unseen,
+    /// A newer version wrote something this one cannot keep.
+    Dropped,
+}
+
+impl Notice {
+    /// What there is to say about a board that has just been opened.
+    fn about(board: &Board) -> Vec<Self> {
+        [
+            (board.lost > 0, Self::Damaged),
+            (board.doc.unknown_items() > 0, Self::Unseen),
+            (board.newer > 0, Self::Dropped),
+        ]
+        .into_iter()
+        .filter_map(|(is, notice)| is.then_some(notice))
+        .collect()
+    }
+
+    fn text(&self, board: &Board) -> String {
+        let name = name_of(&board.root);
+        let (what, saved_over) = match self {
+            Self::Text(text) => return text.clone(),
+            Self::Damaged => (left_out::damaged(board, &name), true),
+            Self::Unseen => (left_out::unseen(board, &name), false),
+            Self::Dropped => (left_out::dropped(board, &name), true),
+        };
+        let what = what.unwrap_or_default();
+        match board.rescue_copy() {
+            _ if !saved_over => what,
+            Some(copy) => format!("{what} The original is kept at {}.", copy.display()),
+            None => format!(
+                "{what} The file is unchanged so far; before saving over it, Refdesk copies it aside."
+            ),
+        }
+    }
 }
 
 /// Leaving the board on screen, which first has to be on disk.
@@ -247,21 +283,6 @@ fn not_saved(name: &str, error: &str) -> String {
     )
 }
 
-/// What became of a board that was read with damage.
-fn damaged(board: &Board) -> String {
-    let name = name_of(&board.root);
-    let what = match board.lost {
-        1 => format!("1 damaged item in {name} could not be read and is not shown."),
-        n => format!("{n} damaged items in {name} could not be read and are not shown."),
-    };
-    match board.rescue_copy() {
-        Some(copy) => format!("{what} The original is kept at {}.", copy.display()),
-        None => format!(
-            "{what} The file is unchanged so far; before saving over it, Refdesk copies it aside."
-        ),
-    }
-}
-
 fn discard_elsewhere(storage: Storage, items: Vec<Item>) {
     if !items.is_empty() {
         thread::spawn(move || assets::discard(&storage, &items));
@@ -281,11 +302,7 @@ impl BoardApp {
     fn with_socket(mut board: Board, socket: &Path) -> Self {
         let error = board.background_saves().err().map(|e| format!("{e:#}"));
         let opened_as = revision_and_view(&board);
-        let notices = if board.lost > 0 {
-            vec![Notice::Damaged]
-        } else {
-            Vec::new()
-        };
+        let notices = Notice::about(&board);
         let assets: Arc<dyn Assets> = Arc::new(board.storage.clone());
         let say = Arc::new(Mutex::new(String::new()));
         let desk = Arc::new(Desk::new(&board));
@@ -747,10 +764,7 @@ impl BoardApp {
     fn show(&mut self, ctx: &egui::Context, fresh: Box<Board>, left: Option<String>) {
         self.assets = Arc::new(fresh.storage.clone());
         self.opened_as = revision_and_view(&fresh);
-        self.notices.clear();
-        if fresh.lost > 0 {
-            self.notices.push(Notice::Damaged);
-        }
+        self.notices = Notice::about(&fresh);
         self.notices.extend(left.map(Notice::Text));
         self.failed = None;
         self.copy = None;
@@ -828,17 +842,12 @@ impl BoardApp {
         if self.notices.is_empty() {
             return;
         }
-        let damage = self
-            .notices
-            .contains(&Notice::Damaged)
-            .then(|| damaged(&lock(&self.board)));
+        let board = lock(&self.board);
+        let texts: Vec<String> = self.notices.iter().map(|n| n.text(&board)).collect();
+        drop(board);
         let mut dismissed = None;
         egui::Panel::top("notices").show(ui, |ui| {
-            for (n, notice) in self.notices.iter().enumerate() {
-                let text = match notice {
-                    Notice::Text(text) => text,
-                    Notice::Damaged => damage.as_deref().unwrap_or_default(),
-                };
+            for (n, text) in texts.into_iter().enumerate() {
                 ui.horizontal(|ui| {
                     if ui.small_button("Dismiss").clicked() {
                         dismissed = Some(n);

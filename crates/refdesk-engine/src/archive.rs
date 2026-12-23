@@ -12,9 +12,9 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use refdesk_core::{
-    AssetKind, Assets, BG, Item, View,
+    AssetKind, Assets, BG, Extra, Item, View,
     archive::{FORMAT, FORMAT_2, Index, MAX_DOC, MAX_MEDIA, MAX_POSTER, MIME, TAIL},
-    document::{Document, V2},
+    document::{Document, Lost, V2},
 };
 use serde_json::json;
 use std::{
@@ -45,6 +45,16 @@ pub fn files_of<'a>(items: impl IntoIterator<Item = &'a Item>) -> Files {
         .flat_map(Item::assets)
         .map(|(kind, key)| (kind, key.to_owned()))
         .collect()
+}
+
+/// Every file of a board: what its items need, and what a newer version's fields
+/// name. Which of the latter are really files is not known, so they may be
+/// missing.
+pub fn files_of_board(doc: &Document) -> Files {
+    let mut files = files_of(doc.items.iter());
+    let named = doc.extras().flat_map(Extra::files);
+    files.extend(named.map(|(kind, key)| (kind, key.to_owned())));
+    files
 }
 
 /// An open project's files. Cloning is cheap and clones may be used by workers.
@@ -249,24 +259,23 @@ fn add_file(w: &mut Writer<'_>, src: &Storage, kind: AssetKind, key: &str) -> Re
     Ok(())
 }
 
-/// Originals behind cut-outs only matter for touching them up again, so a
-/// missing one does not make the board unsavable.
-fn add_files<'a>(
-    w: &mut Writer<'_>,
-    src: &Storage,
-    doc: &Document,
-    files: impl Iterator<Item = &'a (AssetKind, String)>,
-) -> Result<()> {
+/// Leaves out missing files that no item shows. Originals behind cut-outs only
+/// matter for touching them up again, so a missing one does not make the board
+/// unsavable.
+pub fn keep_available(files: &mut Files, src: &Storage, doc: &Document) {
     let main: HashSet<&str> = doc
         .items
         .iter()
         .filter_map(|i| i.asset())
         .map(|(_, key)| key)
         .collect();
-    for (kind, key) in files {
-        if main.contains(key.as_str()) || src.has(*kind, key) {
-            add_file(w, src, *kind, key)?;
-        }
+    files.retain(|(kind, key)| main.contains(key.as_str()) || src.has(*kind, key));
+}
+
+fn add_files(w: &mut Writer<'_>, src: &Storage, doc: &Document, mut files: Files) -> Result<()> {
+    keep_available(&mut files, src, doc);
+    for (kind, key) in &files {
+        add_file(w, src, *kind, key)?;
     }
     Ok(())
 }
@@ -347,14 +356,14 @@ fn complete(
     src: &Storage,
     doc: &Document,
     data: &[u8],
-    files: &Files,
+    files: Files,
     png: &[u8],
     preview_revision: u64,
 ) -> Result<NamedTempFile> {
     let mut out = platform::temp_beside(path)?;
     let mut w = ZipWriter::new(out.as_file_mut());
     put(&mut w, "mimetype", MIME)?;
-    add_files(&mut w, src, doc, files.iter())?;
+    add_files(&mut w, src, doc, files)?;
     add_posters(&mut w, src, doc, &poster_ids(doc))?;
     tail(&mut w, doc, data, png, preview_revision)?;
     w.finish()?;
@@ -373,7 +382,7 @@ pub fn create(path: &Path, src: &Board) -> Result<()> {
         &src.storage,
         &doc,
         &serde_json::to_vec(&doc)?,
-        &files_of(doc.items.iter()),
+        files_of_board(&doc),
         &png,
         doc.revision,
     )?;
@@ -408,10 +417,10 @@ pub struct Package {
     dirty: AtomicBool,
 }
 impl Package {
-    /// Also returns the number of damaged items that were left out.
-    pub fn open(path: PathBuf) -> Result<(Storage, Document, usize)> {
+    /// Also returns what was left out.
+    pub fn open(path: PathBuf) -> Result<(Storage, Document, Lost)> {
         let (index, doc, lost) = Index::open_loose(&path)?;
-        let dirty = files_of(doc.items.iter()).len() != members(&index).len()
+        let dirty = files_of_board(&doc).len() != members(&index).len()
             || doc.revision != index.preview_revision;
         let stage = tempfile::Builder::new()
             .prefix("refdesk-import-")
@@ -466,9 +475,9 @@ impl Package {
             "unexpected archive layout"
         );
         truncate.set_len(old.tail)?;
-        let mut new = files_of(doc.items.iter());
+        let mut new = files_of_board(doc);
         new.retain(|(kind, key)| !old.members(*kind).contains(key));
-        add_files(&mut w, src, doc, new.iter())?;
+        add_files(&mut w, src, doc, new)?;
         let mut posters = poster_ids(doc);
         posters.retain(|id| !old.posters.contains(id));
         add_posters(&mut w, src, doc, &posters)?;
@@ -498,7 +507,7 @@ impl Package {
         versions: Option<&Versions>,
     ) -> Result<NamedTempFile> {
         self.unchanged(old)?;
-        let mut files = files_of(doc.items.iter());
+        let mut files = files_of_board(doc);
         let mut dropped = Files::new();
         for file in members(old) {
             if doc.format == V2 || file.0 == AssetKind::Image {
@@ -519,12 +528,12 @@ impl Package {
                 (&old_png[..], old.preview_revision)
             }
         };
-        complete(&self.path, src, doc, data, &files, png, revision)
+        complete(&self.path, src, doc, data, files, png, revision)
     }
     /// Remove staged copies of what the archive now holds.
     fn clean_stage(&self, src: &Storage, old: &Index, doc: &Document) {
         let new = self.index();
-        for (kind, key) in files_of(doc.items.iter()) {
+        for (kind, key) in files_of_board(doc) {
             if new.members(kind).contains(&key) && !old.members(kind).contains(&key) {
                 src.discard(kind, &key);
             }
@@ -598,7 +607,7 @@ impl Package {
         versions: Option<&Versions>,
     ) -> Result<()> {
         let old = self.index();
-        let mut files = files_of(doc.items.iter());
+        let mut files = files_of_board(doc);
         let mut dropped = Files::new();
         for file in members(&old) {
             if keep.contains(&file.1) || files.contains(&file) {
@@ -625,7 +634,7 @@ impl Package {
             self.unchanged(&old)?;
             // A paste or an agent may be reusing one of these right now.
             stage(&old, src, &dropped)?;
-            complete(&self.path, src, doc, &data, &files, &png, doc.revision)?
+            complete(&self.path, src, doc, &data, files, &png, doc.revision)?
         } else {
             self.update(&old, src, doc, &data, Some(&png))?
         };

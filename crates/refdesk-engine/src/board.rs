@@ -8,7 +8,11 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use patch::{Marks, Step};
-use refdesk_core::{AssetKind, Item, Pt, View, arrange, bounds, document::Document, valid_color};
+use refdesk_core::{
+    AssetKind, Item, Pt, View, arrange, bounds,
+    document::{Document, Lost, Message},
+    valid_color,
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -44,8 +48,10 @@ pub struct Board {
     pub selection: Vec<u64>,
     /// Size of the board area on screen, used for framing.
     pub screen: Pt,
-    /// Damaged items that were left out when the board was opened.
+    /// Damaged items and values that were left out when the board was opened.
     pub lost: usize,
+    /// The same for what a newer version wrote and this one cannot keep.
+    pub newer: usize,
     histories: undo::Histories,
     /// Items as they were when a change in progress began.
     live: Option<Arc<Vec<Item>>>,
@@ -53,7 +59,7 @@ pub struct Board {
     defer_saves: bool,
     versions: Option<Versions>,
     kept: Option<Instant>,
-    /// Where the damaged original was copied before the first save over it.
+    /// Where the original was copied, if anything was left out, before the first save over it.
     rescued: Arc<OnceLock<PathBuf>>,
     /// Held by editors of a board on disk, and by their save thread.
     lock: Option<Lock>,
@@ -63,8 +69,9 @@ pub struct Board {
 impl Board {
     /// Opens a `.refdesk` file or a project folder to edit it, creating the
     /// folder if there is nothing there. No other process can edit it as long as
-    /// the board lives. Damaged items are left out and counted in `lost`; the
-    /// file is copied aside before it is replaced.
+    /// the board lives. Damaged items are left out and counted in `lost`, and
+    /// what a newer version wrote and cannot be kept in `newer`; the file is
+    /// then copied aside before it is replaced.
     pub fn open(root: PathBuf) -> Result<Self> {
         if !root.is_file() {
             fs::create_dir_all(&root)?;
@@ -104,13 +111,13 @@ impl Board {
                     .context("Cannot read board; original left intact")?;
                 (doc, lost, Some(stamp))
             } else {
-                (Document::empty(), 0, None)
+                (Document::empty(), Lost::default(), None)
             };
             let storage = Storage::Folder(root, Arc::new(Mutex::new(stamp)), read_only);
             (storage, doc, lost)
         };
         let mut board = Self::from_document(storage, doc);
-        board.lost = lost;
+        (board.lost, board.newer) = (lost.damaged, lost.newer);
         board.read_only = read_only;
         Ok(board)
     }
@@ -123,6 +130,7 @@ impl Board {
             selection: vec![],
             screen: [1100., 740.],
             lost: 0,
+            newer: 0,
             histories: undo::Histories::default(),
             live: None,
             writer: None,
@@ -141,14 +149,18 @@ impl Board {
         id
     }
     pub fn index(&self, id: u64) -> Result<usize> {
-        self.doc
-            .items
-            .iter()
-            .position(|i| i.id == id)
-            .with_context(|| format!("unknown item id {id}"))
+        let at = self.doc.items.iter().position(|i| i.id == id);
+        let at = at.with_context(|| format!("unknown item id {id}"))?;
+        ensure!(
+            !self.doc.items[at].is_unknown(),
+            "item {id} was made by a newer Refdesk. This one keeps it but cannot show or change it."
+        );
+        Ok(at)
     }
+    /// An item, unless it is of a kind this version does not know.
     pub fn get(&self, id: u64) -> Option<&Item> {
-        self.doc.items.iter().find(|i| i.id == id)
+        let mut items = self.doc.items.iter();
+        items.find(|i| i.id == id && !i.is_unknown())
     }
     /// Everything painted by items that are not hidden.
     pub fn area(&self) -> Option<refdesk_core::Rect> {
@@ -427,7 +439,10 @@ impl Board {
                 p.cut = None;
             }
         }
-        let lost = count - items.len();
+        for (kind, key) in doc.items.iter().flat_map(Item::assets) {
+            recover(kind, key);
+        }
+        let lost = count - doc.items.len();
         self.kept = None;
         // Kept here, while the board still has its own color.
         if (doc.items != self.doc.items || doc.background != self.doc.background)
@@ -456,26 +471,29 @@ impl Board {
     }
 
     /// A page of the board as JSON, for `board_read`. `search` matches source
-    /// paths, names and note text without regard to case.
+    /// paths, names and note text without regard to case. Items of kinds this
+    /// version does not know are only counted.
     pub fn state(&self, offset: usize, limit: usize, search: Option<&str>) -> Value {
         let q = search.unwrap_or_default().trim().to_lowercase();
         let matches = |item: &&Item| {
             use refdesk_core::Shape::*;
-            q.is_empty()
-                || match &item.shape {
-                    Image(p) | Video(p) => p
-                        .source
-                        .as_ref()
-                        .unwrap_or(&p.name)
-                        .to_lowercase()
-                        .contains(&q),
-                    Model(m) => m.name.to_lowercase().contains(&q),
-                    Note { text, .. } => text.to_lowercase().contains(&q),
-                    _ => false,
-                }
+            !item.is_unknown()
+                && (q.is_empty()
+                    || match &item.shape {
+                        Image(p) | Video(p) => p
+                            .source
+                            .as_ref()
+                            .unwrap_or(&p.name)
+                            .to_lowercase()
+                            .contains(&q),
+                        Model(m) => m.name.to_lowercase().contains(&q),
+                        Note { text, .. } => text.to_lowercase().contains(&q),
+                        _ => false,
+                    })
         };
+        let unknown = self.doc.unknown_items();
         let total = if q.is_empty() {
-            self.doc.items.len()
+            self.doc.items.len() - unknown
         } else {
             self.doc.items.iter().filter(matches).count()
         };
@@ -488,11 +506,13 @@ impl Board {
             .iter()
             .filter(|c| !c.done)
             .map(|c| {
+                let said = |m: &Message| json!({"by": m.by, "text": m.text, "time": m.time});
+                let thread: Vec<Value> = c.thread.iter().map(said).collect();
                 json!({"comment": c.id, "at": c.spot(&self.doc.items), "on_item": c.on,
-                       "thread": c.thread})
+                       "thread": thread})
             })
             .collect();
-        json!({
+        let mut state = json!({
             "format": self.doc.format, "storage": if packed {"zip"} else {"directory"},
             "project_path": self.root, "project_dir": (!packed).then_some(&self.root),
             "images_dir": (!packed).then(|| self.root.join("images")), "image_prefix": "images/",
@@ -503,6 +523,11 @@ impl Board {
             "views": self.doc.navigation.views.keys().collect::<Vec<_>>(),
             "groups": self.doc.navigation.groups.keys().collect::<Vec<_>>(),
             "comments": comments, "background": self.doc.background, "lost": self.lost,
-        })
+        });
+        if unknown + self.newer > 0 {
+            state["from_newer_refdesk"] =
+                json!({"items_not_shown": unknown, "details_lost": self.newer});
+        }
+        state
     }
 }

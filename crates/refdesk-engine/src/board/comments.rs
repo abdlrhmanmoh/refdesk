@@ -3,7 +3,7 @@
 use super::{Board, By};
 use anyhow::{Context, Result, ensure};
 use refdesk_core::{
-    Pt,
+    Extra, Pt,
     document::{Comment, Message},
 };
 use std::{
@@ -26,6 +26,7 @@ fn say(by: By, text: &str) -> Result<Message> {
         time: SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0., |d| d.as_millis() as f64),
+        extra: Extra::default(),
     })
 }
 
@@ -103,6 +104,7 @@ impl Board {
             uv,
             done: false,
             thread: vec![message],
+            extra: Extra::default(),
         });
         Ok(id)
     }

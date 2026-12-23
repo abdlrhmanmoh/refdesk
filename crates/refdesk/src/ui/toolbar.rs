@@ -518,7 +518,10 @@ impl BoardApp {
             _ => {}
         }
         let board = lock(&self.board);
-        match (&board.selection[..], board.doc.items.len()) {
+        match (
+            &board.selection[..],
+            board.doc.items.len() - board.doc.unknown_items(),
+        ) {
             (_, 0) => "Space + drag to pan · Scroll to zoom".into(),
             (&[id], n) => picture_line(&board, id).unwrap_or_else(|| count(n)),
             ([], n) => count(n),

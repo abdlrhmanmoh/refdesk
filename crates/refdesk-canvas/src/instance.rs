@@ -202,6 +202,8 @@ pub(crate) fn encode(item: &Item, tex: Tex, scratch: &mut Vec<Pt>, out: &mut Vec
     let gray = if item.gray { GRAY } else { 0 };
     let color = rgba(&item.color, item.opacity);
     match &item.shape {
+        // Always hidden.
+        Shape::Unknown => {}
         Shape::Image(_) | Shape::Video(_) | Shape::Model(_) => {
             let q = match tex {
                 Tex::Shown(mut t) => {
