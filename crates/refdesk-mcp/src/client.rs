@@ -1,0 +1,127 @@
+//! The other end of the window's socket.
+
+use crate::{
+    Agent, Picture, Reply, Stop,
+    server::{Sock, send},
+};
+use anyhow::{Context, Result, anyhow, bail};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use serde_json::{Value, json};
+use std::{
+    io::{self, BufRead, BufReader, Read},
+    path::Path,
+    time::{Duration, Instant},
+};
+
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+#[cfg(windows)]
+use uds_windows::UnixStream;
+
+/// A board_watch waits up to 50 s, after whatever is queued before it.
+const ANSWER: Duration = Duration::from_secs(120);
+/// Pictures of the board come back as text.
+const LARGEST_ANSWER: usize = 64 << 20;
+
+#[derive(Debug)]
+pub enum Failure {
+    /// Nobody is listening, so nothing was sent and it is safe to try again.
+    Closed,
+    /// The call was sent, or partly: it may have been done.
+    Lost,
+    Silent,
+}
+
+impl Failure {
+    pub fn advice(&self) -> &'static str {
+        match self {
+            Self::Closed => "Refdesk is not open. Ask the person to open Refdesk, then try again.",
+            Self::Lost => {
+                "The connection to Refdesk was lost before it answered. A change may have been made: check with board_read."
+            }
+            Self::Silent => {
+                "The board did not answer. Ask the person to bring Refdesk to the front."
+            }
+        }
+    }
+}
+
+pub fn read_line(r: &mut impl Read, most: usize) -> io::Result<Vec<u8>> {
+    let mut line = Vec::new();
+    BufReader::new(r.take(most as u64 + 1)).read_until(b'\n', &mut line)?;
+    if line.pop() == Some(b'\n') {
+        Ok(line)
+    } else {
+        Err(io::ErrorKind::InvalidData.into())
+    }
+}
+
+pub fn request(agent: &Agent, tool: &str, args: Value) -> Vec<u8> {
+    let mut line = json!({"agent": {"id": agent.id, "name": agent.name}, "tool": tool});
+    line["args"] = args;
+    let mut line = line.to_string().into_bytes();
+    line.push(b'\n');
+    line
+}
+
+/// Sends one call and waits for its CallToolResult. Closing the connection is how a call is cancelled.
+pub fn exchange(socket: &Path, request: &[u8], stop: &Stop) -> Result<Value, Failure> {
+    let mut stream = UnixStream::connect(socket).map_err(|_| Failure::Closed)?;
+    send(&mut stream, request).map_err(|_| Failure::Lost)?;
+    // Short reads, to notice a cancellation.
+    stream
+        .read_within(Duration::from_millis(100))
+        .map_err(|_| Failure::Lost)?;
+    let until = Instant::now() + ANSWER;
+    let mut reader = BufReader::new(stream.take(LARGEST_ANSWER as u64));
+    let mut line = Vec::new();
+    loop {
+        match reader.read_until(b'\n', &mut line) {
+            Ok(_) if line.ends_with(b"\n") => break,
+            Ok(_) => return Err(Failure::Lost),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => return Err(Failure::Lost),
+        }
+        if stop.is_set() {
+            return Err(Failure::Lost);
+        }
+        if Instant::now() > until {
+            return Err(Failure::Silent);
+        }
+    }
+    serde_json::from_slice(&line).map_err(|_| Failure::Lost)
+}
+
+/// Does one tool call on the open window, for the command line. A failed call is an error with the window's words.
+pub fn call(socket: &Path, tool: &str, args: Value) -> Result<Reply> {
+    let agent = Agent {
+        id: "cli".into(),
+        name: "Terminal".into(),
+    };
+    let result =
+        exchange(socket, &request(&agent, tool, args), &Stop::default()).map_err(|e| match e {
+            Failure::Closed => anyhow!("Open Refdesk first: run refdesk on your desktop"),
+            e => anyhow!(e.advice()),
+        })?;
+    let mut reply = Reply::default();
+    for block in result["content"].as_array().context("Not an answer")? {
+        if let Some(text) = block["text"].as_str() {
+            reply.text.push(text.to_owned());
+        } else if let (Some(data), Some(mime)) =
+            (block["data"].as_str(), block["mimeType"].as_str())
+        {
+            reply.pictures.push(Picture {
+                mime: mime.to_owned(),
+                bytes: B64.decode(data)?,
+            });
+        }
+    }
+    if result["isError"] == true {
+        bail!("{}", reply.text.join("\n"));
+    }
+    Ok(reply)
+}

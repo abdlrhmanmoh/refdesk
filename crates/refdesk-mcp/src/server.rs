@@ -1,0 +1,367 @@
+//! The server inside the window: a private Unix socket for `refdesk mcp` and the command line, and an HTTP address
+//! on 127.0.0.1. One thread per connection; there are only ever a few.
+
+use crate::{Agent, Host, MOST, Stop, client, http, lock, protocol, tools};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{self, Read, Write},
+    net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
+    ops::RangeInclusive,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
+
+/// The ports AI apps are told about, tried in order.
+pub const PORTS: RangeInclusive<u16> = 4747..=4756;
+/// Connections handled at once by each way in, so that a flood over HTTP leaves the socket usable.
+const CONNECTIONS: usize = 64;
+/// How long a client may take to send its request or to accept the answer.
+pub const PATIENCE: Duration = Duration::from_secs(10);
+
+/// Runs tool calls for every way in.
+#[derive(Default)]
+pub struct Calls {
+    /// One lock per agent, held while it changes or reads the board.
+    turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    running: Mutex<Vec<Stop>>,
+    closed: AtomicBool,
+}
+
+impl Calls {
+    /// Returns a CallToolResult.
+    pub fn run(
+        &self,
+        host: &dyn Host,
+        agent: &Agent,
+        tool: &str,
+        args: Value,
+        stop: &Stop,
+    ) -> Value {
+        lock(&self.running).push(stop.clone());
+        // Watching runs beside the rest, or an agent could not change anything while it waits for the person.
+        let turn = (tool != "board_watch").then(|| {
+            lock(&self.turns)
+                .entry(agent.id.clone())
+                .or_default()
+                .clone()
+        });
+        let done = {
+            let _turn = turn.as_deref().map(lock);
+            if stop.is_set() || self.closed.load(Ordering::SeqCst) {
+                Err("Stopped".into())
+            } else {
+                catch_unwind(AssertUnwindSafe(|| host.call(agent, tool, args, stop)))
+                    .unwrap_or_else(|_| {
+                        Err("Refdesk ran into a problem doing this. Check the board before trying again.".into())
+                    })
+            }
+        };
+        drop(turn);
+        lock(&self.turns).retain(|_, turn| Arc::strong_count(turn) > 1);
+        lock(&self.running).retain(|s| !s.is(stop));
+        protocol::result(done)
+    }
+}
+
+pub struct Shared {
+    pub host: Arc<dyn Host>,
+    pub calls: Calls,
+    pub http: http::Sessions,
+}
+
+/// The window's end. Dropping it closes both ways in and stops the calls in progress.
+pub struct Server {
+    shared: Arc<Shared>,
+    socket: Option<(PathBuf, thread::JoinHandle<()>)>,
+    http: Option<(u16, thread::JoinHandle<()>)>,
+}
+
+impl Server {
+    pub fn new(host: Arc<dyn Host>) -> Self {
+        let shared = Arc::new(Shared {
+            host,
+            calls: Calls::default(),
+            http: http::Sessions::default(),
+        });
+        Self {
+            shared,
+            socket: None,
+            http: None,
+        }
+    }
+
+    /// Listens for [`forward`](crate::forward) and [`call`](crate::call). The folder of `path` is made and
+    /// closed to other people, so give the socket a folder of its own. Fails if another window is listening there.
+    pub fn listen_socket(&mut self, path: &Path) -> Result<()> {
+        ensure!(self.socket.is_none(), "Already listening on a socket");
+        let dir = path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .context("The socket needs a folder of its own")?;
+        private_dir(dir).with_context(|| format!("Closing {} to others", dir.display()))?;
+        ensure!(
+            UnixStream::connect(path).is_err(),
+            "Another Refdesk is already listening on {}",
+            path.display()
+        );
+        let _ = std::fs::remove_file(path);
+        let listener =
+            UnixListener::bind(path).with_context(|| format!("Listening on {}", path.display()))?;
+        let shared = self.shared.clone();
+        let thread = thread::spawn(move || {
+            accept(
+                &shared,
+                || listener.accept().map(|(stream, _)| stream),
+                serve_socket,
+            )
+        });
+        self.socket = Some((path.to_owned(), thread));
+        Ok(())
+    }
+
+    /// Listens on 127.0.0.1 at the first free port of `ports` (usually [`PORTS`]) and returns it. The address for
+    /// AI apps is `http://127.0.0.1:PORT/mcp/KEY`, with `key` from [`new_key`](crate::new_key).
+    pub fn listen_http(&mut self, key: &str, ports: RangeInclusive<u16>) -> Result<u16> {
+        ensure!(self.http.is_none(), "Already listening on a port");
+        ensure!(
+            (20..=64).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()),
+            "Bad key"
+        );
+        let mut ports = ports.map(|p| TcpListener::bind((Ipv4Addr::LOCALHOST, p)));
+        let Some(listener) = ports.find_map(io::Result::ok) else {
+            bail!(
+                "Another program is using the addresses Refdesk needs. Close it, then open Refdesk again."
+            )
+        };
+        let port = listener.local_addr()?.port();
+        let (shared, path) = (self.shared.clone(), format!("/mcp/{key}"));
+        let thread = thread::spawn(move || {
+            accept(
+                &shared,
+                || listener.accept().map(|(stream, _)| stream),
+                move |shared, stream: TcpStream| http::serve(shared, stream, port, &path),
+            )
+        });
+        self.http = Some((port, thread));
+        Ok(port)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        // In this order, so that a call starting now sees one or the other.
+        self.shared.calls.closed.store(true, Ordering::SeqCst);
+        lock(&self.shared.calls.running).iter().for_each(Stop::set);
+        // A connection of our own wakes each accept loop, so that its port or socket is free when this returns.
+        if let Some((path, thread)) = self.socket.take()
+            && UnixStream::connect(&path).is_ok()
+        {
+            finish(&thread);
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some((port, thread)) = self.http.take()
+            && TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_ok()
+        {
+            finish(&thread);
+        }
+    }
+}
+
+/// Not a join: should the wake-up ever go astray, the window must still be able to quit.
+fn finish(thread: &thread::JoinHandle<()>) {
+    for _ in 0..200 {
+        if thread.is_finished() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn private_dir(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    // On Windows the caller's folder is in the user's own application data, which others cannot open.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn accept<S: Sock>(
+    shared: &Arc<Shared>,
+    mut next: impl FnMut() -> io::Result<S>,
+    serve: impl Fn(&Shared, S) -> io::Result<()> + Send + Sync + 'static,
+) {
+    let serve = Arc::new(serve);
+    let open = Arc::new(AtomicUsize::new(0));
+    loop {
+        let stream = next();
+        if shared.calls.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(stream) = stream else {
+            // Such as too many open files: wait instead of spinning.
+            thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        if open.fetch_add(1, Ordering::AcqRel) >= CONNECTIONS {
+            open.fetch_sub(1, Ordering::AcqRel);
+            continue;
+        }
+        let (mine, count, serve) = (shared.clone(), open.clone(), serve.clone());
+        let started = thread::Builder::new().spawn(move || {
+            let _ = serve(&mine, stream);
+            count.fetch_sub(1, Ordering::AcqRel);
+        });
+        if started.is_err() {
+            open.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// What the two kinds of stream have in common.
+pub trait Sock: Read + Write + Send + Sized + 'static {
+    fn another(&self) -> io::Result<Self>;
+    fn read_within(&self, time: Duration) -> io::Result<()>;
+    fn write_within(&self, time: Duration) -> io::Result<()>;
+    fn close(&self, how: Shutdown);
+}
+macro_rules! sock {
+    ($stream:ty) => {
+        impl Sock for $stream {
+            fn another(&self) -> io::Result<Self> {
+                self.try_clone()
+            }
+            fn read_within(&self, time: Duration) -> io::Result<()> {
+                self.set_read_timeout(Some(time))
+            }
+            fn write_within(&self, time: Duration) -> io::Result<()> {
+                self.set_write_timeout(Some(time))
+            }
+            fn close(&self, how: Shutdown) {
+                let _ = self.shutdown(how);
+            }
+        }
+    };
+}
+sock!(TcpStream);
+sock!(UnixStream);
+
+/// Reads that must all be over by one moment: a timeout per read would let a client send a byte now and then.
+pub struct Until<'a, S>(pub &'a mut S, pub Instant);
+impl<S: Sock> Read for Until<'_, S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.0.read_within(left)?;
+        self.0.read(buf)
+    }
+}
+
+pub fn send(stream: &mut impl Sock, mut bytes: &[u8]) -> io::Result<()> {
+    let until = Instant::now() + PATIENCE;
+    while !bytes.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.write_within(left)?;
+        match stream.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Sets `stop` if the client closes its end while a call runs. Nothing more is expected from it.
+pub struct Watcher<S: Sock> {
+    stream: S,
+    done: Arc<AtomicBool>,
+}
+impl<S: Sock> Watcher<S> {
+    pub fn new(stream: &S, stop: &Stop) -> io::Result<Self> {
+        let (stream, mut reader) = (stream.another()?, stream.another()?);
+        let done = Arc::new(AtomicBool::new(false));
+        let (stop, finished) = (stop.clone(), done.clone());
+        reader.read_within(Duration::from_millis(500))?;
+        thread::Builder::new().spawn(move || {
+            let mut extra = [0; 256];
+            while !finished.load(Ordering::Acquire) {
+                match reader.read(&mut extra) {
+                    Ok(n) if n > 0 => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock
+                                | io::ErrorKind::TimedOut
+                                | io::ErrorKind::Interrupted
+                        ) => {}
+                    _ => {
+                        if !finished.load(Ordering::Acquire) {
+                            stop.set();
+                        }
+                        break;
+                    }
+                }
+            }
+        })?;
+        Ok(Self { stream, done })
+    }
+}
+impl<S: Sock> Drop for Watcher<S> {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Release);
+        // Wakes the reader. The answer has been written by now.
+        self.stream.close(Shutdown::Both);
+    }
+}
+
+/// One line with the call, one line with the CallToolResult, then the connection closes.
+fn serve_socket(shared: &Shared, mut stream: UnixStream) -> io::Result<()> {
+    let line = client::read_line(&mut Until(&mut stream, Instant::now() + PATIENCE), MOST)?;
+    let mut ask: Value = serde_json::from_slice(&line)?;
+    let args = match ask["args"].take() {
+        args @ Value::Object(_) => args,
+        _ => json!({}),
+    };
+    let field = |v: &Value, most: usize| -> String {
+        v.as_str().unwrap_or_default().chars().take(most).collect()
+    };
+    let agent = Agent {
+        id: field(&ask["agent"]["id"], 64),
+        name: protocol::tidy(&field(&ask["agent"]["name"], 60)),
+    };
+    let tool = field(&ask["tool"], 64);
+    let stop = Stop::default();
+    let _watcher = Watcher::new(&stream, &stop)?;
+    let result = if tools::known(&tool) {
+        shared.calls.run(&*shared.host, &agent, &tool, args, &stop)
+    } else {
+        protocol::failed(format!("Unknown tool: {tool}"))
+    };
+    let mut out = serde_json::to_vec(&result)?;
+    out.push(b'\n');
+    send(&mut stream, &out)
+}

@@ -1,0 +1,364 @@
+//! The private socket, the one-shot call, and MCP over standard input and output.
+#![cfg(unix)]
+
+mod common;
+
+use common::*;
+use refdesk_mcp::{Server, call, forward, serve};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, PipeWriter, Write, pipe},
+    os::unix::{fs::PermissionsExt, net::UnixStream},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+/// One end of a running stdio server or forwarder.
+struct Client {
+    to: Option<PipeWriter>,
+    from: std::sync::mpsc::Receiver<Value>,
+    running: thread::JoinHandle<()>,
+}
+
+impl Client {
+    fn start(
+        run: impl FnOnce(BufReader<std::io::PipeReader>, PipeWriter) + Send + 'static,
+    ) -> Self {
+        let (input, to) = pipe().unwrap();
+        let (output, out) = pipe().unwrap();
+        let running = thread::spawn(move || run(BufReader::new(input), out));
+        let (heard, from) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines() {
+                let _ = heard.send(serde_json::from_str(&line.unwrap()).unwrap());
+            }
+        });
+        Self {
+            to: Some(to),
+            from,
+            running,
+        }
+    }
+    fn headless(host: Arc<Fake>) -> Self {
+        Self::start(move |input, output| serve(&*host, input, output).unwrap())
+    }
+    fn forwarder(socket: PathBuf) -> Self {
+        Self::start(move |input, output| forward(&socket, None, input, output).unwrap())
+    }
+    fn say(&mut self, message: &Value) {
+        writeln!(self.to.as_mut().unwrap(), "{message}").unwrap();
+    }
+    fn hear(&mut self) -> Value {
+        self.from.recv_timeout(Duration::from_secs(10)).unwrap()
+    }
+    fn ask(&mut self, message: &Value) -> Value {
+        self.say(message);
+        self.hear()
+    }
+    /// Closes the input and returns what was still said.
+    fn close(mut self) -> Vec<Value> {
+        drop(self.to.take());
+        self.running.join().unwrap();
+        self.from.iter().collect()
+    }
+}
+
+fn cancel(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}})
+}
+
+fn init(name: &str) -> Value {
+    rpc(
+        0,
+        "initialize",
+        json!({"protocolVersion": "2025-11-25", "clientInfo": {"name": name}}),
+    )
+}
+
+#[test]
+fn one_shot_calls_on_the_window() {
+    let w = Window::open();
+    let reply = call(&w.socket, "board_view", json!({"width": 300})).unwrap();
+    assert_eq!(reply.text, [r#"{"region":[0,0,10,10]}"#, "also this"]);
+    assert_eq!(reply.pictures[0].mime, "image/png");
+    assert_eq!(reply.pictures[0].bytes, PICTURE);
+    let log = w.host.log.lock().unwrap().clone();
+    assert_eq!(log[0].0.name, "Terminal");
+    assert_eq!(log[0].2, json!({"width": 300}));
+    let error = |tool| call(&w.socket, tool, json!({})).unwrap_err().to_string();
+    assert_eq!(error("board_history"), "nothing to do");
+    assert_eq!(error("board_fly"), "Unknown tool: board_fly");
+    let nowhere = w.dir.path().join("none.sock");
+    let error = call(&nowhere, "board_read", json!({})).unwrap_err();
+    assert!(
+        error.to_string().starts_with("Open Refdesk first"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_socket_is_private_and_has_one_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("ipc/live.sock");
+    let host = Arc::new(Fake::default());
+    // Left behind by a window that was killed.
+    std::fs::create_dir(socket.parent().unwrap()).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    let mut server = Server::new(host.clone());
+    server.listen_socket(&socket).unwrap();
+    let mode = std::fs::metadata(socket.parent().unwrap())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let error = Server::new(host.clone())
+        .listen_socket(&socket)
+        .unwrap_err();
+    assert!(error.to_string().contains("already listening"), "{error}");
+    drop(server);
+    assert!(!socket.exists());
+}
+
+#[test]
+fn damaged_socket_lines_and_clients_that_go_away() {
+    let w = Window::open();
+    for junk in [
+        &b""[..],
+        b"\n",
+        b"{\n",
+        b"\xff\n",
+        b"[1]\n",
+        b"{}\n",
+        b"{\"tool\":\"board_read\"}",
+    ] {
+        let mut stream = UnixStream::connect(&w.socket).unwrap();
+        let _ = stream.write_all(junk);
+        drop(stream);
+    }
+    let mut stream = UnixStream::connect(&w.socket).unwrap();
+    writeln!(
+        stream,
+        r#"{{"agent":{{"id":"x","name":"y"}},"tool":"board_watch","args":{{}}}}"#
+    )
+    .unwrap();
+    until(|| *w.host.watching.lock().unwrap() == 1);
+    drop(stream);
+    until(|| *w.host.stopped.lock().unwrap() == 1);
+    assert!(call(&w.socket, "board_read", json!({})).is_ok());
+}
+
+#[test]
+fn headless_watches_beside_changes_and_keeps_their_order() {
+    let host = Arc::new(Fake::default());
+    let mut c = Client::headless(host.clone());
+    assert_eq!(
+        c.ask(&init("claude-code"))["result"]["serverInfo"]["name"],
+        "refdesk"
+    );
+    c.say(&tool(1, "board_watch", json!({})));
+    until(|| *host.watching.lock().unwrap() == 1);
+    c.say(&tool(2, "board_edit", json!({})));
+    let mut got = [c.hear(), c.hear()];
+    got.sort_by_key(|r| r["id"].as_u64());
+    assert_eq!(text(&got[0]), "changed to 1");
+    assert_eq!(text(&got[1]), r#"{"ids":[1]}"#);
+    // Changes sent all at once happen and are answered in the order sent.
+    for id in 10..20 {
+        c.say(&tool(id, "board_edit", json!({"sleep": (20 - id) % 3})));
+    }
+    for id in 10..20 {
+        let reply = c.hear();
+        assert_eq!(reply["id"], id);
+        assert_eq!(text(&reply), format!(r#"{{"ids":[{}]}}"#, id - 8));
+    }
+    assert!(c.close().is_empty());
+    let log = host.log.lock().unwrap();
+    assert_eq!(log[0].0.name, "Claude Code");
+    assert!(log.iter().all(|call| call.0 == log[0].0));
+}
+
+#[test]
+fn headless_cancellation_and_end_of_input() {
+    let host = Arc::new(Fake::default());
+    let mut c = Client::headless(host.clone());
+    c.say(&tool(1, "board_watch", json!({})));
+    until(|| *host.watching.lock().unwrap() == 1);
+    c.say(&cancel(1));
+    until(|| *host.stopped.lock().unwrap() == 1);
+    assert_eq!(
+        c.ask(&rpc(2, "ping", json!({})))["id"],
+        2,
+        "no answer to the cancelled call"
+    );
+
+    // A queued call that is cancelled is never made.
+    c.say(&tool(3, "board_edit", json!({"sleep": 200})));
+    c.say(&tool(4, "board_edit", json!({})));
+    c.say(&cancel(4));
+    assert_eq!(c.hear()["id"], 3);
+
+    // What was asked is still done and answered; only waiting is cut short.
+    c.say(&tool(5, "board_watch", json!({})));
+    until(|| *host.watching.lock().unwrap() == 1);
+    c.say(&tool(6, "board_history", json!({})));
+    c.say(&tool(7, "board_read", json!({"sleep": 50})));
+    let mut ids: Vec<u64> = c
+        .close()
+        .iter()
+        .map(|r| r["id"].as_u64().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [5, 6, 7]);
+    let made = host
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.1 == "board_edit")
+        .count();
+    assert_eq!(made, 1);
+}
+
+#[test]
+fn headless_survives_bad_lines() {
+    let host = Arc::new(Fake::default());
+    let mut c = Client::headless(host);
+    let code = |reply: Value| reply["error"]["code"].as_i64().unwrap();
+    for bad in ["{", "\u{1}", "}{", &"[".repeat(100_000)] {
+        writeln!(c.to.as_mut().unwrap(), "{bad}").unwrap();
+        assert_eq!(code(c.hear()), -32700);
+    }
+    for bad in ["7", "[]", "null", r#"{"jsonrpc":"2.0"}"#] {
+        writeln!(c.to.as_mut().unwrap(), "{bad}").unwrap();
+        assert_eq!(code(c.hear()), -32600, "{bad}");
+    }
+    let huge = "x".repeat((24 << 20) + 10);
+    writeln!(c.to.as_mut().unwrap(), "\r\n{huge}").unwrap();
+    assert_eq!(code(c.hear()), -32600);
+    // A batch, as apps from early 2025 may send.
+    let many = json!([rpc(1, "ping", json!({})), tool(2, "board_read", json!({}))]);
+    let replies = c.ask(&many);
+    assert_eq!(replies.as_array().unwrap().len(), 2);
+    assert!(c.close().is_empty());
+}
+
+#[test]
+fn forwarding_connects_while_the_window_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = Client::forwarder(dir.path().join("live.sock"));
+    let hello = c.ask(&init("openai-mcp"));
+    assert_eq!(hello["result"]["protocolVersion"], "2025-11-25");
+    assert!(
+        hello["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("board_watch")
+    );
+    let list = c.ask(&rpc(1, "tools/list", json!({})));
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(c.ask(&rpc(2, "ping", json!({})))["result"], json!({}));
+    let meta = json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}});
+    let found = c.ask(&rpc(3, "server/discover", meta.clone()));
+    assert_eq!(found["result"]["resultType"], "complete");
+    let mut new = tool(4, "board_read", json!({}));
+    new["params"]["_meta"] = meta["_meta"].clone();
+    let reply = c.ask(&new);
+    assert_eq!(reply["result"]["isError"], true);
+    assert_eq!(reply["result"]["resultType"], "complete");
+    assert!(text(&reply).contains("not open"), "{reply}");
+    assert!(c.close().is_empty());
+}
+
+#[test]
+fn forwarding_reaches_the_window_and_finds_it_again() {
+    let w = Window::open();
+    let socket = w.socket.clone();
+    let mut a = Client::forwarder(socket.clone());
+    let mut b = Client::forwarder(socket.clone());
+    a.ask(&init("openai-mcp"));
+    b.ask(&init("cursor-vscode"));
+    a.say(&tool(1, "board_watch", json!({})));
+    until(|| *w.host.watching.lock().unwrap() == 1);
+    assert_eq!(
+        text(&b.ask(&tool(2, "board_edit", json!({})))),
+        r#"{"ids":[1]}"#
+    );
+    assert_eq!(text(&a.hear()), "changed to 1");
+    // The same agent too: a call passes while its watch waits.
+    a.say(&tool(3, "board_watch", json!({})));
+    until(|| *w.host.watching.lock().unwrap() == 1);
+    a.say(&tool(4, "board_say", json!({})));
+    assert_eq!(a.hear()["id"], 4);
+    a.say(&cancel(3));
+    until(|| *w.host.stopped.lock().unwrap() == 1);
+    a.say(&tool(5, "board_watch", json!({})));
+    until(|| *w.host.watching.lock().unwrap() == 1);
+    assert_eq!(
+        a.close()[0]["id"],
+        5,
+        "leaving stops the watch in the window"
+    );
+    until(|| *w.host.stopped.lock().unwrap() == 2);
+    {
+        let log = w.host.log.lock().unwrap();
+        assert_eq!(
+            (log[0].0.name.as_str(), log[1].0.name.as_str()),
+            ("ChatGPT", "Cursor")
+        );
+        assert_ne!(log[0].0.id, log[1].0.id);
+    }
+
+    let Window {
+        server, dir, host, ..
+    } = w;
+    drop(server);
+    assert_eq!(
+        b.ask(&tool(6, "board_read", json!({})))["result"]["isError"],
+        true
+    );
+    let mut server = Server::new(host);
+    server.listen_socket(&socket).unwrap();
+    assert_eq!(
+        text(&b.ask(&tool(7, "board_read", json!({})))),
+        "did board_read"
+    );
+    b.close();
+    drop(dir);
+}
+
+#[test]
+fn forwarding_can_open_the_window_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("ipc/live.sock");
+    let opened = Arc::new(AtomicUsize::new(0));
+    let (count, path) = (opened.clone(), socket.clone());
+    let mut c = Client::start(move |input, output| {
+        let open = || {
+            count.fetch_add(1, Ordering::SeqCst);
+            let path = path.clone();
+            // The window takes a moment to start listening.
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                let mut server = Server::new(Arc::new(Fake::default()));
+                server.listen_socket(&path).unwrap();
+                thread::sleep(Duration::from_secs(5));
+            });
+        };
+        forward(&path, Some(&open), input, output).unwrap()
+    });
+    let started = Instant::now();
+    c.say(&tool(1, "board_watch", json!({"seconds": 1})));
+    c.say(&tool(2, "board_read", json!({})));
+    let mut got = [c.hear(), c.hear()];
+    got.sort_by_key(|r| r["id"].as_u64());
+    assert_eq!(text(&got[0]), "nothing");
+    assert_eq!(text(&got[1]), "did board_read");
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+    c.close();
+}
