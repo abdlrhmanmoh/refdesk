@@ -15,7 +15,7 @@
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use refdesk_core::{BG, Item, Rect, Shape, View, bounds, document::Comment};
+use refdesk_core::{BG, Extra, Item, Rect, Shape, View, bounds, document::Comment};
 use refdesk_engine::{
     archive::Storage,
     assets,
@@ -329,6 +329,8 @@ impl BoardHost {
 const CHANGES: usize = 20;
 const COMMENTS: usize = 10;
 const SELECTED: usize = 50;
+/// The most names of unknown fields told for one item.
+const NEWER: usize = 20;
 /// Messages kept while no AI takes them, and AIs whose last look is remembered.
 const MESSAGES: usize = 10;
 const AGENTS: usize = 32;
@@ -715,6 +717,7 @@ fn kind(item: &Item) -> &'static str {
         Shape::Stroke { .. } => "stroke",
         Shape::Arrow { .. } => "arrow",
         Shape::Rect => "rect",
+        Shape::Unknown => "unknown",
     }
 }
 
@@ -728,9 +731,20 @@ fn check_revision(board: &Board, args: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Leave the points out of a drawn line: a page of them can be a megabyte, all
-/// of it paid for by the AI that reads the list. Asked for by id, it has them.
-fn brief(item: &mut Value) {
+/// Leave the points out of a drawn line, and all but the names of what a newer
+/// version wrote (`extra`): a page of them can be a megabyte, all of it paid for
+/// by the AI that reads the list. Asked for by id, an item has them.
+fn brief(item: &mut Value, extra: &Extra) {
+    if !extra.is_empty()
+        && let Some(item) = item.as_object_mut()
+    {
+        for name in extra.names() {
+            item.remove(name);
+        }
+        let names = extra.names().take(NEWER);
+        let names: Vec<String> = names.map(|n| n.chars().take(60).collect()).collect();
+        item.insert("newer_fields".into(), json!(names));
+    }
     if item["kind"] == "stroke"
         && let Some(item) = item.as_object_mut()
         && let Some(Value::Array(points)) = item.remove("points")
@@ -795,11 +809,12 @@ fn dispatch(
                     items.retain(|it| ids.iter().any(|id| id.as_u64() == it["id"].as_u64()));
                 }
             } else {
-                state["items"]
-                    .as_array_mut()
-                    .into_iter()
-                    .flatten()
-                    .for_each(brief);
+                let with = board.doc.items.iter().filter(|i| !i.extra.is_empty());
+                let extras: HashMap<u64, &Extra> = with.map(|i| (i.id, &i.extra)).collect();
+                for item in state["items"].as_array_mut().into_iter().flatten() {
+                    let extra = item["id"].as_u64().and_then(|id| extras.get(&id));
+                    brief(item, extra.copied().unwrap_or(&Extra::default()));
+                }
             }
             Ok(Reply::json(&state))
         }
@@ -918,7 +933,7 @@ fn view(board: &Board, args: &Value) -> Result<Reply> {
                 .doc
                 .items
                 .iter()
-                .filter(|i| wanted.contains(&i.id))
+                .filter(|i| wanted.contains(&i.id) && !i.is_unknown())
                 .collect();
             let region = bounds(items.iter().map(|i| i.ink_bounds())).unwrap_or(viewport);
             (items, region, 32.)

@@ -104,6 +104,7 @@ fn default_board(home: &Path) -> Result<(Board, Vec<String>)> {
                 home.display()
             ));
         }
+        notices.extend(crate::left_out::dropped(&old, &home.display().to_string()));
         archive::create(&default, &old)?;
     }
     Ok((Board::open_locked(lock)?, notices))

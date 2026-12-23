@@ -1,5 +1,6 @@
+use crate::Extra;
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 mod clean;
 mod eraser;
@@ -124,6 +125,10 @@ pub enum Shape {
         points: [Pt; 2],
     },
     Rect,
+    /// A kind this version does not know. `extra` holds the whole item; the
+    /// other fields only keep it out of sight and out of reach.
+    #[serde(skip)]
+    Unknown,
 }
 const WHOLE: Rect = [0., 0., 1., 1.];
 /// Rotate a rectangle inside the unit square clockwise by quarter turns.
@@ -137,9 +142,11 @@ fn turn(mut r: Rect, turns: u8) -> Rect {
 fn flip([x, y, w, h]: Rect, mirror: bool) -> Rect {
     [if mirror { 1. - x - w } else { x }, y, w, h]
 }
-/// `Deserialize` is written out in `board/parse.rs`: derived `flatten` is several
-/// times slower on large boards. A new field has to be added there too.
+/// `Deserialize` is written out in `board/parse.rs`: a derived `flatten` of
+/// `shape` is several times slower on large boards. A new field has to be added
+/// there too.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(remote = "Self")]
 pub struct Item {
     pub id: u64,
     pub bounds: Rect,
@@ -164,6 +171,17 @@ pub struct Item {
     pub group: Option<u64>,
     #[serde(flatten)]
     pub shape: Shape,
+    /// Fields only a newer version knows. They stay with the item and its copies.
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+impl Serialize for Item {
+    fn serialize<S: Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        match self.shape {
+            Shape::Unknown => self.extra.serialize(out),
+            _ => Self::serialize(self, out),
+        }
+    }
 }
 fn paper() -> String {
     PAPER.into()
@@ -194,7 +212,27 @@ impl Item {
             hidden: false,
             group: None,
             shape,
+            extra: Extra::default(),
         }
+    }
+    /// An item of a kind this version does not know, as it is in the file. It is
+    /// hidden and locked, which is what everything that shows, selects or
+    /// changes items goes by. The id is 0 when there is none to read.
+    pub(crate) fn unknown(raw: Extra) -> Self {
+        let id = raw.get("id").and_then(|id| id.as_u64()).unwrap_or(0);
+        let mut item = Self::new(id, Shape::Unknown, [0.; 4], PAPER, 1.);
+        (item.hidden, item.locked, item.extra) = (true, true, raw);
+        item
+    }
+    pub(crate) fn renumber(&mut self, id: u64) {
+        self.id = id;
+        if self.is_unknown() {
+            let id = ("id".to_owned(), id.into());
+            self.extra.extend([id].into_iter().collect());
+        }
+    }
+    pub fn is_unknown(&self) -> bool {
+        matches!(self.shape, Shape::Unknown)
     }
     /// A stroke or arrow, whose bounds follow from its points.
     pub fn path(id: u64, shape: Shape, color: impl Into<String>, size: f64) -> Self {
@@ -240,7 +278,8 @@ impl Item {
             _ => None,
         }
     }
-    /// Every file this item needs, including the original behind a cut-out.
+    /// Every file this item needs, including the original behind a cut-out and
+    /// what a newer version's fields may name. Only `asset` has to be there.
     pub fn assets(&self) -> impl Iterator<Item = (AssetKind, &str)> {
         let cut = match &self.shape {
             Shape::Image(p) => p.cut.as_deref(),
@@ -249,6 +288,19 @@ impl Item {
         self.asset()
             .into_iter()
             .chain(cut.map(|key| (AssetKind::Image, key)))
+            .chain(self.extras().flat_map(Extra::files))
+    }
+    /// All that a newer version put on this item.
+    pub fn extras(&self) -> impl Iterator<Item = &Extra> {
+        let model = self.model().into_iter().flat_map(Model::extras);
+        std::iter::once(&self.extra).chain(model)
+    }
+    pub fn extras_mut(&mut self) -> impl Iterator<Item = &mut Extra> {
+        let model = match &mut self.shape {
+            Shape::Model(m) => Some(m.extras_mut()),
+            _ => None,
+        };
+        std::iter::once(&mut self.extra).chain(model.into_iter().flatten())
     }
     pub fn center(&self) -> Pt {
         let [x, y, w, h] = self.bounds;
@@ -290,6 +342,9 @@ impl Item {
         }
     }
     pub fn valid(&self) -> Result<()> {
+        if self.is_unknown() {
+            return Ok(());
+        }
         check_rect(self.bounds)?;
         ensure!(valid_color(&self.color), "use #rrggbb colors");
         ensure!(

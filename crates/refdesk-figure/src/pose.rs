@@ -79,6 +79,7 @@ impl ReadyPose {
                 .map(|&(n, a)| (n.to_string(), a))
                 .collect(),
             lift: (self.lift != 0.0).then_some(self.lift),
+            ..Pose::default()
         }
     }
 }
@@ -109,6 +110,7 @@ pub fn mirror(p: &Pose) -> Pose {
     Pose {
         joints,
         lift: p.lift,
+        ..Pose::default()
     }
 }
 
@@ -124,6 +126,7 @@ pub fn mix(a: &Pose, b: &Pose, t: f64) -> Pose {
     Pose {
         joints,
         lift: (lift != 0.0).then_some(lift),
+        ..Pose::default()
     }
 }
 

@@ -1,5 +1,6 @@
 //! Items backed by a file: pictures, videos and 3D models.
 use super::{Rect, valid_color};
+use crate::{Extra, document::strict::unique};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -76,7 +77,7 @@ pub struct Picture {
 }
 
 /// Degrees; yaw 0 looks at the front, 90 at the side. `x` and `y` shift the view.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Camera {
     pub yaw: f64,
@@ -85,6 +86,8 @@ pub struct Camera {
     pub fov: f64,
     pub x: f64,
     pub y: f64,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 impl Default for Camera {
     fn default() -> Self {
@@ -95,15 +98,18 @@ impl Default for Camera {
             fov: 30.,
             x: 0.,
             y: 0.,
+            extra: Extra::default(),
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Light {
     pub yaw: f64,
     pub pitch: f64,
     pub power: f64,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 impl Default for Light {
     fn default() -> Self {
@@ -111,6 +117,7 @@ impl Default for Light {
             yaw: -40.,
             pitch: 50.,
             power: 1.,
+            extra: Extra::default(),
         }
     }
 }
@@ -128,10 +135,13 @@ pub enum Look {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Pose {
+    #[serde(deserialize_with = "unique")]
     pub joints: BTreeMap<String, Pt3>,
     /// Height above the ground, as a fraction of the body.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lift: Option<f64>,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 pub type Pt3 = [f64; 3];
 /// A line drawn on a surface. `at` holds mesh, triangle and two barycentric
@@ -141,6 +151,8 @@ pub struct Ink {
     pub color: String,
     pub size: f64,
     pub at: Vec<f64>,
+    #[serde(flatten)]
+    pub extra: Extra,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Model {
@@ -170,6 +182,22 @@ pub struct Model {
     pub shadow: Option<bool>,
 }
 impl Model {
+    pub(super) fn extras(&self) -> impl Iterator<Item = &Extra> {
+        let pose = self.pose.iter().map(|p| &p.extra);
+        let ink = self.ink.iter().map(|i| &i.extra);
+        [&self.camera.extra, &self.light.extra]
+            .into_iter()
+            .chain(pose)
+            .chain(ink)
+    }
+    pub(super) fn extras_mut(&mut self) -> impl Iterator<Item = &mut Extra> {
+        let pose = self.pose.iter_mut().map(|p| &mut p.extra);
+        let ink = self.ink.iter_mut().map(|i| &mut i.extra);
+        [&mut self.camera.extra, &mut self.light.extra]
+            .into_iter()
+            .chain(pose)
+            .chain(ink)
+    }
     pub(super) fn valid(&self) -> Result<()> {
         let (c, l) = (&self.camera, &self.light);
         ensure!(

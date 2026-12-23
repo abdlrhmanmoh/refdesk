@@ -1,12 +1,18 @@
 //! Opens a board with damage, leaving out what cannot be read, so that one bad
 //! record never locks someone out. Follows `parseDoc(doc, true)` of the web
 //! version, but counts everything it leaves out or replaces: the editor only
-//! keeps a copy of the original when that count is above zero.
+//! keeps a copy of the original when that count is above zero. What a newer
+//! version wrote is kept, and counted apart where it cannot be.
 use super::{
-    Comment, Document, Message, Navigation, V1, V2, check_view, checked_name, group_path,
+    Comment, Document, Lost, Message, Navigation, StoredView, V1, V2, check_view, checked_name,
+    group_path,
     strict::{self, MAX_COUNT, MAX_ID},
 };
-use crate::{INK_MAX, Item, View, clean_ink, clean_pose, parse, valid_color};
+use crate::{
+    Extra, INK_MAX, Item, Look, Pose, View, clean_pose, ink_with,
+    parse::{self, Raw},
+    valid_color,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{
     Deserialize,
@@ -18,11 +24,10 @@ use std::{collections::HashSet, fmt, sync::Arc};
 const MAX_THREADS: usize = 2000;
 const MAX_REPLIES: usize = 500;
 
-/// The document and the number of records and values that were left out or
-/// replaced.
-pub(super) fn parse(bytes: &[u8]) -> Result<(Document, usize)> {
+/// The document and what was left out or replaced.
+pub(super) fn parse(bytes: &[u8]) -> Result<(Document, Lost)> {
     if let Some(doc) = strict::parse(bytes) {
-        return Ok((doc, 0));
+        return Ok((doc, Lost::default()));
     }
     let mut lost = 0;
     let mut input = serde_json::Deserializer::from_slice(bytes);
@@ -33,19 +38,38 @@ pub(super) fn parse(bytes: &[u8]) -> Result<(Document, usize)> {
     let root = value
         .as_object_mut()
         .context("This file does not contain a Refdesk board")?;
+    let twice = lost;
     let format = match root.get("format") {
         None => V1,
         Some(Value::String(f)) if f == V1 => V1,
         Some(Value::String(f)) if f == V2 => V2,
         _ => bail!("This board was made by a newer version of Refdesk"),
     };
-    let Some(Value::Array(raw)) = root.remove("items") else {
+    let Some(Value::Array(raw)) = root.insert("items".into(), Value::Array(Vec::new())) else {
         bail!("This file does not contain a Refdesk board")
     };
-    lost += unknown(
+    let mut newer = 0;
+    let raw: Vec<Raw> = raw
+        .into_iter()
+        .map(|mut item| {
+            newer += usize::from(drop_look(&mut item));
+            Raw::sort(item)
+        })
+        .collect();
+    let new = |raw: &Raw| !matches!(raw, Raw::Known(_, strays) if strays.is_empty());
+    // Once what is new has been set apart, nothing may be wrong with the rest.
+    if twice == 0
+        && (newer > 0 || raw.iter().any(new))
+        && let Some(doc) = strict::assemble(&value, &raw)
+    {
+        return Ok((doc, Lost { damaged: 0, newer }));
+    }
+    let root = value.as_object().context("not an object")?;
+    let extra = rest(
         root,
         &[
             "format",
+            "items",
             "navigation",
             "comments",
             "background",
@@ -63,7 +87,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<(Document, usize)> {
             gone += 1;
             continue;
         };
-        if item.id <= MAX_ID && seen.insert(item.id) {
+        if (1..=MAX_ID).contains(&item.id) && seen.insert(item.id) {
             top = top.max(item.id);
         } else {
             twins.push(items.len());
@@ -71,28 +95,28 @@ pub(super) fn parse(bytes: &[u8]) -> Result<(Document, usize)> {
         items.push(item);
     }
     ensure!(
-        gone == 0 || !items.is_empty(),
+        gone == 0 || !items.iter().all(Item::is_unknown),
         "This board is damaged and nothing on it could be read"
     );
     lost += gone + twins.len();
     for n in twins {
         top += 1;
-        items[n].id = top;
+        items[n].renumber(top);
         seen.insert(top);
     }
     let comments = comments(root.get("comments"), &mut seen, &mut top, &mut lost);
     let navigation = navigation(root.get("navigation"), &items, &mut lost);
     let view = match optional(root, "view", Some, &mut lost) {
-        None => View::new(),
-        Some(v) => match read_view(v, &mut lost).filter(|&v| check_view(v).is_ok()) {
+        None => View::new().into(),
+        Some(v) => match read_view(v) {
             Some(v) => {
                 let zoom = v.zoom.clamp(0.001, 64.);
                 lost += usize::from(zoom != v.zoom);
-                View { zoom, ..v }
+                StoredView { zoom, ..v }
             }
             None => {
                 lost += 1;
-                View::new()
+                View::new().into()
             }
         },
     };
@@ -120,11 +144,14 @@ pub(super) fn parse(bytes: &[u8]) -> Result<(Document, usize)> {
         comments: Arc::new(comments),
         background,
         next,
-        view,
+        view: view.view(),
         revision,
+        extra,
+        view_extra: view.extra,
     };
     doc.validate()?;
-    Ok((doc, lost))
+    let damaged = lost;
+    Ok((doc, Lost { damaged, newer }))
 }
 
 /// A `Value` which counts the names given twice in one object. Only the last of
@@ -183,9 +210,22 @@ impl<'de> de::Visitor<'de> for Counted<'_> {
     }
 }
 
-/// Members of an object which this version has no use for.
-fn unknown(map: &Map<String, Value>, known: &[&str]) -> usize {
-    map.keys().filter(|k| !known.contains(&k.as_str())).count()
+/// Members of an object which this version does not know.
+fn rest(map: &Map<String, Value>, known: &[&str]) -> Extra {
+    let new = map.iter().filter(|(k, _)| !known.contains(&k.as_str()));
+    Extra::new(new.map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
+/// A look by a name only a newer version knows. It cannot be kept, as a model
+/// always has one of ours, but it need not cost the model.
+fn drop_look(item: &mut Value) -> bool {
+    let new = item["kind"] == "model"
+        && item["look"].is_string()
+        && Look::deserialize(&item["look"]).is_err();
+    if new && let Some(item) = item.as_object_mut() {
+        item.remove("look");
+    }
+    new
 }
 
 /// A member which may be left out. One that cannot be read is counted.
@@ -203,19 +243,24 @@ fn optional<'a, T>(
 
 /// Optional details that are wrong are dropped before the item is judged. They
 /// only count when the item is kept; a dropped item is counted as a whole.
-fn read_item(mut raw: Value, lost: &mut usize) -> Option<Item> {
+fn read_item(raw: Raw, lost: &mut usize) -> Option<Item> {
+    let (mut raw, strays) = match raw {
+        Raw::Known(raw, strays) => (raw, strays),
+        Raw::Unknown(raw) => return Some(Item::unknown(Extra::new(raw))),
+    };
     let changed = repair(raw.as_object_mut()?);
-    let (item, stray) = parse::item(raw)?;
+    let mut item = Item::deserialize(raw).ok()?;
+    item.extra.extend(strays);
     (item.id > 0 && item.valid().is_ok()).then(|| {
-        *lost += changed + usize::from(stray);
+        *lost += changed;
         item
     })
 }
 
 /// Returns how many values were left out or replaced by something else.
 fn repair(item: &mut Map<String, Value>) -> usize {
-    let mut changed = unknown(item, parse::ITEM_KEYS);
-    item.retain(|_, v| !v.is_null());
+    let mut changed = 0;
+    item.retain(|k, v| !v.is_null() || !parse::known(k));
     if let Some(turns) = item.get("turns").and_then(Value::as_f64) {
         // Whole turns more or less look the same.
         changed += usize::from((turns as i64) as f64 != turns);
@@ -241,9 +286,8 @@ fn repair(item: &mut Map<String, Value>) -> usize {
         if let Some(value) = item.get_mut(key) {
             match value.as_object_mut() {
                 Some(fields) => fields.retain(|k, v| {
-                    let known = known.contains(&k.as_str());
-                    let keep = known && v.is_number();
-                    changed += usize::from(!keep && !(known && v.is_null()));
+                    let keep = !known.contains(&k.as_str()) || v.is_number();
+                    changed += usize::from(!keep && !v.is_null());
                     keep
                 }),
                 None => {
@@ -254,12 +298,18 @@ fn repair(item: &mut Map<String, Value>) -> usize {
         }
     }
     if let Some(value) = item.remove("pose") {
-        let pose = clean_pose(&value);
+        let extra = match value.as_object() {
+            Some(map) => rest(map, &["joints", "lift"]),
+            None => Extra::default(),
+        };
+        let mut pose = clean_pose(&value);
+        if !extra.is_empty() {
+            pose.get_or_insert_with(Pose::default).extra = extra;
+        }
         let joints = pose.as_ref().map(|p| &p.joints);
         let lift = pose.as_ref().and_then(|p| p.lift).unwrap_or(0.);
         match value.as_object() {
             Some(map) => {
-                changed += unknown(map, &["joints", "lift"]);
                 match map.get("joints") {
                     Some(Value::Object(raw)) => {
                         changed += raw
@@ -286,13 +336,15 @@ fn repair(item: &mut Map<String, Value>) -> usize {
         }
     }
     if let Some(value) = item.remove("ink") {
-        let ink = clean_ink(&value);
+        let ink = ink_with(&value, |line| match line.as_object() {
+            Some(map) => rest(map, &["color", "size", "at"]),
+            None => Extra::default(),
+        });
         match value.as_array() {
             Some(raw) => {
                 changed += raw.len() - ink.as_ref().map_or(0, Vec::len);
                 // Strokes past the limits are counted above.
                 for stroke in raw.iter().take(INK_MAX).filter_map(Value::as_object) {
-                    changed += unknown(stroke, &["color", "size", "at"]);
                     let size = stroke.get("size").and_then(Value::as_f64);
                     changed += usize::from(size.is_some_and(|s| s > 0.3 || s > 0. && s < 0.0005));
                 }
@@ -370,8 +422,7 @@ fn read_comment(raw: &Value, lost: &mut usize) -> Option<Comment> {
     let point = |v| <[f64; 2]>::deserialize(v).ok();
     let at = map.get("at").and_then(point)?;
     let replies = map.get("thread")?.as_array()?;
-    let mut changed = unknown(map, &["id", "at", "on", "uv", "done", "thread"])
-        + replies.len().saturating_sub(MAX_REPLIES);
+    let mut changed = replies.len().saturating_sub(MAX_REPLIES);
     let mut thread = Vec::new();
     for raw in replies.iter().take(MAX_REPLIES) {
         match read_message(raw, &mut changed) {
@@ -389,6 +440,7 @@ fn read_comment(raw: &Value, lost: &mut usize) -> Option<Comment> {
         uv: optional(map, "uv", point, &mut changed),
         done: optional(map, "done", Value::as_bool, &mut changed).unwrap_or(false),
         thread,
+        extra: rest(map, &["id", "at", "on", "uv", "done", "thread"]),
     };
     *lost += changed;
     Some(comment)
@@ -409,16 +461,18 @@ fn read_message(raw: &Value, changed: &mut usize) -> Option<Message> {
         return None;
     }
     let time = optional(map, "time", Value::as_f64, changed).unwrap_or(0.);
-    *changed += unknown(map, &["by", "text", "time"]);
-    Some(Message { by, text, time })
+    let extra = rest(map, &["by", "text", "time"]);
+    Some(Message {
+        by,
+        text,
+        time,
+        extra,
+    })
 }
 
-fn read_view(raw: &Value, lost: &mut usize) -> Option<View> {
-    let view = View::deserialize(raw).ok()?;
-    if let Some(map) = raw.as_object() {
-        *lost += unknown(map, &["center", "zoom"]);
-    }
-    Some(view)
+fn read_view(raw: &Value) -> Option<StoredView> {
+    let view = StoredView::deserialize(raw).ok()?;
+    check_view(view.view()).is_ok().then_some(view)
 }
 
 /// An object which may be left out. Anything else there is counted.
@@ -434,10 +488,10 @@ fn navigation(value: Option<&Value>, items: &[Item], lost: &mut usize) -> Naviga
     let Some(map) = object(value, lost) else {
         return out;
     };
-    *lost += unknown(map, &["views", "groups"]);
+    out.extra = rest(map, &["views", "groups"]);
     for (name, raw) in object(map.get("views"), lost).into_iter().flatten() {
         let named = checked_name(name).is_ok_and(|n| n == name);
-        match read_view(raw, lost).filter(|&v| named && check_view(v).is_ok()) {
+        match read_view(raw).filter(|_| named) {
             Some(view) => {
                 out.views.insert(name.clone(), view);
             }

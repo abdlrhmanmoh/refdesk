@@ -2,8 +2,8 @@
 //! back after others have changed the board: what is still as the change left
 //! it is restored, item by item, and the rest stays.
 use refdesk_core::{
-    Item, View,
-    document::{Document, Navigation},
+    Item,
+    document::{Document, Navigation, StoredView},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -79,13 +79,13 @@ pub(super) enum Name {
 
 #[derive(Clone)]
 pub(super) enum Saved {
-    View(View),
+    View(StoredView),
     Group(Vec<u64>),
 }
 
 fn saved(nav: &Navigation, name: &Name) -> Option<Saved> {
     match name {
-        Name::View(n) => nav.views.get(n).copied().map(Saved::View),
+        Name::View(n) => nav.views.get(n).cloned().map(Saved::View),
         Name::Group(n) => nav.groups.get(n).cloned().map(Saved::Group),
     }
 }
@@ -473,7 +473,7 @@ impl Step {
             let nav = Arc::make_mut(&mut doc.navigation);
             match (&named.name, &named.was) {
                 (Name::View(n), Some(Saved::View(view))) => {
-                    nav.views.insert(n.clone(), *view);
+                    nav.views.insert(n.clone(), view.clone());
                 }
                 (Name::View(n), _) => {
                     nav.views.remove(n);

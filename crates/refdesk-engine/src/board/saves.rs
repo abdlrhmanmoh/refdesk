@@ -49,9 +49,9 @@ fn write(
     }
 }
 
-/// Copy a damaged board's original aside, once, because saving drops what
-/// could not be read.
-fn keep_original(source: &Path, rescued: &OnceLock<PathBuf>) -> Result<()> {
+/// Copy a board's original aside, once, because saving drops what was damaged
+/// or too new to keep. `what` says which, in its name.
+fn keep_original(source: &Path, what: &str, rescued: &OnceLock<PathBuf>) -> Result<()> {
     if rescued.get().is_some() {
         return Ok(());
     }
@@ -65,19 +65,20 @@ fn keep_original(source: &Path, rescued: &OnceLock<PathBuf>) -> Result<()> {
             } else {
                 format!(" {n}")
             };
-            source.with_file_name(format!("{stem} (damaged copy{count}).{ext}"))
+            source.with_file_name(format!("{stem} ({what} copy{count}).{ext}"))
         })
         .find(|p| !p.exists())
-        .context("too many damaged copies beside the board")?;
+        .with_context(|| format!("too many {what} copies beside the board"))?;
     // On disk before the save that replaces the original.
     copy.as_file().sync_all()?;
-    platform::persist_new(copy, &target).context("Could not keep a copy of the damaged board")?;
+    platform::persist_new(copy, &target).context("Could not keep a copy of the original board")?;
     let _ = rescued.set(target);
     Ok(())
 }
 
-/// The original of a damaged board, and where to say what became of it.
-type Rescue = (PathBuf, Arc<OnceLock<PathBuf>>);
+/// The original of a board that was not read in full, what kind of copy it needs,
+/// and where to say what became of it.
+type Rescue = (PathBuf, &'static str, Arc<OnceLock<PathBuf>>);
 
 struct Save {
     rescue: Option<Rescue>,
@@ -165,9 +166,9 @@ impl Writer {
                         Work::Save => {
                             let job = queued.take(earliest);
                             let started = Instant::now();
-                            let kept = job
-                                .rescue
-                                .map_or(Ok(()), |(source, to)| keep_original(&source, &to));
+                            let kept = job.rescue.map_or(Ok(()), |(source, what, to)| {
+                                keep_original(&source, what, &to)
+                            });
                             let result = kept.and_then(|()| {
                                 write(&storage, &job.doc, job.refresh, job.versions.as_ref())
                             });
@@ -266,19 +267,20 @@ impl Board {
         }
         doc
     }
-    /// A board opened with damage keeps a copy of the original beside it
+    /// A board that was not read in full keeps a copy of the original beside it
     /// before the first save over it.
     fn rescue(&self) -> Option<Rescue> {
-        if self.lost == 0 || self.rescued.get().is_some() {
+        if self.lost + self.newer == 0 || self.rescued.get().is_some() {
             return None;
         }
+        let what = if self.lost > 0 { "damaged" } else { "newer" };
         let source = match self.storage {
             Storage::Packed(_) => self.root.clone(),
             Storage::Folder(..) => self.root.join("board.json"),
         };
-        Some((source, self.rescued.clone()))
+        Some((source, what, self.rescued.clone()))
     }
-    /// Where the damaged original went, once the board has been saved over.
+    /// Where the original went, once the board has been saved over.
     pub fn rescue_copy(&self) -> Option<&Path> {
         self.rescued.get().map(|p| p.as_path())
     }
@@ -295,8 +297,8 @@ impl Board {
                 hurry: refresh,
             }),
             None => {
-                if let Some((source, to)) = rescue {
-                    keep_original(&source, &to)?;
+                if let Some((source, what, to)) = rescue {
+                    keep_original(&source, what, &to)?;
                 }
                 write(&self.storage, &doc, refresh, self.versions.as_ref()).map(drop)
             }

@@ -2,6 +2,7 @@ mod convert;
 mod dialog;
 mod failed;
 mod host;
+mod left_out;
 mod ui;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -37,6 +38,7 @@ fn main() -> Result<()> {
             }
             (Some("--headless"), Some(path), None) => {
                 let board = open_or_create(Path::new(&path))?;
+                left_out::report(&board);
                 let revision = board.doc.revision;
                 let board = Arc::new(Mutex::new(board));
                 let host = host::BoardHost {
@@ -51,6 +53,7 @@ fn main() -> Result<()> {
                 if board.doc.revision != revision {
                     board.checkpoint()?;
                 }
+                left_out::report_copy(&board);
                 served.map_err(anyhow::Error::from)
             }
             _ => bail!("usage: refdesk mcp [--headless BOARD]"),
@@ -61,6 +64,7 @@ fn main() -> Result<()> {
             };
             if op == "pack" {
                 let board = open_board_read_only(Path::new(&src))?;
+                left_out::report(&board);
                 archive::create(Path::new(&dst), &board)
             } else {
                 unpack(Path::new(&src), Path::new(&dst))
@@ -315,8 +319,11 @@ fn native_window(title: String, make: MakeApp) -> Result<(), eframe::Error> {
 fn unpack(src: &Path, dst: &Path) -> Result<()> {
     ensure!(!dst.try_exists()?, "{} already exists", dst.display());
     let board = Board::open_read_only(src)?;
+    left_out::report(&board);
     fs::create_dir_all(dst.join("images"))?;
-    for (kind, key) in archive::files_of(board.doc.items.iter()) {
+    let mut files = archive::files_of_board(&board.doc);
+    archive::keep_available(&mut files, &board.storage, &board.doc);
+    for (kind, key) in files {
         let bytes = board.storage.bytes(kind, &key)?;
         let out = dst.join(kind.folder()).join(&key);
         if let Some(parent) = out.parent() {
@@ -472,11 +479,15 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
         Board::open_locked(lock)?
     } else if editing {
         let mut board = open_board(&path)?;
+        left_out::report(&board);
         apply_job(&mut board, &job, &say)?;
         board.checkpoint()?;
+        left_out::report_copy(&board);
         board
     } else {
-        open_board_read_only(&path)?
+        let board = open_board_read_only(&path)?;
+        left_out::report(&board);
+        board
     };
     if let Some(out) = &job.output {
         let png = refdesk_render::export(

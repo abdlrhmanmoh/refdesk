@@ -3,7 +3,7 @@ use super::Board;
 use crate::{archive::Storage, assets};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use refdesk_core::{
-    CORAL, Camera, Item, Light, Look, PAPER, Pt, Rect, Shape, arrange, check_rect, clean_ink,
+    CORAL, Camera, Item, Light, Look, PAPER, Pose, Pt, Rect, Shape, arrange, check_rect, clean_ink,
     clean_pose, ellipse,
 };
 use serde::{Deserialize, Deserializer, Serialize};
@@ -549,11 +549,19 @@ impl Board {
                     let Shape::Model(m) = &mut i.shape else {
                         bail!("not a 3D model")
                     };
-                    m.camera = camera.unwrap_or(m.camera);
-                    m.light = light.unwrap_or(m.light);
+                    // What only a newer version knows is kept, never written.
+                    if let Some(camera) = camera {
+                        let extra = std::mem::take(&mut m.camera.extra);
+                        m.camera = Camera { extra, ..camera };
+                    }
+                    if let Some(light) = light {
+                        let extra = std::mem::take(&mut m.light.extra);
+                        m.light = Light { extra, ..light };
+                    }
                     m.look = look.unwrap_or(m.look);
                     if let Some(v) = pose {
-                        m.pose = clean_pose(&v);
+                        let extra = m.pose.take().map(|p| p.extra).unwrap_or_default();
+                        m.pose = clean_pose(&v).map(|p| Pose { extra, ..p });
                     }
                     if let Some(v) = ink {
                         m.ink = clean_ink(&v).unwrap_or_default();
