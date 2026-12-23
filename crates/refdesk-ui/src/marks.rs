@@ -14,6 +14,8 @@ pub enum Mark {
     Handle { at: Pt, size: [f32; 2] },
     /// The eraser's brush, `radius` in screen pixels.
     Ring { at: Pt, radius: f32 },
+    /// The frame of a crop, from its top left clockwise, with its eight handles.
+    Crop([Pt; 4]),
 }
 
 /// Draw `mark` for a board shown in `area`.
@@ -57,6 +59,21 @@ pub(crate) fn paint(painter: &egui::Painter, area: egui::Rect, view: View, mark:
                 radius,
                 Stroke::new(1., Color32::from_white_alpha(200)),
             );
+        }
+        Mark::Crop(corners) => {
+            let ink = Color32::from_rgb(244, 244, 241);
+            let [a, b, c, d] = corners
+                .map(&at)
+                .map(|p| pos2(p.x.floor() + 0.5, p.y.floor() + 0.5));
+            painter.add(egui::Shape::closed_line(
+                vec![a, b, c, d],
+                Stroke::new(1., ink),
+            ));
+            let half = |p: egui::Pos2, q: egui::Pos2| p + (q - p) / 2.;
+            for p in [a, b, c, d, half(a, b), half(b, c), half(c, d), half(d, a)] {
+                let handle = egui::Rect::from_center_size(p, vec2(8., 8.));
+                painter.rect_filled(handle, 1.5, ink);
+            }
         }
     }
 }

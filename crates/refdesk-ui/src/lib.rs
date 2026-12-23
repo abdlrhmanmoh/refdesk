@@ -58,6 +58,7 @@ struct Paint {
     solo: Option<HashSet<u64>>,
     /// Items as the gesture under way shows them.
     moved: HashMap<u64, Item>,
+    crop: Option<refdesk_canvas::Crop>,
     /// Drawn above the board: around the selection, and what a tool draws.
     top: Vec<Item>,
 }
@@ -85,6 +86,7 @@ impl egui_wgpu::CallbackTrait for BoardCallback {
             frame.solo = paint.solo.as_ref();
             frame.moved = Some(&paint.moved);
             frame.top = &paint.top;
+            frame.crop = paint.crop;
             canvas.prepare(encoder, &frame);
         }
         Vec::new()
@@ -120,6 +122,10 @@ pub struct BoardWidget {
     rect: egui::Rect,
     marks: Vec<Mark>,
     navigation: Navigation,
+    /// Where a color was asked for, until the shell takes it.
+    sample: Option<refdesk_core::Pt>,
+    /// Something to tell the person, until the shell takes it.
+    message: Option<&'static str>,
 }
 
 impl Default for BoardWidget {
@@ -141,6 +147,7 @@ impl BoardWidget {
                 gray: false,
                 solo: None,
                 moved: HashMap::new(),
+                crop: None,
                 top: Vec::new(),
             })),
             assets: None,
@@ -152,6 +159,8 @@ impl BoardWidget {
             rect: egui::Rect::ZERO,
             marks: Vec::new(),
             navigation: Navigation::default(),
+            sample: None,
+            message: None,
         }
     }
 
@@ -165,6 +174,50 @@ impl BoardWidget {
         &self.marks
     }
 
+    /// The board point the picker was clicked on, once. The shell reads the
+    /// originals there, which the widget cannot, and answers with
+    /// [`BoardWidget::picked`].
+    pub fn take_sample(&mut self) -> Option<refdesk_core::Pt> {
+        self.sample.take()
+    }
+
+    /// The picked color becomes the drawing color, and the drawing tool used
+    /// before the picker comes back.
+    pub fn picked(&mut self, color: String) {
+        self.tools.color = color;
+        if self.tools.tool() == Tool::Picker {
+            self.tools.set_tool(self.tools.after_pick());
+        }
+    }
+
+    /// Something to tell the person, once.
+    pub fn take_message(&mut self) -> Option<&'static str> {
+        self.message.take()
+    }
+
+    fn cropping(&self) -> bool {
+        self.tools.tool() == Tool::Crop
+    }
+
+    /// Drop a crop under way, as anything but looking around does.
+    pub fn end_crop(&mut self) {
+        if self.cropping() {
+            self.tools.set_tool(Tool::Select);
+        }
+    }
+
+    /// Start cropping the selected image, if that is all that is selected.
+    fn start_crop(&mut self, source: &dyn BoardSource) {
+        let picture = match source.selection() {
+            &[id] => source.items().iter().find(|i| i.id == id),
+            _ => None,
+        };
+        match picture {
+            Some(item) if tools::croppable(item) => self.tools.crop(item.id),
+            _ => self.message = Some("Select one image to crop"),
+        }
+    }
+
     /// Whether a button is down on the board.
     pub fn busy(&self) -> bool {
         self.tools.held().is_some()
@@ -173,14 +226,39 @@ impl BoardWidget {
     /// Do what of a command is the widget's, and return it if it is the
     /// shell's. During a gesture only Escape counts.
     pub fn command(&mut self, source: &mut dyn BoardSource, command: Command) -> Option<Command> {
+        // As in GTK, looking around keeps a crop open and anything else drops it.
+        let looking = matches!(
+            command,
+            Command::ZoomIn
+                | Command::ZoomOut
+                | Command::Actual
+                | Command::Fit
+                | Command::FocusSelection
+                | Command::Grid
+                | Command::Gray
+                | Command::StepImage(_)
+                | Command::Return
+        );
+        let about_crop = matches!(command, Command::Enter | Command::Crop | Command::Escape);
+        if !looking && !about_crop && !self.busy() {
+            self.end_crop();
+        }
         match command {
-            // Cancels, goes back to selecting and lets go of the selection.
+            // Cancels, goes back to selecting and lets go of the selection. The
+            // first Escape of a crop only leaves it, and keeps the image.
             Command::Escape => {
+                let cropping = self.cropping();
                 self.tools.cancel();
                 self.tools.set_tool(Tool::Select);
-                source.select(&[], false);
+                if !cropping {
+                    source.select(&[], false);
+                }
             }
             _ if self.busy() => {}
+            Command::Enter | Command::Crop if self.cropping() => self.input(source, Input::Enter),
+            Command::Crop => self.start_crop(source),
+            // Stepping away would leave the crop behind.
+            Command::StepImage(_) | Command::Return if self.cropping() => {}
             Command::Tool(tool) => self.tools.set_tool(tool),
             Command::SelectAll => {
                 let all: Vec<u64> = source
@@ -236,8 +314,17 @@ impl BoardWidget {
         source.set_view(view);
     }
 
-    /// End the gesture under way where the pointer is, as if released.
+    /// End what is under way as if the person were done with it, before the
+    /// board is left: the gesture where the pointer is, and a crop by applying it.
     pub fn finish(&mut self, source: &mut dyn BoardSource) {
+        self.release(source);
+        if self.cropping() {
+            self.input(source, Input::Enter);
+        }
+    }
+
+    /// End the gesture under way where the pointer is, as if released.
+    fn release(&mut self, source: &mut dyn BoardSource) {
         if let Some(p) = self.tools.held() {
             self.input(source, Input::Release(p));
         }
@@ -255,6 +342,8 @@ impl BoardWidget {
                 Effect::Focus(None) => source.fit(),
                 Effect::Visit(id, prior) => self.navigation.toggle(source, id, prior),
                 Effect::Apply(edit) => source.apply(edit),
+                Effect::Tool(tool) => self.tools.set_tool(tool),
+                Effect::Sample(at) => self.sample = Some(at),
             }
         }
     }
@@ -303,7 +392,7 @@ impl BoardWidget {
                     } else if response.contains_pointer() && rect.contains(pos) {
                         // The same button again: its release never came.
                         if button == self.button {
-                            self.finish(source);
+                            self.release(source);
                         }
                         if !self.busy() {
                             self.button = button;
@@ -323,7 +412,7 @@ impl BoardWidget {
         }
         if let Some(held) = self.tools.held() {
             if !ui.input(|i| i.pointer.button_down(self.button)) {
-                self.finish(source);
+                self.release(source);
             } else {
                 // A modifier counts at once, also with the pointer at rest.
                 let p = Pointer {
@@ -400,6 +489,7 @@ impl BoardWidget {
             }
         }
 
+        self.input(source, Input::Check);
         self.gestures(ui, source, &response);
 
         // After the gestures, so that this frame already shows what they did.
@@ -442,9 +532,13 @@ impl BoardWidget {
                     .collect()
             });
             paint.moved = preview.moved;
+            paint.crop = preview.crop;
             let Paint { moved, top, .. } = &mut *paint;
-            if !self.hidden {
+            // A crop has its own frame.
+            if !self.hidden && preview.crop.is_none() {
                 outlines(source, moved, top);
+            } else {
+                top.clear();
             }
             top.extend(preview.top);
         }

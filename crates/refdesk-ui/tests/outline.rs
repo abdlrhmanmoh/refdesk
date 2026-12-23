@@ -226,3 +226,49 @@ fn a_click_outlines_the_item_and_the_window_then_rests() {
     std::thread::sleep(std::time::Duration::from_millis(200));
     h.try_run().expect("the board keeps repainting");
 }
+
+#[test]
+fn a_crop_shows_all_of_a_turned_picture_dimmed_outside_the_frame() {
+    // The left half of a picture 320 by 80, turned so that the rest is below.
+    let mut item = picture(1, [-80., -120., 160., 80.], 90.);
+    item.picture_mut().unwrap().crop = Some([0., 0., 0.5, 1.]);
+    item.bounds = [-80., -120., 160., 80.];
+    let source = Source {
+        items: Arc::new(vec![item]),
+        view: View::new(),
+        selection: vec![1],
+    };
+    let Some(mut h) = harness(source) else {
+        return;
+    };
+    h.run_steps(3);
+    // Shown from y -160 to 0; the whole picture goes on to 160.
+    let [shown, hidden, beside] = [[0., -60.], [0., 100.], [150., 100.]];
+    let pixel = |h: &mut Harness<State>, p: Pt| {
+        let at = screen(h.state(), p);
+        h.render().unwrap().get_pixel(at.x as u32, at.y as u32).0
+    };
+    let before = pixel(&mut h, hidden);
+    assert_eq!(before, pixel(&mut h, beside));
+
+    let state = h.state_mut();
+    state
+        .widget
+        .command(&mut state.source, refdesk_ui::Command::Crop);
+    h.run_steps(3);
+    let (kept, cut, around) = (
+        pixel(&mut h, shown),
+        pixel(&mut h, hidden),
+        pixel(&mut h, beside),
+    );
+    assert_ne!(cut, around, "the rest of the picture is not shown");
+    assert!(kept[0] > cut[0], "not dimmed: {kept:?} {cut:?}");
+    assert!(around[0] < before[0], "the surroundings are not dimmed");
+
+    let state = h.state_mut();
+    state
+        .widget
+        .command(&mut state.source, refdesk_ui::Command::Escape);
+    h.run_steps(3);
+    assert_eq!(pixel(&mut h, hidden), before);
+}

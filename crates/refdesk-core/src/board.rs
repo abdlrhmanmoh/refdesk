@@ -381,6 +381,14 @@ impl Item {
         let (fw, fh) = (w / cw, h / ch);
         Some([x - cx * fw, y - cy * fh, fw, fh])
     }
+    /// Where a part of the picture's file, given in fractions of it, is on the
+    /// board, before `rot`. The inverse of what [`Item::crop_to`] stores.
+    pub fn file_region(&self, part: Rect) -> Option<Rect> {
+        let Picture { turns, mirror, .. } = self.picture()?;
+        let [x, y, w, h] = self.full()?;
+        let [px, py, pw, ph] = flip(turn(part, *turns), *mirror);
+        Some([x + px * w, y + py * h, pw * w, ph * h])
+    }
     /// Keep only the given board region. None brings the whole image back.
     pub fn crop_to(&mut self, keep: Option<Rect>) -> Result<()> {
         let [x, y, w, h] = self.full().context("not an image")?;

@@ -9,6 +9,10 @@ use refdesk_core::arrange;
 pub enum Command {
     Tool(Tool),
     Escape,
+    /// Accept what is being done, such as a crop.
+    Enter,
+    /// Start cropping the selected image, or apply the crop under way.
+    Crop,
     SelectAll,
     Undo,
     Redo,
@@ -51,6 +55,9 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
             (Command::Tool(Tool::Arrow), plain && i.key_pressed(Key::A)),
             (Command::Tool(Tool::Rect), plain && i.key_pressed(Key::R)),
             (Command::Tool(Tool::Eraser), plain && i.key_pressed(Key::E)),
+            (Command::Tool(Tool::Picker), plain && i.key_pressed(Key::I)),
+            (Command::Crop, plain && i.key_pressed(Key::C)),
+            (Command::Enter, i.key_pressed(Key::Enter)),
             (Command::SelectAll, command && i.key_pressed(Key::A)),
             (Command::Undo, command && !shift && i.key_pressed(Key::Z)),
             (

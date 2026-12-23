@@ -21,6 +21,8 @@ pub(super) enum Action {
 pub(super) enum Needs {
     Any,
     Image,
+    /// One picture and nothing else.
+    OneImage,
     Several,
 }
 
@@ -34,6 +36,7 @@ impl Needs {
         match self {
             Self::Any => !chosen.is_empty(),
             Self::Image => images > 0,
+            Self::OneImage => images == 1 && chosen.len() == 1,
             Self::Several => chosen.len() > 1,
         }
     }
