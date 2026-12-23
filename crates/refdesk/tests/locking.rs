@@ -346,15 +346,23 @@ fn a_missing_board_is_an_error_and_is_not_created() {
 /// Only where removing the display variables keeps a window from appearing.
 #[cfg(target_os = "linux")]
 #[test]
-fn the_window_still_creates_the_shared_board() {
+fn the_window_makes_the_default_board_and_notes_a_named_one() {
     let dir = tempdir().unwrap();
     let out = run(&dir, &[]);
     assert!(!out.status.success(), "there is no display: {out:?}");
-    let shared = dir.path().join("home/shared");
-    assert!(shared.join("images").is_dir(), "{out:?}");
-    assert!(shared.join(".refdesk.lock").is_file(), "{out:?}");
+    let home = dir.path().join("home");
+    assert!(home.join("Workspace.refdesk").is_file(), "{out:?}");
+    assert!(home.join(".Workspace.refdesk.lock").is_file(), "{out:?}");
     // The lock the GTK window holds for this data folder.
-    assert!(dir.path().join("home/board.lock").is_file(), "{out:?}");
+    assert!(home.join("board.lock").is_file(), "{out:?}");
+
+    ok(&dir, &["-b", BOARD, "--import", PNG]);
+    assert!(!home.join("active.json").exists(), "jobs note nothing");
+    let out = run(&dir, &[BOARD]);
+    assert!(!out.status.success(), "there is no display: {out:?}");
+    let note = fs::read(home.join("active.json")).unwrap();
+    let last: std::path::PathBuf = serde_json::from_slice(&note).unwrap();
+    assert!(last.is_absolute() && last.ends_with(BOARD), "{last:?}");
 }
 
 #[test]
