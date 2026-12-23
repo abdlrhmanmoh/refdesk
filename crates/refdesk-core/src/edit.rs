@@ -17,7 +17,11 @@ pub enum Change {
         bounds: Rect,
         min_height: Option<f64>,
     },
-    Text(String),
+    /// New words for a note, and the box laid out for them.
+    Text {
+        text: String,
+        bounds: Rect,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -107,11 +111,12 @@ pub fn changed(items: &[Item], changes: &[(u64, Change)]) -> Result<Vec<(usize, 
                 item.bounds = *bounds;
                 true
             }
-            Change::Text(new) => {
+            Change::Text { text: new, bounds } => {
                 let Shape::Note { text, .. } = &mut item.shape else {
                     continue;
                 };
                 text.clone_from(new);
+                item.bounds = *bounds;
                 true
             }
         };

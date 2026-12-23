@@ -692,3 +692,23 @@ fn bad_scenes_are_errors() {
         render(&s, &none).unwrap();
     }
 }
+
+/// What is being typed is drawn like the finished note: without markup the two
+/// are the same pixels, and a part of it is the same as that part of the whole.
+#[test]
+fn a_note_being_typed_is_drawn_like_the_finished_one() {
+    let text = "Words that wrap over several lines, عربي and AVATAR.\n\nLast line";
+    let mut n = note_item(text, [0., 0.], 20.);
+    let fits = refdesk_text::note_bounds([0., 0.], text, 20., Some(300.), None);
+    n.bounds = [0., 0., 300., fits[3].ceil()];
+    let [_, _, w, h] = n.bounds;
+    let whole = note_source(&n, 2., [0., 0., w, h]).unwrap();
+    assert_eq!(whole, note(&n, 2.).unwrap());
+    let part = note_source(&n, 2., [40., 20., 100., 50.]).unwrap();
+    let same = image::imageops::crop_imm(&whole, 80, 40, 200, 100).to_image();
+    assert_eq!(part, same);
+    // Markup is shown as typed, so the finished note differs.
+    let marked = note_item("# Big\n**bold**", [0., 0.], 20.);
+    let typed = note_source(&marked, 1., marked.bounds).unwrap();
+    assert_ne!(typed, note(&marked, 1.).unwrap());
+}

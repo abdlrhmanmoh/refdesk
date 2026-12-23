@@ -1,6 +1,6 @@
 //! The desktop shell: toolbar and status around the shared board widget
 //! (`refdesk-ui`), with the engine board adapted to it and the live MCP
-//! server attached. Pen/note/comment editing is not in the window yet;
+//! server attached. Comment editing is not in the window yet;
 //! those items arrive through MCP ops.
 //!
 //! The window thread leaves disk work to others (`jobs` and the engine's save
@@ -31,6 +31,8 @@ mod clipboard;
 mod flows;
 mod jobs;
 mod menu;
+#[cfg(test)]
+mod notes;
 
 use actions::Action;
 use clipboard::Clipboard;
@@ -659,6 +661,7 @@ impl BoardApp {
         }
         // Its ids are those of the board being left.
         self.widget.tools.cancel();
+        self.widget.drop_note();
         let old = std::mem::replace(&mut *lock(&self.board), *fresh);
         drop_elsewhere(Box::new(old));
         self.refuse.store(false, Ordering::SeqCst);
@@ -923,6 +926,7 @@ impl BoardApp {
                     (Tool::Arrow, "Arrow", "A"),
                     (Tool::Rect, "Rectangle", "R"),
                     (Tool::Eraser, "Eraser", "E"),
+                    (Tool::Note, "Note", "N"),
                 ] {
                     let active = self.widget.tools.tool() == tool;
                     let button = egui::Button::selectable(active, name);
@@ -932,7 +936,7 @@ impl BoardApp {
                 }
                 let drawing = matches!(
                     self.widget.tools.tool(),
-                    Tool::Pen | Tool::Arrow | Tool::Rect
+                    Tool::Pen | Tool::Arrow | Tool::Rect | Tool::Note
                 );
                 if drawing {
                     ui.separator();
@@ -954,8 +958,14 @@ impl BoardApp {
                             format!("#{:02x}{:02x}{:02x}", picked.r(), picked.g(), picked.b());
                     }
                     let size = self.widget.tools.weight;
+                    // For a note the size is that of its letters.
+                    let shown = if self.widget.tools.tool() == Tool::Note {
+                        size * 2. + 12.
+                    } else {
+                        size
+                    };
                     if ui
-                        .button(format!("{size} px"))
+                        .button(format!("{shown} px"))
                         .on_hover_text("Cycle size")
                         .clicked()
                     {
@@ -1012,15 +1022,25 @@ impl eframe::App for BoardApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // A press outside a note saves it before the control pressed acts.
+        let shared = self.board.clone();
+        self.widget.click_out(
+            ui.ctx(),
+            &mut EngineSource {
+                board: &mut lock(&shared),
+                error: &mut self.error,
+            },
+        );
         // Also the frame in which Enter or Escape takes the focus from the field.
-        let typing = ui.memory(|m| m.has_focus(ask_field()) || m.had_focus_last_frame(ask_field()));
+        let typing = self.widget.editing()
+            || ui.memory(|m| m.has_focus(ask_field()) || m.had_focus_last_frame(ask_field()));
         let leaving = self.leaving.is_some() || self.may_close;
         if !typing && !leaving && !self.widget.busy() && ui.input(|i| i.key_pressed(egui::Key::Tab))
         {
             self.hidden = !self.hidden;
         }
         // Escape also leaves the clean view, as in GTK.
-        if self.hidden && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if self.hidden && !typing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.hidden = false;
         }
         self.widget.hidden = self.hidden;
@@ -1042,6 +1062,14 @@ impl eframe::App for BoardApp {
                     ));
                     drop(board);
                     self.busy(ui);
+                    if self.widget.editing() {
+                        ui.separator();
+                        ui.label(if cfg!(target_os = "macos") {
+                            "Cmd+Enter saves · Esc cancels"
+                        } else {
+                            "Ctrl+Enter saves · Esc cancels"
+                        });
+                    }
                     ui.separator();
                     self.ask_ai(ui);
                     let said = lock(&self.say).clone();

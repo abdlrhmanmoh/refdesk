@@ -3033,6 +3033,7 @@ dependencies = [
  "image",
  "refdesk-canvas",
  "refdesk-core",
+ "refdesk-render",
  "refdesk-text",
  "wgpu",
 ]
