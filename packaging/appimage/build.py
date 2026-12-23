@@ -21,7 +21,8 @@ HOST = {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
         "libX11.so.6", "libX11-xcb.so.1", "libxcb.so.1"}
 # Host drivers need the host's copy; AppRun uses ours only if there is none.
 FALLBACK = {"libwayland-client.so.0"}
-# winit and wgpu open these with dlopen, so ldd on the binary never lists them.
+# winit, wgpu and our check for an X server open these with dlopen, so ldd on
+# the binary never lists them. The same set serves X11 and native Wayland.
 # libEGL, libGL and libvulkan are not here: they come with the host's GPU driver.
 DLOPEN = ("libxkbcommon.so.0", "libxkbcommon-x11.so.0", "libXcursor.so.1", "libXi.so.6",
           "libwayland-client.so.0", "libwayland-egl.so.1")

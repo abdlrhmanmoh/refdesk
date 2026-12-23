@@ -42,7 +42,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: msys2 {0}
@@ -55,4 +55,9 @@ jobs:
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-rust
+      # Asks MSYS2's Rust for its version. A cold build takes 25 minutes, so keep it even when a test fails.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cmd-format: msys2 -c '{0}'
+          cache-on-failure: true
       - run: cargo test --locked --workspace --no-fail-fast

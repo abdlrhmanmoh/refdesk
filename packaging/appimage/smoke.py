@@ -1,11 +1,16 @@
 """Linux smoke test: xvfb-run -a python3 packaging/appimage/smoke.py PATH.AppImage
 
-Use --headless-only without a display. The AppImage runtime inherits
+The window is tried on every display server the environment names: X11 alone,
+native Wayland alone, and with both (X11 is chosen, REFDESK_WAYLAND=1 keeps
+Wayland, a dead DISPLAY falls back). --both fails unless both are there; the X
+server is also what shows that a Wayland window is not an XWayland one. Use
+--headless-only without a display. The AppImage runtime inherits
 APPIMAGE_EXTRACT_AND_RUN. No installed Refdesk or fixtures required.
 """
 
 import argparse
 from contextlib import chdir, contextmanager, suppress
+import ctypes as c
 import json
 import os
 from pathlib import Path
@@ -17,17 +22,18 @@ import time
 BOARD = 'Smoke test.refdesk'
 NOTE = 'AppImage round trip'
 TIMEOUT = 30
+APP_ID = 'io.refdesk.Refdesk'
+DISPLAYS = ('DISPLAY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET')
 
 
 @contextmanager
-def launch(*args, gui=False):
-    env = os.environ.copy()
-    if not gui:
-        env.pop('DISPLAY', None)
-        env.pop('WAYLAND_DISPLAY', None)
+def launch(*args, gui=None):
+    """`gui` is the display variables of a window; everything else gets none."""
+    env = {k: v for k, v in os.environ.items() if k not in DISPLAYS}
+    env.update(gui or {})
     with sp.Popen(args, env=env, start_new_session=True, text=True,
-                  stdin=sp.DEVNULL if gui else sp.PIPE,
-                  stdout=None if gui else sp.PIPE) as proc:
+                  stdin=sp.DEVNULL if gui is not None else sp.PIPE,
+                  stdout=None if gui is not None else sp.PIPE) as proc:
         try:
             yield proc
         finally:
@@ -87,12 +93,52 @@ def mcp(app, *args):
             signal.alarm(0)
 
 
-def desktop(app):
-    with launch(app, BOARD, gui=True) as gui:
-        # Socket creation precedes window startup. Only a live reply proves
-        # that the UI loop is handling requests on the expected board.
+def x_windows(display):
+    """The class of every window on the X server, asked through libX11."""
+    class ClassHint(c.Structure):
+        _fields_ = [('name', c.c_void_p), ('class_', c.c_void_p)]
+
+    x = c.CDLL('libX11.so.6')
+    window, pointer = c.c_ulong, c.c_void_p
+    x.XOpenDisplay.restype, x.XOpenDisplay.argtypes = pointer, [c.c_char_p]
+    x.XDefaultRootWindow.restype, x.XDefaultRootWindow.argtypes = window, [pointer]
+    x.XQueryTree.argtypes = [pointer, window, c.POINTER(window), c.POINTER(window),
+                             c.POINTER(c.POINTER(window)), c.POINTER(c.c_uint)]
+    x.XGetClassHint.argtypes = [pointer, window, c.POINTER(ClassHint)]
+    x.XFree.argtypes = x.XCloseDisplay.argtypes = [pointer]
+    # A window can go away while we look; Xlib's own handler would end us.
+    ignore = c.CFUNCTYPE(c.c_int, pointer, pointer)(lambda *_: 0)
+    x.XSetErrorHandler(ignore)
+    server = x.XOpenDisplay(display.encode())
+    assert server, f'No X server at {display}'
+    classes, pending = [], [x.XDefaultRootWindow(server)]
+    while pending:
+        current = pending.pop()
+        hint = ClassHint()
+        if x.XGetClassHint(server, current, c.byref(hint)):
+            classes.append(c.string_at(hint.class_).decode(errors='replace'))
+            x.XFree(hint.name)
+            x.XFree(hint.class_)
+        root, parent = window(), window()
+        children, count = c.POINTER(window)(), c.c_uint()
+        if x.XQueryTree(server, current, c.byref(root), c.byref(parent),
+                        c.byref(children), c.byref(count)):
+            pending.extend(children[:count.value])
+            if children:
+                x.XFree(children)
+    x.XCloseDisplay(server)
+    return classes
+
+
+def desktop(app, env, x11):
+    """Start the window with `env`; `x11` is where it has to have appeared."""
+    socket = Path(os.environ['REFDESK_HOME'], 'ipc/live.sock')
+    socket.unlink(missing_ok=True)  # A killed window leaves it behind.
+    with launch(app, BOARD, gui=env) as gui:
+        # Socket creation precedes the first frame. Only a live reply proves
+        # that the window is handling requests on the expected board.
         deadline = time.monotonic() + TIMEOUT
-        while not Path(os.environ['REFDESK_HOME'], 'ipc/live.sock').is_socket():
+        while not socket.is_socket():
             if gui.poll() is not None:
                 raise RuntimeError(f'GUI exited during startup: {gui.returncode}')
             if time.monotonic() >= deadline:
@@ -100,7 +146,47 @@ def desktop(app):
             time.sleep(0.1)
         check_board(json.loads(cli(app, 'board_read')))
         mcp(app)
+        if server := os.environ.get('DISPLAY'):
+            found = APP_ID in x_windows(server)
+            assert found == x11, f'{env}: X11 window is {found}, expected {x11}'
         assert gui.poll() is None, 'GUI exited during board_read'
+
+
+def error_window(app):
+    """A board that cannot be opened keeps a window up to say so."""
+    Path('damaged.refdesk').write_text('not a board')
+    env = {'DISPLAY': os.environ['DISPLAY']}
+    with launch(app, 'damaged.refdesk', gui=env) as gui:
+        deadline = time.monotonic() + TIMEOUT
+        while APP_ID not in x_windows(env['DISPLAY']):
+            assert gui.poll() is None, f'Exited without a window: {gui.returncode}'
+            if time.monotonic() >= deadline:
+                raise TimeoutError('No error window')
+            time.sleep(0.1)
+        time.sleep(2)  # Long enough to fail at a first frame.
+        assert gui.poll() is None, 'The error window did not stay'
+    log = Path(os.environ['REFDESK_HOME'], 'error.log').read_text()
+    assert log.startswith('damaged.refdesk is damaged'), log
+
+
+def windows(app):
+    x = os.environ.get('DISPLAY')
+    wayland = os.environ.get('WAYLAND_DISPLAY')
+    assert x or wayland, 'No display; see --headless-only'
+    if x:
+        desktop(app, {'DISPLAY': x}, x11=True)
+        error_window(app)
+        print('X11 window passed', flush=True)
+    if wayland:
+        desktop(app, {'WAYLAND_DISPLAY': wayland}, x11=False)
+        dead = {'DISPLAY': ':999', 'WAYLAND_DISPLAY': wayland}
+        desktop(app, dead, x11=False)
+        print('Native Wayland window and fallback from a dead DISPLAY passed', flush=True)
+    if x and wayland:
+        both = {'DISPLAY': x, 'WAYLAND_DISPLAY': wayland}
+        desktop(app, both, x11=True)
+        desktop(app, both | {'REFDESK_WAYLAND': '1'}, x11=False)
+        print('X11 preference and REFDESK_WAYLAND passed', flush=True)
 
 
 def timeout(signum, frame):
@@ -111,7 +197,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('appimage', type=Path)
     parser.add_argument('--headless-only', action='store_true')
+    parser.add_argument('--both', action='store_true')
     args = parser.parse_args()
+    if args.both and not all(os.environ.get(k) for k in ('DISPLAY', 'WAYLAND_DISPLAY')):
+        parser.error('--both needs DISPLAY and WAYLAND_DISPLAY')
     app = args.appimage.resolve(strict=True)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     signal.signal(signal.SIGALRM, timeout)
@@ -119,7 +208,8 @@ def main():
         home = Path(root, 'home')
         home.mkdir()
         os.environ.update(HOME=str(home), REFDESK_HOME=str(home / 'refdesk'), TMPDIR=root)
-        for name in ('XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME'):
+        for name in ('XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME',
+                     'REFDESK_WAYLAND', 'REFDESK_NO_DIALOG'):
             os.environ.pop(name, None)
         help_text = cli(app, '--help')
         assert 'refdesk mcp' in help_text and '--headless' in help_text, help_text
@@ -130,8 +220,7 @@ def main():
         mcp(app, '--headless', BOARD)
         print('CLI and headless MCP passed', flush=True)
         if not args.headless_only:
-            desktop(app)
-            print('Live GUI board_read passed via CLI and MCP')
+            windows(app)
 
 
 if __name__ == '__main__':

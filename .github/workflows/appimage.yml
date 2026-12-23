@@ -41,16 +41,17 @@ jobs:
               export APPIMAGE_EXTRACT_AND_RUN=1
               xvfb-run -a python3 /tests/smoke.py /dist/*.AppImage
 
-              export XDG_RUNTIME_DIR=$(mktemp -d) WAYLAND_DISPLAY=wayland-0
-              weston --backend=headless-backend.so --socket="$WAYLAND_DISPLAY" --idle-time=0 &
+              export XDG_RUNTIME_DIR=$(mktemp -d)
+              weston --backend=headless-backend.so --socket=wayland-0 --idle-time=0 &
               compositor=$!
               for i in {1..100}; do
-                test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" && break
+                test -S "$XDG_RUNTIME_DIR/wayland-0" && break
                 kill -0 "$compositor"
                 sleep 0.1
               done
-              test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
-              python3 /tests/smoke.py /dist/*.AppImage
+              test -S "$XDG_RUNTIME_DIR/wayland-0"
+              # Both servers: native Wayland is only proven with no X11 window.
+              WAYLAND_DISPLAY=wayland-0 xvfb-run -a python3 /tests/smoke.py --both /dist/*.AppImage
               kill "$compositor"
             '
       - uses: actions/upload-artifact@v7
