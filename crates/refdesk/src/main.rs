@@ -3,7 +3,7 @@ mod ui;
 
 use anyhow::{Context, Result, bail, ensure};
 use refdesk_core::Assets;
-use refdesk_engine::{archive, assets, board::Board, data_dir};
+use refdesk_engine::{archive, assets, board::Board, data_dir, lock};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -57,7 +57,7 @@ fn main() -> Result<()> {
                 bail!("refdesk {op} SOURCE DESTINATION")
             };
             if op == "pack" {
-                let board = open_board(Path::new(&src))?;
+                let board = open_board_read_only(Path::new(&src))?;
                 archive::create(Path::new(&dst), &board)
             } else {
                 unpack(Path::new(&src), Path::new(&dst))
@@ -120,20 +120,28 @@ refdesk board_history JSON      Undo or redo"
     }
 }
 
-/// Open a project, creating an empty packed `.refdesk` file first when the
-/// path names one that does not exist yet.
+/// Open a project to edit it, creating it first when nothing is there: an empty
+/// packed file for a `.refdesk` name, otherwise a folder.
 fn open_or_create(path: &Path) -> Result<Board> {
-    if is_packed_name(path) && !path.try_exists()? {
+    if path.try_exists()? || is_pur_name(path) {
+        return open_board(path);
+    }
+    if !is_packed_name(path) {
+        return Board::open(path.to_path_buf());
+    }
+    // The lock comes first, so that only one of two creators gets the board.
+    let lock = lock::project(path)?;
+    if !path.try_exists()? {
         let stage = tempfile::tempdir()?;
         let fresh = Board::open(stage.path().to_path_buf())?;
-        // Never overwrites. Losing the race to another creator is fine.
+        // Never overwrites, also not what `pack` may just have put there.
         if let Err(e) = archive::create(path, &fresh)
             && !path.is_file()
         {
             return Err(e).with_context(|| format!("creating {}", path.display()));
         }
     }
-    open_board(path)
+    Board::open_locked(lock)
 }
 
 fn is_packed_name(path: &Path) -> bool {
@@ -141,28 +149,48 @@ fn is_packed_name(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("refdesk"))
 }
 
+fn is_pur_name(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("pur"))
+}
+
 fn live_socket() -> PathBuf {
     data_dir().join("ipc").join("live.sock")
 }
 
-/// Open a project folder, a `.refdesk` file, or a PureRef `.pur` board
-/// (converted into a new folder project beside it).
+/// Open an existing project folder, `.refdesk` file, or PureRef `.pur` board
+/// (converted into a new folder project beside it) to edit it. Fails when
+/// another process has it.
 pub fn open_board(path: &Path) -> Result<Board> {
-    let is_pur = path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("pur"));
-    if path.is_file() && (is_pur || refdesk_pur::is_pur(&fs::read(path)?)) {
+    ensure!(path.try_exists()?, "No board at {}", path.display());
+    if holds_pur(path)? {
         return convert_pur(path);
     }
     Board::open(path.to_path_buf())
+}
+
+/// The same for jobs that only look, which also work beside an editor.
+fn open_board_read_only(path: &Path) -> Result<Board> {
+    if holds_pur(path)? {
+        return convert_pur(path);
+    }
+    Board::open_read_only(path)
+}
+
+fn holds_pur(path: &Path) -> Result<bool> {
+    Ok(path.is_file() && (is_pur_name(path) || refdesk_pur::is_pur(&fs::read(path)?)))
 }
 
 fn convert_pur(path: &Path) -> Result<Board> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let pur = refdesk_pur::read(&bytes)?;
     let dest = path.with_extension("refdesk");
-    ensure!(!dest.try_exists()?, "{} already exists", dest.display());
-    let mut board = Board::open(dest.clone())?;
+    // Claims the name, so that two conversions cannot share one folder.
+    fs::create_dir(&dest).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => anyhow::anyhow!("{} already exists", dest.display()),
+        _ => anyhow::Error::new(e).context(format!("creating {}", dest.display())),
+    })?;
+    let mut board = Board::open(dest)?;
     let mut items = Vec::new();
     let mut assets_by_key: HashMap<i64, String> = HashMap::new();
     for entry in &pur.entries {
@@ -221,9 +249,16 @@ fn image_dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
 fn run_window(path: Option<PathBuf>) -> Result<()> {
     let path = match path {
         Some(p) => p,
-        None => data_dir().join("shared"),
+        None => {
+            // The one board that is made on demand.
+            let shared = data_dir().join("shared");
+            fs::create_dir_all(&shared)?;
+            shared
+        }
     };
     let board = open_board(&path)?;
+    // Held while the window, and so its socket, is there.
+    let _window = lock::window(&data_dir());
     let title = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -244,7 +279,7 @@ fn run_window(path: Option<PathBuf>) -> Result<()> {
 
 fn unpack(src: &Path, dst: &Path) -> Result<()> {
     ensure!(!dst.try_exists()?, "{} already exists", dst.display());
-    let board = Board::open(src.to_path_buf())?;
+    let board = Board::open_read_only(src)?;
     fs::create_dir_all(dst.join("images"))?;
     for (kind, key) in archive::files_of(board.doc.items.iter()) {
         let bytes = board.storage.bytes(kind, &key)?;
@@ -390,15 +425,17 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
         let stage = tempfile::tempdir()?;
         let mut fresh = Board::open(stage.path().to_path_buf())?;
         apply_job(&mut fresh, &job, &say)?;
+        // Locked only now, so that a failed job leaves no lock file either.
+        let lock = lock::project(&path)?;
         archive::create(&path, &fresh)?;
-        open_board(&path)?
-    } else {
+        Board::open_locked(lock)?
+    } else if editing {
         let mut board = open_board(&path)?;
-        if editing {
-            apply_job(&mut board, &job, &say)?;
-            board.checkpoint()?;
-        }
+        apply_job(&mut board, &job, &say)?;
+        board.checkpoint()?;
         board
+    } else {
+        open_board_read_only(&path)?
     };
     if let Some(out) = &job.output {
         let png = refdesk_render::export(

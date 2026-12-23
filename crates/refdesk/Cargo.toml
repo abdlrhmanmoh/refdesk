@@ -25,3 +25,6 @@ egui-wgpu.workspace = true
 wgpu.workspace = true
 rfd = "0.17"
 tempfile.workspace = true
+
+[dev-dependencies]
+egui_kittest = { workspace = true, features = ["eframe"] }

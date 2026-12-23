@@ -1,6 +1,6 @@
 //! A single writer per open window. CLI and offline boards save synchronously.
 use super::Board;
-use crate::{archive::Storage, platform, versions::Versions};
+use crate::{archive::Storage, lock::Lock, platform, versions::Versions};
 use anyhow::{Context, Result, ensure};
 use refdesk_core::document::Document;
 use std::{
@@ -20,7 +20,7 @@ fn write(
 ) -> Result<()> {
     match storage {
         Storage::Packed(p) => p.save(storage, doc, refresh, versions),
-        Storage::Folder(root, stamp) => {
+        Storage::Folder(root, stamp, _) => {
             let path = root.join("board.json");
             let mut out = platform::temp_beside(&path)?;
             out.write_all(&serde_json::to_vec(doc)?)?;
@@ -63,7 +63,7 @@ pub(super) struct Writer {
     outstanding: Cell<usize>,
 }
 impl Writer {
-    fn start(storage: Storage) -> Result<Self> {
+    fn start(storage: Storage, lock: Option<Lock>) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         let (reply, done) = mpsc::channel();
         let next = Arc::new(Mutex::new(None::<Save>));
@@ -71,6 +71,8 @@ impl Writer {
         thread::Builder::new()
             .name("refdesk-save".into())
             .spawn(move || {
+                // Queued saves outlive a dropped board, so the lock does too.
+                let _lock = lock;
                 let mut error = None;
                 for work in rx {
                     match work {
@@ -143,7 +145,7 @@ impl Board {
     /// through `poll_save`; the board keeps every change in memory.
     pub fn background_saves(&mut self) -> Result<()> {
         if self.writer.is_none() {
-            self.writer = Some(Writer::start(self.storage.clone())?);
+            self.writer = Some(Writer::start(self.storage.clone(), self.lock.clone())?);
         }
         Ok(())
     }
@@ -190,6 +192,7 @@ impl Board {
         self.rescued.get().map(|p| p.as_path())
     }
     fn submit(&self, refresh: bool) -> Result<()> {
+        ensure!(!self.read_only, "This board was opened read-only");
         self.keep_damaged_original()?;
         let doc = self.snapshot();
         match &self.writer {

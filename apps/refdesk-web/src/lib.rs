@@ -134,11 +134,13 @@ impl BoardSource for MemoryBoard {
     fn selection(&self) -> &[u64] {
         &self.selection
     }
-    fn select(&mut self, id: Option<u64>, extend: bool) {
+    fn select(&mut self, id: Option<u64>, toggle: bool) {
         match id {
             None => self.selection.clear(),
-            Some(id) if extend => {
-                if !self.selection.contains(&id) {
+            Some(id) if toggle => {
+                if let Some(n) = self.selection.iter().position(|&i| i == id) {
+                    self.selection.remove(n);
+                } else {
                     self.selection.push(id);
                 }
             }
@@ -154,8 +156,7 @@ impl BoardSource for MemoryBoard {
         let selected: HashSet<u64> = self.selection.iter().copied().collect();
         for item in self.doc.items_mut() {
             if selected.contains(&item.id) {
-                item.bounds[0] += dx;
-                item.bounds[1] += dy;
+                item.move_by(dx, dy);
             }
         }
     }

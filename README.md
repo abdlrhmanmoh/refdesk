@@ -22,13 +22,12 @@ Start `refdesk`, or `refdesk NAME.refdesk` to open a board. **Open…** picks an
 | --- | --- |
 | Add files | Drag them onto the window. Folders don't work. |
 | Zoom / pan | Scroll or pinch / drag empty space, or drag with the middle or right button |
-| Move an item | Drag it. **Shift+drag** adds another item to the selection. |
+| Select | Click an item. **Shift+click** adds or removes one. Click empty space to clear the selection. |
+| Move items | Drag one. If it is selected, the whole selection moves. |
 | Frame one item / the whole board | Double-click it / double-click empty space, press **F** or choose **Fit** |
 | Remove selected items | **Delete** or **Backspace** |
 | Undo / redo | **Ctrl+Z** / **Ctrl+Shift+Z** or **Ctrl+Y** (**Cmd** on macOS), or the buttons |
 | Cancel a drag | **Esc** |
-
-The selection isn't highlighted yet, and a plain click doesn't select, so check what you dragged last before pressing **Delete**.
 
 **Wayland:** the window library used here doesn't accept dropped files on Wayland. Add pictures [from the command line](#build-a-board-without-opening-a-window) or through MCP instead.
 
@@ -42,7 +41,7 @@ Every change is saved as you make it, and **Ctrl+S** saves the current view. You
 
 With no file named, `refdesk` opens a folder board called `shared` in its data folder (`~/.local/share/refdesk` on Linux, `%LOCALAPPDATA%\refdesk` on Windows, `~/Library/Application Support/refdesk` on macOS). It doesn't reopen your last board. A GTK `Workspace.refdesk` in that folder is left alone; use **Open…** to get to it.
 
-Nothing stops two programs from opening the same board, so don't. This build and the GTK editor also use the same data folder and connection for AI assistants. Close one before starting the other, or give one a different `REFDESK_HOME`.
+Only one program can edit a board at a time; a second one gets an error. This build and the GTK editor also use the same data folder and connection for AI assistants. Close one before starting the other, or give one a different `REFDESK_HOME`.
 
 - **To share a picture:** export a PNG with `refdesk -b Study.refdesk --render Study.png`. The window has no export button yet. Use a new filename; the command won't overwrite a file.
 - **To keep an editable copy:** `refdesk pack Study.refdesk Copy.refdesk` writes a new file with your original images.
@@ -82,7 +81,7 @@ Untested. `cargo build --release --locked` is the expected way to build; the [ma
 
 ## Work with AI using MCP
 
-**Claude Code**, **Codex CLI** and other MCP (Model Context Protocol) clients can work on your open board. Keep the board window open. After connecting, drag an image to select it and ask: *“What do I have selected? Describe it without changing the board.”* Press **Ctrl+Z** to undo a batch of edits. The window may not redraw an assistant's change until you move the pointer over it.
+**Claude Code**, **Codex CLI** and other MCP (Model Context Protocol) clients can work on your open board. Keep the board window open. After connecting, click an image to select it and ask: *“What do I have selected? Describe it without changing the board.”* Press **Ctrl+Z** to undo a batch of edits.
 
 ### Claude Code and Codex CLI
 
@@ -163,7 +162,7 @@ These work in the GTK editor on `main`, or are planned for this port, but not in
 - Pen, arrow, rectangle and note tools, and editing notes. MCP can create and edit them.
 - Comments in the window. MCP can create them, but the window doesn't show them.
 - Resizing, cropping, rotating, mirroring, arranging and grayscale. MCP can do these.
-- A visible selection, box selection, select all, copy and paste, and an **Add images** button.
+- Box selection, select all, copy and paste, and an **Add images** button.
 - New board, **Save as**, export and reopening the last board.
 - Search, saved views and groups. MCP can jump to views and groups already saved in a board.
 - Color sampling, the grid, **Always on top** and the GPU setting.

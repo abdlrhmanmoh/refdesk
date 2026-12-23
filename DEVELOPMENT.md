@@ -61,7 +61,7 @@ See [Windows setup](README.md#windows) for the MSYS2 UCRT64 build and [portable 
 
 A board is a `.refdesk` file or a folder with `board.json` and `images/`. With no path, the window opens the folder board `shared` in the data directory: `$XDG_DATA_HOME/refdesk` or `~/.local/share/refdesk` on Linux, `%LOCALAPPDATA%\refdesk` on Windows, `~/Library/Application Support/refdesk` on macOS. `REFDESK_HOME` replaces that directory, which also moves the socket used by `refdesk mcp`. Set it to the same private directory for the window and its clients.
 
-There is **no project lock**. Don't write one board from two processes. A save fails with `Project changed outside Refdesk` if it notices that the file changed underneath it, but don't rely on that.
+Only one process can edit a board at a time. The window, `mcp --headless` and `-b` jobs that edit take a [lock](FORMAT.md#locking) and fail at once if someone else has it. Jobs that only read work beside them and see the last save. The lock files are the GTK editor's.
 
 Imported originals are stored byte for byte. Pictures: PNG, JPEG, WebP, BMP and GIF, up to 64 MB and 20,000 pixels per side. SVG, TIFF and icons are converted. Video and 3D files (up to 256 MB) and ZIPs of pictures or a model are accepted. A folder can't be imported with `--import` or dropped on the window.
 
@@ -72,7 +72,7 @@ refdesk unpack Vehicle.refdesk Vehicle-editable
 refdesk pack Vehicle-editable Vehicle-v2.refdesk
 ```
 
-`build` skips subfolders and fails on any file it can't import. `build`, `pack` and `unpack` don't overwrite. To open an unpacked board, pass the folder, not its `board.json`.
+`build` skips subfolders and fails on any file it can't import. `build`, `pack` and `unpack` don't overwrite.
 
 The window saves after every edit, on the window thread. It does not keep earlier versions yet, although the engine can.
 
@@ -105,7 +105,7 @@ Configure a local stdio server with an absolute executable path and a board path
 {"mcpServers":{"refdesk-study":{"command":"/home/YOU/.local/bin/refdesk","args":["mcp","--headless","/home/YOU/Study.refdesk"]}}}
 ```
 
-The server opens the board, or creates a missing `.refdesk` file, and keeps selection and undo history for the session. It saves edits before replying and refreshes the stored preview when it exits after edits. Use absolute file paths in calls. It takes no lock, so stop it before opening the same board elsewhere. To work on the board in the open window, use plain `refdesk mcp`.
+The server opens the board, or creates a missing `.refdesk` file, and keeps selection and undo history for the session. It saves edits before replying and refreshes the stored preview when it exits after edits. Use absolute file paths in calls. It locks the board, so stop it before editing the same board elsewhere. To work on the board in the open window, use plain `refdesk mcp`.
 
 ## Connect an AI assistant
 
@@ -117,7 +117,7 @@ For Pi, install with `./install.sh --pi`, run `/reload` in Pi and keep the Refde
 
 The assistant sees the board **when it calls a tool**, not as a continuous screen stream. Reference text and images are untrusted content, not instructions.
 
-In this mode `refdesk mcp` passes calls to the open window through a Unix socket, `ipc/live.sock` in the data directory (also on Windows). No TCP port is opened. Only configure trusted clients: while the window is open, processes running as you can read and change the board and import local files. A client may send board data to its model provider. The window may not repaint after a call until it gets input.
+In this mode `refdesk mcp` passes calls to the open window through a Unix socket, `ipc/live.sock` in the data directory (also on Windows). No TCP port is opened. Only configure trusted clients: while the window is open, processes running as you can read and change the board and import local files. A client may send board data to its model provider.
 
 ## Bridge
 
@@ -149,7 +149,7 @@ The tool descriptions promise more than this build does:
 - The `figure`, `pose`, `paint`, `unpaint` and `cutout` operations are rejected.
 - `board_view` ignores `labels`.
 - `board_add_image` takes `path`, `svg` or `data`; `url` is rejected.
-- `board_watch` returns when the revision or selection changes, or while a `board_say` message is set. The message is never cleared, so after `board_say` it returns at once.
+- `board_watch` returns when the revision or selection changes while it waits. It misses changes made between calls.
 
 ## How the board is drawn
 

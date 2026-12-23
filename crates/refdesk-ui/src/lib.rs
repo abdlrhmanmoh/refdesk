@@ -8,8 +8,15 @@
 //! from their frame and tell it where drops and keyboard shortcuts live.
 
 use refdesk_canvas::{Canvas, Frame, Options};
-use refdesk_core::{Assets, Item, Pt, View};
-use std::sync::{Arc, Mutex, PoisonError};
+use refdesk_core::{Assets, CORAL, Item, Pt, Shape, View};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex, PoisonError},
+};
+
+/// Selection outline: line width and distance from the item, in logical pixels.
+const OUTLINE: f64 = 2.;
+const GAP: f64 = 4.;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -22,11 +29,14 @@ pub trait BoardSource {
     fn set_view(&mut self, view: View);
     fn background(&self) -> Option<String>;
     fn selection(&self) -> &[u64];
-    fn select(&mut self, id: Option<u64>, extend: bool);
+    /// Select only `id`, or with `toggle` add it to the selection or take it
+    /// out. None clears the selection.
+    fn select(&mut self, id: Option<u64>, toggle: bool);
     /// Start a drag gesture. Pairs with [`end_drag`](Self::end_drag).
     fn begin_drag(&mut self);
+    /// Move the selected items, in board units.
     fn drag_items(&mut self, dx: f64, dy: f64);
-    /// `commit` false cancels (Escape, or a click that never moved).
+    /// `commit` false cancels (Escape).
     fn end_drag(&mut self, commit: bool);
     fn fit(&mut self);
     fn focus_item(&mut self, id: u64);
@@ -48,6 +58,8 @@ struct Paint {
     size: [u32; 2],
     scale: f32,
     background: Option<String>,
+    /// Drawn above the board, around the selected items.
+    outlines: Vec<Item>,
 }
 
 struct BoardCallback {
@@ -68,6 +80,7 @@ impl egui_wgpu::CallbackTrait for BoardCallback {
         if let Some(canvas) = lock(&self.canvas).as_mut() {
             let mut frame = Frame::new(paint.view, paint.size, paint.scale);
             frame.background = paint.background.as_deref();
+            frame.top = &paint.outlines;
             canvas.prepare(encoder, &frame);
         }
         Vec::new()
@@ -85,9 +98,18 @@ impl egui_wgpu::CallbackTrait for BoardCallback {
     }
 }
 
+/// A drag that never moves is a slow click: egui stops calling it a click
+/// when the button is held long enough.
 enum Drag {
-    Pan { last: egui::Pos2 },
-    Items { last: egui::Pos2, moved: bool },
+    Pan {
+        last: egui::Pos2,
+        click: bool,
+    },
+    Items {
+        id: u64,
+        last: egui::Pos2,
+        moved: bool,
+    },
 }
 
 pub struct BoardWidget {
@@ -112,6 +134,7 @@ impl BoardWidget {
                 size: [1, 1],
                 scale: 1.,
                 background: None,
+                outlines: Vec::new(),
             })),
             assets: None,
             drag: None,
@@ -158,20 +181,6 @@ impl BoardWidget {
                 Options::default(),
             ));
         }
-        if let Some(canvas) = lock(&self.canvas).as_mut() {
-            canvas.set_items(source.items());
-        }
-        {
-            let mut paint = lock(&self.paint);
-            paint.view = source.view();
-            paint.size = [
-                (size[0] as f32 * scale).round().max(1.) as u32,
-                (size[1] as f32 * scale).round().max(1.) as u32,
-            ];
-            paint.scale = scale;
-            paint.background = source.background();
-        }
-
         let response = ui.allocate_response(rect.size(), egui::Sense::click_and_drag());
         let to_world = |view: View, pos: egui::Pos2| {
             view.world(
@@ -199,74 +208,105 @@ impl BoardWidget {
             source.set_view(view);
         }
 
-        if response.drag_started() {
-            let pos = response.interact_pointer_pos().unwrap_or_default();
-            let middle = response.dragged_by(egui::PointerButton::Middle)
-                || response.dragged_by(egui::PointerButton::Secondary);
-            let hit_id = (!middle)
-                .then(|| hit(source, to_world(source.view(), pos)))
-                .flatten();
-            match hit_id {
-                Some(id) => {
-                    source.select(Some(id), ui.input(|i| i.modifiers.shift));
-                    source.begin_drag();
-                    self.drag = Some(Drag::Items {
-                        last: pos,
-                        moved: false,
-                    });
-                }
-                None => {
-                    self.drag = Some(Drag::Pan { last: pos });
-                }
-            }
+        let shift = ui.input(|i| i.modifiers.shift);
+        let under = |source: &dyn BoardSource, pos| hit(source, to_world(source.view(), pos));
+        if response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let id = under(source, pos);
+            click(source, id, shift);
         }
-        if response.dragged() {
-            let pos = response.interact_pointer_pos().unwrap_or_default();
+        if response.drag_started()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            // Where the button went down: by now the pointer has moved off it.
+            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
+            let other = response.dragged_by(egui::PointerButton::Middle)
+                || response.dragged_by(egui::PointerButton::Secondary);
+            self.drag = Some(match (!other).then(|| under(source, origin)).flatten() {
+                Some(id) => Drag::Items {
+                    id,
+                    last: origin,
+                    moved: false,
+                },
+                None => Drag::Pan {
+                    last: origin,
+                    click: !other,
+                },
+            });
+        }
+        if (response.dragged() || response.drag_stopped())
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let zoom = source.view().zoom;
             match &mut self.drag {
-                Some(Drag::Items { last, moved }) => {
-                    let zoom = source.view().zoom;
-                    let d = [
+                Some(Drag::Items { id, last, moved }) if pos != *last => {
+                    if !*moved {
+                        // A selected item brings the rest of the selection along.
+                        if !source.selection().contains(id) {
+                            source.select(Some(*id), shift);
+                        }
+                        source.begin_drag();
+                        *moved = true;
+                    }
+                    source.drag_items(
                         f64::from(pos.x - last.x) / zoom,
                         f64::from(pos.y - last.y) / zoom,
-                    ];
-                    if d != [0., 0.] {
-                        *moved = true;
-                        source.drag_items(d[0], d[1]);
-                        *last = pos;
-                    }
+                    );
+                    *last = pos;
                 }
-                Some(Drag::Pan { last }) => {
-                    let zoom = source.view().zoom;
+                Some(Drag::Pan { last, click }) if pos != *last => {
                     let mut view = source.view();
                     view.center[0] -= f64::from(pos.x - last.x) / zoom;
                     view.center[1] -= f64::from(pos.y - last.y) / zoom;
                     source.set_view(view);
                     *last = pos;
+                    *click = false;
                 }
-                None => {}
+                _ => {}
             }
         }
         if response.drag_stopped() {
             match self.drag.take() {
-                Some(Drag::Items { moved, .. }) => source.end_drag(moved),
+                Some(Drag::Items { moved: true, .. }) => source.end_drag(true),
+                Some(Drag::Items { id, .. }) => click(source, Some(id), shift),
+                Some(Drag::Pan { click: true, .. }) => click(source, None, shift),
                 Some(Drag::Pan { .. }) => source.on_view_settled(),
                 None => {}
             }
         }
+        // With Shift, two quick clicks only toggle twice.
         if response.double_clicked()
+            && !shift
             && let Some(pos) = response.interact_pointer_pos()
         {
-            match hit(source, to_world(source.view(), pos)) {
+            match under(source, pos) {
                 Some(id) => source.focus_item(id),
                 None => source.fit(),
             }
             source.on_view_settled();
         }
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if matches!(self.drag, Some(Drag::Items { .. })) {
+            if matches!(self.drag, Some(Drag::Items { moved: true, .. })) {
                 source.end_drag(false);
             }
             self.drag = None;
+        }
+
+        // After the gestures, so that this frame already shows what they did.
+        if let Some(canvas) = lock(&self.canvas).as_mut() {
+            canvas.set_items(source.items());
+        }
+        {
+            let mut paint = lock(&self.paint);
+            paint.view = source.view();
+            paint.size = [
+                (size[0] as f32 * scale).round().max(1.) as u32,
+                (size[1] as f32 * scale).round().max(1.) as u32,
+            ];
+            paint.scale = scale;
+            paint.background = source.background();
+            outlines(source, &mut paint.outlines);
         }
 
         ui.painter().add(egui::epaint::Shape::Callback(
@@ -286,17 +326,50 @@ impl BoardWidget {
     }
 }
 
+/// Shift on empty board keeps the selection, so that a near miss while
+/// building one does not lose it.
+fn click(source: &mut dyn BoardSource, id: Option<u64>, shift: bool) {
+    if id.is_some() || !shift {
+        source.select(id, shift);
+    }
+}
+
+/// The topmost item at a board point. Lines and drawn frames are hit on the
+/// line, so that what a frame surrounds stays reachable.
 fn hit(source: &dyn BoardSource, world: [f64; 2]) -> Option<u64> {
-    source.items().iter().rev().find_map(|item| {
-        if item.hidden {
-            return None;
-        }
-        let [cx, cy] = item.center();
-        let (sin, cos) = item.rot.to_radians().sin_cos();
-        let dx = world[0] - cx;
-        let dy = world[1] - cy;
-        let local = [dx * cos + dy * sin, -dx * sin + dy * cos];
-        let [_, _, w, h] = item.bounds;
-        (local[0].abs() <= w / 2. && local[1].abs() <= h / 2.).then_some(item.id)
-    })
+    let near = 5. / source.view().zoom;
+    source
+        .items()
+        .iter()
+        .rev()
+        .find(|item| !item.hidden && item.hit(world, near))
+        .map(|item| item.id)
+}
+
+/// A frame around each selected item, turned with it and as thick at any zoom.
+fn outlines(source: &dyn BoardSource, out: &mut Vec<Item>) {
+    out.clear();
+    if source.selection().is_empty() {
+        return;
+    }
+    let zoom = source.view().zoom;
+    let selected: HashSet<u64> = source.selection().iter().copied().collect();
+    let chosen = source
+        .items()
+        .iter()
+        .filter(|i| !i.hidden && selected.contains(&i.id));
+    out.extend(chosen.map(|item| {
+        // Lines are painted half their width beyond their bounds.
+        let ink = if item.is_path() || matches!(item.shape, Shape::Rect) {
+            item.size / 2.
+        } else {
+            0.
+        };
+        let pad = GAP / zoom + ink;
+        let [x, y, w, h] = item.bounds;
+        let around = [x - pad, y - pad, w + 2. * pad, h + 2. * pad];
+        let mut outline = Item::new(item.id, Shape::Rect, around, CORAL, OUTLINE / zoom);
+        outline.rot = item.rot;
+        outline
+    }));
 }

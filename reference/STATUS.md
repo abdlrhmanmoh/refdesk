@@ -2,6 +2,11 @@
 
 Plan and rules: `/ARCHITECTURE.md`, `reference/WORKERS.md`. The GTK editor still builds from `main`, not from here.
 
+**When this replaces `main`:** only once every feature of the GTK editor on `main` is ported here and
+works, checked by hand on a real desktop. Until then `main` stays the GTK app and this branch is not
+merged into it. Order of work: solid basics first (no lost work, no freezes, clear errors, tests), then
+the missing GTK features, then anything the GTK editor never had (video, 3D, figures, cutout, web).
+
 **Merged here and tested:** `refdesk-core` (incl. v2 geometry), `refdesk-mcp`, `refdesk-figure`,
 `refdesk-cutout`, `refdesk-pur`, `refdesk-text`, `refdesk-render`, `refdesk-canvas`,
 `refdesk-engine`. `cargo xtask layers` and `cargo xtask wasm` guard the tiers and the
@@ -31,13 +36,10 @@ Window lacks pen/note/comment editing (MCP ops can create notes, strokes, shapes
 The window has no always-on-top, clipboard, export or Save as, and does not keep earlier versions.
 
 **Known problems (from reading the code; window ones not seen on a desktop):**
-- A click does not select (only a drag or double-click) and the selection is not drawn.
-- MCP edits do not request a repaint. Saves and imports run on the window thread.
+- Saves and imports run on the window thread.
 - Drops do not work on Wayland (winit has no file drop there).
-- `board.json` paths do not open; `--import`, drops and `build` do not take folders (`build` is flat).
-- `refdesk MISSING.refdesk` opens the window on a new folder of that name.
-- No project lock, although `FORMAT.md` describes one.
-- `board_say` messages are never cleared, so `board_watch` then returns at once.
+- `--import`, drops and `build` do not take folders (`build` is flat).
+- `board_watch` misses changes made between calls, and every selection click wakes it.
 - `examples/study.py` expects five tools; `examples/stress.py` expects `build` to recurse.
 
 **Then**

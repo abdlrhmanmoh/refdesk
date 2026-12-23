@@ -2,6 +2,7 @@
 //! pixels and knows nothing of a window.
 use crate::{
     archive::{Package, Storage},
+    lock::{self, Lock},
     platform,
     versions::{self, Version, Versions},
 };
@@ -13,7 +14,7 @@ use std::{
     cell::OnceCell,
     collections::HashSet,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -53,16 +54,45 @@ pub struct Board {
     kept: Option<Instant>,
     /// Where the damaged original was copied before the first save over it.
     rescued: OnceCell<PathBuf>,
+    /// Held by editors of a board on disk, and by their save thread.
+    lock: Option<Lock>,
+    read_only: bool,
 }
 
 impl Board {
-    /// Opens a `.refdesk` file or a project folder. Damaged items are left out
-    /// and counted in `lost`; the file is copied aside before it is replaced.
+    /// Opens a `.refdesk` file or a project folder to edit it, creating the
+    /// folder if there is nothing there. No other process can edit it as long as
+    /// the board lives. Damaged items are left out and counted in `lost`; the
+    /// file is copied aside before it is replaced.
     pub fn open(root: PathBuf) -> Result<Self> {
+        if !root.is_file() {
+            fs::create_dir_all(&root)?;
+        }
+        Self::open_locked(lock::project(&root)?)
+    }
+
+    /// `open` for a caller that took the lock first, to create the project.
+    pub fn open_locked(lock: Lock) -> Result<Self> {
+        let root = lock.path();
+        if !root.is_file() {
+            fs::create_dir_all(root.join("images"))?;
+        }
+        let mut board = Self::load(root.to_owned(), false)?;
+        board.lock = Some(lock);
+        Ok(board)
+    }
+
+    /// The last save of an existing project, also while someone else edits it.
+    /// Nothing is written to it, and saving this board fails.
+    pub fn open_read_only(root: &Path) -> Result<Self> {
+        ensure!(root.try_exists()?, "No board at {}", root.display());
+        Self::load(lock::target(root)?, true)
+    }
+
+    fn load(root: PathBuf, read_only: bool) -> Result<Self> {
         let (storage, doc, lost) = if root.is_file() {
             Package::open(root)?
         } else {
-            fs::create_dir_all(root.join("images"))?;
             let file = root.join("board.json");
             let (doc, lost, stamp) = if file.try_exists()? {
                 let mut input = fs::File::open(file)?;
@@ -75,11 +105,12 @@ impl Board {
             } else {
                 (Document::empty(), 0, None)
             };
-            let storage = Storage::Folder(root, Arc::new(Mutex::new(stamp)));
+            let storage = Storage::Folder(root, Arc::new(Mutex::new(stamp)), read_only);
             (storage, doc, lost)
         };
         let mut board = Self::from_document(storage, doc);
         board.lost = lost;
+        board.read_only = read_only;
         Ok(board)
     }
 
@@ -99,6 +130,8 @@ impl Board {
             versions: None,
             kept: None,
             rescued: OnceCell::new(),
+            lock: None,
+            read_only: false,
         }
     }
 

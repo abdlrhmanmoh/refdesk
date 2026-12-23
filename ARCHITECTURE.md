@@ -47,8 +47,7 @@ thumbnails in OPFS.
 ## Rules
 
 These are what the code should do. The window does not meet all of them yet: it saves, imports dropped
-files and opens boards on the window thread, it holds the board lock that MCP calls also need, and an MCP
-edit does not ask it to repaint.
+files and opens boards on the window thread, and it holds the board mutex that MCP calls also need.
 
 - **The document is a shared snapshot.** `Document.items` is an `Arc<Vec<Item>>`. The writer, renderers and MCP workers
   take a clone and never block the window. Compare with `Arc::ptr_eq` before doing per-item work.

@@ -50,7 +50,9 @@ pub fn files_of<'a>(items: impl IntoIterator<Item = &'a Item>) -> Files {
 /// An open project's files. Cloning is cheap and clones may be used by workers.
 #[derive(Clone)]
 pub enum Storage {
-    Folder(PathBuf, Arc<Mutex<Option<Stamp>>>),
+    /// The folder, what `board.json` was when last seen, and whether the board
+    /// was opened read-only.
+    Folder(PathBuf, Arc<Mutex<Option<Stamp>>>, bool),
     Packed(Arc<Package>),
 }
 
@@ -76,16 +78,24 @@ fn poster_name(id: u64) -> String {
 impl Storage {
     pub fn path(&self) -> &Path {
         match self {
-            Self::Folder(dir, _) => dir,
+            Self::Folder(dir, ..) => dir,
             Self::Packed(p) => &p.path,
         }
     }
     /// Only fresh imports are staged here. Existing members are never unpacked.
     pub fn staging(&self) -> &Path {
         match self {
-            Self::Folder(dir, _) => dir,
+            Self::Folder(dir, ..) => dir,
             Self::Packed(p) => p.stage.path(),
         }
+    }
+    /// A packed board stages files outside the project, a folder inside it.
+    fn writable(&self) -> Result<()> {
+        ensure!(
+            !matches!(self, Self::Folder(.., true)),
+            "This board was opened read-only"
+        );
+        Ok(())
     }
     fn file(&self, kind: AssetKind, key: &str) -> PathBuf {
         self.staging().join(kind.folder()).join(key)
@@ -122,6 +132,7 @@ impl Storage {
     pub fn put(&self, kind: AssetKind, key: &str, bytes: &[u8]) -> Result<()> {
         ensure!(kind.valid(key), "invalid asset name");
         ensure!(bytes.len() as u64 <= limit(kind), "file is too large");
+        self.writable()?;
         let path = self.file(kind, key);
         fs::create_dir_all(path.parent().context("invalid staging path")?)?;
         let mut out = File::create_new(&path)?;
@@ -134,6 +145,9 @@ impl Storage {
 
     /// Forget a file that was staged for an edit which did not happen.
     pub(crate) fn discard(&self, kind: AssetKind, key: &str) {
+        if self.writable().is_err() {
+            return;
+        }
         let _ = fs::remove_file(self.file(kind, key));
         let _ = fs::remove_file(self.preview_file(key));
     }
@@ -142,6 +156,7 @@ impl Storage {
     /// board; a replaced one only on the next manual save or compaction.
     pub fn set_poster(&self, id: u64, png: &[u8]) -> Result<()> {
         ensure!(png.len() as u64 <= MAX_POSTER, "poster is too large");
+        self.writable()?;
         let path = self.poster_file(id);
         fs::create_dir_all(path.parent().context("invalid staging path")?)?;
         let mut out = platform::temp_beside(&path)?;

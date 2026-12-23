@@ -3,15 +3,15 @@
 //! server attached. Pen/note/comment editing is not in the window yet;
 //! those items arrive through MCP ops.
 
-use crate::host::BoardHost;
+use crate::host::{BoardHost, Waking};
 use crate::open_board;
 use refdesk_core::{Assets, Item, Pt, View};
 use refdesk_engine::{assets, board::Board, data_dir};
 use refdesk_ui::{BoardSource, BoardWidget, Surface};
 use std::{
     collections::HashSet,
-    path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -48,15 +48,11 @@ impl BoardSource for EngineSource<'_> {
     fn selection(&self) -> &[u64] {
         &self.board.selection
     }
-    fn select(&mut self, id: Option<u64>, extend: bool) {
+    fn select(&mut self, id: Option<u64>, toggle: bool) {
         match id {
             None => self.board.selection.clear(),
-            Some(id) if extend => {
-                if !self.board.selection.contains(&id) {
-                    self.board.selection.push(id);
-                }
-            }
-            Some(id) => self.board.selection = vec![id],
+            Some(id) if toggle => self.board.toggle(id),
+            Some(id) => self.board.select(&[id], false),
         }
     }
     fn begin_drag(&mut self) {
@@ -66,8 +62,7 @@ impl BoardSource for EngineSource<'_> {
         let selected: HashSet<u64> = self.board.selection.iter().copied().collect();
         for item in self.board.doc.items_mut() {
             if selected.contains(&item.id) {
-                item.bounds[0] += dx;
-                item.bounds[1] += dy;
+                item.move_by(dx, dy);
             }
         }
     }
@@ -102,21 +97,35 @@ pub struct BoardApp {
     widget: BoardWidget,
     assets: Arc<dyn Assets>,
     error: Option<String>,
+    /// Known from the first frame on; the MCP server wakes the window with it.
+    window: Arc<OnceLock<egui::Context>>,
     _server: Option<refdesk_mcp::Server>,
 }
 
 impl BoardApp {
     pub fn new(board: Board) -> Self {
+        Self::with_socket(board, &data_dir().join("ipc").join("live.sock"))
+    }
+
+    fn with_socket(board: Board, socket: &Path) -> Self {
         let assets: Arc<dyn Assets> = Arc::new(board.storage.clone());
         let say = Arc::new(Mutex::new(String::new()));
         let shared = Arc::new(Mutex::new(board));
-        let host = Arc::new(BoardHost {
-            board: shared.clone(),
-            say: say.clone(),
+        let window = Arc::new(OnceLock::<egui::Context>::new());
+        let ctx = window.clone();
+        let host = Arc::new(Waking {
+            host: BoardHost {
+                board: shared.clone(),
+                say: say.clone(),
+            },
+            wake: Box::new(move || {
+                if let Some(ctx) = ctx.get() {
+                    ctx.request_repaint();
+                }
+            }),
         });
         let mut server = refdesk_mcp::Server::new(host);
-        let socket = data_dir().join("ipc").join("live.sock");
-        if let Err(e) = server.listen_socket(&socket) {
+        if let Err(e) = server.listen_socket(socket) {
             eprintln!("MCP socket: {e:#}");
         }
         Self {
@@ -125,11 +134,17 @@ impl BoardApp {
             widget: BoardWidget::new(),
             assets,
             error: None,
+            window,
             _server: Some(server),
         }
     }
 
     fn reopen(&mut self, path: PathBuf) {
+        // This window already holds the lock of its own board.
+        if refdesk_engine::platform::canonical(&path).is_ok_and(|p| p == lock(&self.board).root) {
+            self.error = None;
+            return;
+        }
         match open_board(&path) {
             Ok(fresh) => {
                 self.assets = Arc::new(fresh.storage.clone());
@@ -143,6 +158,8 @@ impl BoardApp {
 
 impl eframe::App for BoardApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // Before the board is read, so no edit falls between the two unseen.
+        self.window.get_or_init(|| ui.ctx().clone());
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("Open…").clicked()
@@ -240,7 +257,8 @@ impl eframe::App for BoardApp {
                 } else if delete && !board.selection.is_empty() {
                     let selected: HashSet<u64> = board.selection.iter().copied().collect();
                     board.change(|items| {
-                        items.retain(|it| !selected.contains(&it.id));
+                        // A hidden item cannot be seen to be selected.
+                        items.retain(|it| it.hidden || !selected.contains(&it.id));
                         Ok(())
                     })?;
                 } else if save {
@@ -274,5 +292,273 @@ impl eframe::App for BoardApp {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Modifiers, PointerButton, Pos2, pos2, vec2};
+    use egui_kittest::Harness;
+    use refdesk_core::Shape;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct State {
+        board: Board,
+        widget: BoardWidget,
+        rect: egui::Rect,
+        _dir: tempfile::TempDir,
+    }
+
+    fn note(id: u64, bounds: [f64; 4]) -> Item {
+        let shape = Shape::Note {
+            text: "a".into(),
+            min_height: None,
+        };
+        Item::new(id, shape, bounds, "#ffe4a1", 16.)
+    }
+    /// Two notes overlapping at the right of the first, and a level line.
+    fn board() -> (Board, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut board = Board::open(dir.path().to_owned()).unwrap();
+        let line = Shape::Stroke {
+            points: vec![[-200., 200.], [200., 200.]],
+            pressure: vec![],
+        };
+        board
+            .change(|items| {
+                items.push(note(1, [-300., -100., 200., 100.]));
+                items.push(note(2, [-140., -100., 200., 100.]));
+                items.push(Item::path(3, line, "#ffffff", 4.));
+                Ok(())
+            })
+            .unwrap();
+        board.doc.view = View {
+            center: [0., 0.],
+            zoom: 0.5,
+        };
+        (board, dir)
+    }
+
+    /// The window's board area on the engine board, without the panels.
+    fn harness() -> Harness<'static, State> {
+        let (board, dir) = board();
+        let assets: Arc<dyn Assets> = Arc::new(board.storage.clone());
+        let state = State {
+            board,
+            widget: BoardWidget::new(),
+            rect: egui::Rect::NOTHING,
+            _dir: dir,
+        };
+        let mut h = Harness::builder()
+            .with_size(vec2(800., 600.))
+            .build_ui_state(
+                move |ui, state: &mut State| {
+                    state.rect = ui.available_rect_before_wrap();
+                    let mut error = None;
+                    let mut source = EngineSource {
+                        board: &mut state.board,
+                        error: &mut error,
+                    };
+                    state.widget.show(ui, &mut source, None, assets.clone());
+                    assert_eq!(error, None);
+                },
+                state,
+            );
+        h.run();
+        h
+    }
+
+    fn screen(h: &Harness<State>, x: f64, y: f64) -> Pos2 {
+        let view = h.state().board.doc.view;
+        let c = h.state().rect.center();
+        pos2(
+            c.x + ((x - view.center[0]) * view.zoom) as f32,
+            c.y + ((y - view.center[1]) * view.zoom) as f32,
+        )
+    }
+    fn button(h: &mut Harness<State>, at: Pos2, pressed: bool, modifiers: Modifiers) {
+        h.event_modifiers(
+            egui::Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            },
+            modifiers,
+        );
+    }
+    fn click_with(h: &mut Harness<State>, x: f64, y: f64, modifiers: Modifiers) {
+        let at = screen(h, x, y);
+        h.hover_at(at);
+        h.run();
+        button(h, at, true, modifiers);
+        button(h, at, false, modifiers);
+        h.run();
+    }
+    fn click(h: &mut Harness<State>, x: f64, y: f64) {
+        click_with(h, x, y, Modifiers::NONE);
+    }
+    fn shift_click(h: &mut Harness<State>, x: f64, y: f64) {
+        click_with(h, x, y, Modifiers::SHIFT);
+    }
+    /// Held too long for egui to call it a click.
+    fn slow_click(h: &mut Harness<State>, x: f64, y: f64) {
+        let at = screen(h, x, y);
+        h.hover_at(at);
+        h.run();
+        button(h, at, true, Modifiers::NONE);
+        h.run_steps(8);
+        button(h, at, false, Modifiers::NONE);
+        h.run();
+    }
+    /// Drag by screen pixels.
+    fn drag(h: &mut Harness<State>, x: f64, y: f64, by: egui::Vec2) {
+        let from = screen(h, x, y);
+        h.hover_at(from);
+        h.run();
+        button(h, from, true, Modifiers::NONE);
+        h.hover_at(from + by * 0.5);
+        h.hover_at(from + by);
+        button(h, from + by, false, Modifiers::NONE);
+        h.run();
+    }
+    fn selection(h: &Harness<State>) -> Vec<u64> {
+        let mut ids = h.state().board.selection.clone();
+        ids.sort_unstable();
+        ids
+    }
+    fn corner(h: &Harness<State>, id: u64) -> [f64; 2] {
+        let [x, y, ..] = h.state().board.get(id).unwrap().bounds;
+        [x, y]
+    }
+    fn near(a: [f64; 2], b: [f64; 2]) -> bool {
+        (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01
+    }
+
+    #[test]
+    fn click_shift_click_and_empty_click_choose_items() {
+        let mut h = harness();
+        let revision = h.state().board.doc.revision;
+        click(&mut h, -250., -50.);
+        assert_eq!(selection(&h), [1]);
+        // Where the notes overlap, the one on top.
+        click(&mut h, -120., -50.);
+        assert_eq!(selection(&h), [2]);
+        shift_click(&mut h, -250., -50.);
+        assert_eq!(selection(&h), [1, 2]);
+        // A level line has no height, but can be clicked on.
+        shift_click(&mut h, 0., 204.);
+        assert_eq!(selection(&h), [1, 2, 3]);
+        shift_click(&mut h, -250., -50.);
+        assert_eq!(selection(&h), [2, 3]);
+        shift_click(&mut h, 300., -200.);
+        assert_eq!(selection(&h), [2, 3], "a shifted miss keeps the selection");
+        click(&mut h, 300., -200.);
+        assert_eq!(selection(&h), [0u64; 0]);
+        slow_click(&mut h, -250., -50.);
+        assert_eq!(selection(&h), [1]);
+        slow_click(&mut h, 300., -200.);
+        assert_eq!(selection(&h), [0u64; 0]);
+        assert_eq!(h.state().board.doc.revision, revision, "not an edit");
+    }
+
+    #[test]
+    fn dragging_a_selected_item_moves_the_whole_selection() {
+        let mut h = harness();
+        click(&mut h, -250., -50.);
+        shift_click(&mut h, 0., 200.);
+        let revision = h.state().board.doc.revision;
+        drag(&mut h, -250., -50., vec2(60., 40.));
+        // At half zoom, twice as far on the board.
+        assert!(near(corner(&h, 1), [-180., -20.]), "{:?}", corner(&h, 1));
+        assert!(near(corner(&h, 2), [-140., -100.]));
+        let Shape::Stroke { points, .. } = &h.state().board.get(3).unwrap().shape else {
+            unreachable!()
+        };
+        assert!(near(points[0], [-80., 280.]), "{points:?}");
+        assert_eq!(selection(&h), [1, 3]);
+        assert_eq!(h.state().board.doc.revision, revision + 1);
+        h.state_mut().board.history(false).unwrap();
+        assert!(near(corner(&h, 1), [-300., -100.]));
+        assert!(near(corner(&h, 3), [-200., 200.]));
+
+        // An item outside the selection is taken alone.
+        drag(&mut h, 40., -50., vec2(30., 0.));
+        assert_eq!(selection(&h), [2]);
+        assert!(near(corner(&h, 2), [-80., -100.]), "{:?}", corner(&h, 2));
+        assert!(near(corner(&h, 1), [-300., -100.]));
+
+        // A click without a drag narrows a larger selection to the one item.
+        shift_click(&mut h, -250., -50.);
+        click(&mut h, -250., -50.);
+        assert_eq!(selection(&h), [1]);
+    }
+
+    /// The whole window, with its server on a socket of its own.
+    fn app(board: Board, socket: &Path) -> Harness<'static, BoardApp> {
+        let mut h = Harness::builder().build_eframe(|_| BoardApp::with_socket(board, socket));
+        h.run();
+        h
+    }
+
+    #[test]
+    fn an_edit_over_the_live_socket_asks_for_a_repaint() {
+        let (board, dir) = board();
+        let socket = dir.path().join("live.sock");
+        let mut h = app(board, &socket);
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        h.ctx.set_request_repaint_callback(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut repaints = |tool: &str, args| {
+            // Draw what is pending: egui reports only the first of several requests.
+            h.run();
+            asked.store(0, Ordering::SeqCst);
+            refdesk_mcp::call(&socket, tool, args).unwrap();
+            // The wake-up follows the edit on the server's thread, maybe after
+            // the answer has already been read.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            asked.load(Ordering::SeqCst) > 0
+        };
+        assert!(!repaints("board_read", json!({})));
+        let op = json!({"op": "note", "x": 0, "y": 0, "text": "hi"});
+        assert!(repaints("board_edit", json!({"ops": [op]})), "board");
+        assert!(repaints("board_focus", json!({"id": 1})), "selection");
+        assert!(!repaints("board_focus", json!({"id": 1})), "no change");
+        let region = json!({"region": [0, 0, 50, 50]});
+        assert!(repaints("board_focus", region), "camera");
+        assert!(repaints("board_say", json!({"text": "done"})), "message");
+        assert!(repaints("board_history", json!({"direction": "undo"})));
+    }
+
+    #[test]
+    fn choosing_the_open_board_again_keeps_it_and_its_undo() {
+        let (board, dir) = board();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        h.state_mut().reopen(dir.path().to_owned());
+        assert_eq!(h.state().error, None);
+        assert!(lock(&h.state().board).can_undo());
+    }
+
+    #[test]
+    fn delete_leaves_hidden_items_alone() {
+        let (mut board, dir) = board();
+        board
+            .change(|items| {
+                items[1].hidden = true;
+                Ok(())
+            })
+            .unwrap();
+        board.selection = vec![1, 2];
+        let socket = dir.path().join("live.sock");
+        let mut h = app(board, &socket);
+        h.key_press(egui::Key::Delete);
+        h.run();
+        let board = lock(&h.state().board);
+        let left: Vec<u64> = board.doc.items.iter().map(|i| i.id).collect();
+        assert_eq!(left, [2, 3]);
     }
 }

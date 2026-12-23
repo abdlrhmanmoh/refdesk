@@ -38,7 +38,40 @@ impl Host for BoardHost {
     }
 }
 
+/// The window's host: the same calls, followed by a wake-up when one changed
+/// something the window shows. The window sleeps until then.
+pub struct Waking {
+    pub host: BoardHost,
+    pub wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Host for Waking {
+    fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
+        // A watch changes nothing, but others may while it waits.
+        if tool == "board_watch" {
+            return self.host.call(agent, tool, args, stop);
+        }
+        let before = self.host.shown();
+        // A failed call may still have left a message, so compare either way.
+        let reply = self.host.call(agent, tool, args, stop);
+        if self.host.shown() != before {
+            (self.wake)();
+        }
+        reply
+    }
+}
+
 impl BoardHost {
+    /// Revision (items and background), selection, camera and message.
+    fn shown(&self) -> (u64, Vec<u64>, [f64; 3], String) {
+        let board = lock(&self.board);
+        let view = board.doc.view;
+        let camera = [view.center[0], view.center[1], view.zoom];
+        let (revision, selection) = (board.doc.revision, board.selection.clone());
+        drop(board);
+        (revision, selection, camera, lock(&self.say).clone())
+    }
+
     fn watch(&self, args: Value, stop: &Stop) -> Reply {
         let secs = args["seconds"].as_u64().unwrap_or(25).clamp(1, 50);
         let deadline = Instant::now() + Duration::from_secs(secs);
@@ -50,19 +83,15 @@ impl BoardHost {
             if stop.is_set() {
                 return Reply::json(&json!({"changed": false, "stopped": true}));
             }
-            let said = lock(&self.say).clone();
+            // Only the person's doings count: `say` is what an AI told them.
             let changed = {
                 let board = lock(&self.board);
                 board.doc.revision != seen.0 || board.selection != seen.1
             };
-            if changed || !said.is_empty() {
+            if changed {
                 let mut board = lock(&self.board);
-                let mut reply = handle(&mut board, &self.say, "", "board_view", &json!({}))
+                return handle(&mut board, &self.say, "", "board_view", &json!({}))
                     .unwrap_or_else(|_| Reply::text("the board changed"));
-                if !said.is_empty() {
-                    reply.text.push(said);
-                }
-                return reply;
             }
             if Instant::now() >= deadline {
                 return Reply::json(&json!({"changed": false}));
@@ -101,10 +130,6 @@ pub fn handle(
                 if let Some(items) = state["items"].as_array_mut() {
                     items.retain(|it| ids.iter().any(|id| id.as_u64() == it["id"].as_u64()));
                 }
-            }
-            let said = lock(say).clone();
-            if !said.is_empty() {
-                state["message"] = json!(said);
             }
             Ok(Reply::json(&state))
         }
@@ -268,5 +293,44 @@ fn sniff_name(bytes: &[u8]) -> &'static str {
         "image.webp"
     } else {
         "image.jpg"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_to_the_person_is_not_news_for_board_watch() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = BoardHost {
+            board: Arc::new(Mutex::new(Board::open(dir.path().to_owned()).unwrap())),
+            say: Arc::default(),
+        };
+        let agent = Agent {
+            id: "test".into(),
+            name: "Test".into(),
+        };
+        let call = |tool: &str, args| host.call(&agent, tool, args, &Stop::default()).unwrap();
+        call("board_say", json!({"text": "Is this what you meant?"}));
+        let started = Instant::now();
+        let reply = call("board_watch", json!({"seconds": 1}));
+        assert_eq!(reply.text, [r#"{"changed":false}"#]);
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert_eq!(*lock(&host.say), "Is this what you meant?", "still shown");
+        // Nor is it passed off as a message from the person.
+        let state: Value = serde_json::from_str(&call("board_read", json!({})).text[0]).unwrap();
+        assert!(state.get("message").is_none());
+
+        // What the person does still ends the wait.
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                lock(&host.board).selection = vec![7];
+            });
+            let reply = call("board_watch", json!({"seconds": 10}));
+            assert_eq!(reply.pictures.len(), 1);
+            assert!(reply.text.iter().all(|t| !t.contains("you meant")));
+        });
     }
 }

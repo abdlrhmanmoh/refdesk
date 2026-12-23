@@ -12,3 +12,8 @@ refdesk-canvas.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
 wgpu.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
+anyhow.workspace = true
+image.workspace = true
