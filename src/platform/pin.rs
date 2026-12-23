@@ -7,6 +7,26 @@ use gtk::prelude::*;
 #[cfg(target_os = "linux")]
 const ABOVE: &str = "_NET_WM_STATE_ABOVE";
 
+// Only bind the two exported GDK functions we need. The high-level 0.10
+// Win32 bindings also link private cursor/screen symbols absent from MSYS2.
+#[cfg(windows)]
+fn window_handle(surface: &gdk::Surface) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use gdk4_win32_sys::{gdk_win32_surface_get_handle, gdk_win32_surface_get_type};
+    use gtk::glib::translate::from_glib;
+    // SAFETY: check the backend type before casting. GTK keeps the surface
+    // alive on the calling thread; neither caller retains the borrowed HWND.
+    unsafe {
+        if !surface
+            .type_()
+            .is_a(from_glib(gdk_win32_surface_get_type()))
+        {
+            return None;
+        }
+        let handle = gdk_win32_surface_get_handle(surface.as_ptr().cast());
+        (handle != 0).then_some(handle as _)
+    }
+}
+
 /// None means the window manager owns this control, or doesn't expose it.
 pub fn active(surface: &gdk::Surface) -> Option<bool> {
     #[cfg(target_os = "linux")]
@@ -59,10 +79,7 @@ pub fn active(surface: &gdk::Surface) -> Option<bool> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::*;
-        let hwnd = surface
-            .downcast_ref::<gdk4_win32::Win32Surface>()?
-            .handle()
-            .0;
+        let hwnd = window_handle(surface)?;
         // SAFETY: GTK owns the mapped window and we are on its UI thread.
         let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
         Some(style as u32 & WS_EX_TOPMOST != 0)
@@ -116,7 +133,7 @@ pub fn set(surface: &gdk::Surface, enabled: bool) -> bool {
 #[cfg(windows)]
 pub fn set(surface: &gdk::Surface, enabled: bool) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let Some(window) = surface.downcast_ref::<gdk4_win32::Win32Surface>() else {
+    let Some(hwnd) = window_handle(surface) else {
         return false;
     };
     let order = if enabled {
@@ -128,7 +145,7 @@ pub fn set(surface: &gdk::Surface, enabled: bool) -> bool {
     // stacking order, not the size, position or keyboard focus.
     unsafe {
         SetWindowPos(
-            window.handle().0,
+            hwnd,
             order,
             0,
             0,

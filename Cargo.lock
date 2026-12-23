@@ -296,19 +296,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gdk4-win32"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a004ec8cbf0daecfc4f00590683dd1e61dd2d6b0b4a130c09340ff82ea59cc63"
-dependencies = [
- "gdk4",
- "gdk4-win32-sys",
- "gio",
- "glib",
- "libc",
-]
-
-[[package]]
 name = "gdk4-win32-sys"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -839,7 +826,7 @@ dependencies = [
  "cairo-rs",
  "crc32fast",
  "dunce",
- "gdk4-win32",
+ "gdk4-win32-sys",
  "gdk4-x11",
  "gtk4",
  "image",
