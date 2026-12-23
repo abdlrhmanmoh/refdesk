@@ -1,6 +1,7 @@
 //! What the window must not do itself. Dialogs and file work run on threads of
 //! their own, which wake the window when they are done.
 
+use super::lock;
 use crate::{convert::LeftOut, dialog, host::Wake};
 use anyhow::Result;
 use refdesk_core::{Item, Pt, document::Document};
@@ -11,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     pin::{Pin, pin},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
@@ -48,6 +49,55 @@ impl<T: Send + 'static> Task<T> {
             Err(mpsc::TryRecvError::Disconnected) => Some(None),
             Err(mpsc::TryRecvError::Empty) => None,
         }
+    }
+
+    /// Block until the work is over; not for the window's thread.
+    pub fn wait(self) -> Option<T> {
+        self.0.recv().ok()
+    }
+}
+
+/// Disconnects when what it stands for is gone; nothing is ever sent.
+type Gone = Option<Arc<Mutex<mpsc::Receiver<()>>>>;
+
+fn until_gone(gone: &Gone) {
+    if let Some(gone) = gone {
+        let _ = lock(gone).recv();
+    }
+}
+
+/// What the window has let go of and may still hold a board's lock: a board
+/// keeps it until dropped, which waits for its save thread, and so does an open
+/// that was given up on. The next open waits for them, so that this window never
+/// takes its own lock for another program's.
+#[derive(Clone, Default)]
+pub struct Releases {
+    /// The latest, which is gone only after all those before it.
+    last: Gone,
+    /// Tells a test that an open has something to wait for.
+    #[cfg(test)]
+    pub held_up: Option<mpsc::Sender<()>>,
+}
+
+impl Releases {
+    /// Run `release` away from the window.
+    pub fn add(&mut self, release: impl FnOnce() + Send + 'static) {
+        let (alive, gone) = mpsc::channel();
+        let before = self.last.replace(Arc::new(Mutex::new(gone)));
+        thread::spawn(move || {
+            release();
+            until_gone(&before);
+            drop(alive);
+        });
+    }
+
+    /// Block until everything added before this clone was made is gone.
+    pub fn wait(&self) {
+        #[cfg(test)]
+        if let (Some(_), Some(test)) = (&self.last, &self.held_up) {
+            let _ = test.send(());
+        }
+        until_gone(&self.last);
     }
 }
 
@@ -149,11 +199,13 @@ pub enum Opened {
 }
 
 /// Open or convert the board at `path`; `current` is the one on screen, whose
-/// lock this window already holds.
-pub fn open(path: &Path, current: &Path, opener: &Opener) -> Opened {
+/// lock this window already holds, and `releases` those it is letting go of.
+pub fn open(path: &Path, current: &Path, releases: &Releases, opener: &Opener) -> Opened {
     if platform::canonical(path).is_ok_and(|p| p == current) {
         return Opened::Already;
     }
+    // All of them: a conversion locks another file than the one chosen.
+    releases.wait();
     let opened = opener(path).and_then(|(mut board, left)| {
         board.background_saves()?;
         Ok((board, left.sentence()))

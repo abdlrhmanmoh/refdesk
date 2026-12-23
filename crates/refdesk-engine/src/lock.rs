@@ -12,11 +12,22 @@ use std::{
     sync::Arc,
 };
 
+/// Unlocked by hand: closing the file frees the lock only once every copy of the
+/// handle is closed, as one in a process being started is for a moment, and
+/// Windows may then free it late.
+struct Held(File);
+impl Drop for Held {
+    fn drop(&mut self) {
+        // Closing frees it too, so a failure here loses nothing.
+        let _ = self.0.unlock();
+    }
+}
+
 /// The right to write one project, held until the last clone is dropped.
 #[derive(Clone)]
 pub struct Lock {
     target: PathBuf,
-    _file: Arc<File>,
+    _file: Arc<Held>,
 }
 impl Lock {
     /// The project: an absolute path with links resolved. Saves go here, so that
@@ -75,7 +86,7 @@ pub fn project(path: &Path) -> Result<Lock> {
             platform::remove_leftovers(&target);
             Ok(Lock {
                 target,
-                _file: Arc::new(file),
+                _file: Arc::new(Held(file)),
             })
         }
         Err(TryLockError::WouldBlock) => Err(anyhow!(
@@ -119,6 +130,17 @@ mod tests {
         drop((second, packed));
         project(&folder)?;
         project(&dir.path().join("new.refdesk"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_lock_is_free_at_once_though_a_copy_of_its_handle_lives() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let held = project(dir.path())?;
+        let copy = held._file.0.try_clone()?;
+        drop(held);
+        project(dir.path())?;
+        drop(copy);
         Ok(())
     }
 

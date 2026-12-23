@@ -34,7 +34,7 @@ mod menu;
 
 use actions::Action;
 use clipboard::Clipboard;
-use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Task, block_on};
+use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Releases, Task, block_on};
 use menu::Menu;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -134,6 +134,8 @@ pub struct BoardApp {
     dialog: Option<(Asked, Task<Vec<PathBuf>>)>,
     /// The name of the board being opened.
     opening: Option<(String, Task<Opened>)>,
+    /// Boards let go of, which the next open has to wait for.
+    releases: Releases,
     /// Tab hides the toolbar and status for a clean look at the board.
     hidden: bool,
     adding: Option<Adding>,
@@ -228,11 +230,6 @@ fn damaged(board: &Board) -> String {
     }
 }
 
-/// Dropping a board removes its staged files and waits for its save thread.
-fn drop_elsewhere(board: Box<Board>) {
-    thread::spawn(move || drop(board));
-}
-
 fn discard_elsewhere(storage: Storage, items: Vec<Item>) {
     if !items.is_empty() {
         thread::spawn(move || assets::discard(&storage, &items));
@@ -304,6 +301,7 @@ impl BoardApp {
             notices,
             dialog: None,
             opening: None,
+            releases: Releases::default(),
             hidden: false,
             adding: None,
             queued: VecDeque::new(),
@@ -374,10 +372,12 @@ impl BoardApp {
         self.error = None;
         let name = name_of(&path);
         let current = lock(&self.board).root.clone();
-        let opener = self.opener.clone();
+        let (opener, releases) = (self.opener.clone(), self.releases.clone());
         self.opening = Some((
             name,
-            Task::start(&self.wake, move || jobs::open(&path, &current, &opener)),
+            Task::start(&self.wake, move || {
+                jobs::open(&path, &current, &releases, &opener)
+            }),
         ));
     }
 
@@ -598,7 +598,8 @@ impl BoardApp {
 
     fn stay(&mut self) {
         if let Some(Leaving::Open(board, _)) = self.leaving.take() {
-            drop_elsewhere(board);
+            // Dropping waits for its save thread.
+            self.releases.add(move || drop(board));
         }
         self.refuse.store(false, Ordering::SeqCst);
     }
@@ -619,7 +620,10 @@ impl BoardApp {
             return;
         }
         if !matches!(self.leaving, Some(Leaving::Close)) {
-            self.opening = None;
+            if let Some((_, task)) = self.opening.take() {
+                // Still at work, and it locks what it opens.
+                self.releases.add(move || drop(task.wait()));
+            }
             self.stay();
             self.start_leaving(Leaving::Close);
         }
@@ -660,7 +664,7 @@ impl BoardApp {
         // Its ids are those of the board being left.
         self.widget.tools.cancel();
         let old = std::mem::replace(&mut *lock(&self.board), *fresh);
-        drop_elsewhere(Box::new(old));
+        self.releases.add(move || drop(old));
         self.refuse.store(false, Ordering::SeqCst);
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
             "Refdesk — {}",

@@ -623,13 +623,123 @@ fn a_board_that_cannot_be_saved_is_not_left_without_asking() {
     assert_eq!(w.items(), 2);
 
     w.h.state_mut().open(next.path().to_owned());
-    w.until("the question", |w| {
+    w.until("the question a second time", |w| {
         w.h.state().leaving.is_some() && !lock(&w.h.state().board).save_pending()
     });
     w.click("Open without saving");
     assert_eq!(w.items(), 0);
     w.h.run();
     assert!(!w.shows("Not saved:"));
+}
+
+impl Open {
+    /// Receives when an open waits for a board the window let go of.
+    fn watch_releases(&mut self) -> mpsc::Receiver<()> {
+        let (held_up, waits) = mpsc::channel();
+        self.h.state_mut().releases.held_up = Some(held_up);
+        waits
+    }
+
+    /// Open `path` while what was let go of is still held, and run frames until
+    /// the open waits for it or, wrongly, answers without.
+    fn open_meanwhile(&mut self, path: PathBuf, waits: &mpsc::Receiver<()>) {
+        self.h.state_mut().open(path);
+        self.until("the wait or an answer", |w| {
+            waits.try_recv().is_ok() || w.h.state().opening.is_none()
+        });
+        for _ in 0..5 {
+            self.step();
+        }
+        assert!(!self.shows("already open"), "refused by its own lock");
+        assert!(self.shows("Opening "), "frames go on while it waits");
+    }
+
+    /// Boards opened from now on keep their lock until the sender is used:
+    /// their save thread, which dropping them waits for, is held.
+    fn hold_opened_boards(&mut self) -> mpsc::Sender<()> {
+        let (go, held) = gate();
+        let held = Arc::new(held);
+        self.h.state_mut().opener = Arc::new(move |path| {
+            let (mut board, left) = crate::open_board_reporting(path)?;
+            board.background_saves()?;
+            let held = held.clone();
+            board.after_save(move |_| held());
+            Ok((board, left))
+        });
+        go
+    }
+}
+
+#[test]
+fn a_board_stayed_away_from_opens_though_it_is_still_closing() {
+    let mut w = Open::new();
+    let next = other();
+    let go = w.hold_opened_boards();
+    let waits = w.watch_releases();
+    let _ = w.change_outside();
+    w.delete(1);
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the question", |w| w.shows("Open without saving"));
+    w.click("Stay on this board");
+
+    w.open_meanwhile(next.path().to_owned(), &waits);
+    drop(go);
+    w.until("the question after waiting", |w| {
+        w.shows("Open without saving")
+    });
+    w.click("Open without saving");
+    assert_eq!(w.items(), 0);
+}
+
+#[test]
+fn the_board_just_left_opens_again_though_it_is_still_closing() {
+    let mut w = Open::new();
+    let (first, next) = (w.root(), other());
+    let waits = w.watch_releases();
+    // Held on the first board's save thread, which dropping it waits for.
+    let go = w.stall_saves();
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the other board", |w| w.items() == 0);
+
+    w.open_meanwhile(first, &waits);
+    drop(go);
+    w.until("the first board again", |w| w.items() == 3);
+
+    // One that someone else has is still refused.
+    let taken = other();
+    let _elsewhere = Board::open(taken.path().to_owned()).unwrap();
+    w.h.state_mut().open(taken.path().to_owned());
+    w.until("the refusal", |w| w.shows("already open"));
+    assert_eq!(w.items(), 3);
+}
+
+#[test]
+fn a_board_opens_though_an_open_given_up_on_still_has_it() {
+    let mut w = Open::new();
+    let next = other();
+    let waits = w.watch_releases();
+    let (go, held) = gate();
+    let (locked, has_lock) = mpsc::channel();
+    w.h.state_mut().opener = Arc::new(move |path| {
+        let opened = crate::open_board_reporting(path)?;
+        let _ = locked.send(());
+        held();
+        Ok(opened)
+    });
+    let _ = w.change_outside();
+    w.delete(1);
+    w.h.state_mut().open(next.path().to_owned());
+    has_lock.recv_timeout(PATIENCE).unwrap();
+    // Closing gives the open up, and the failed save keeps the window.
+    w.ask_to_close();
+    w.settled();
+    w.click("Keep the window open");
+
+    w.open_meanwhile(next.path().to_owned(), &waits);
+    drop(go);
+    w.until("the question", |w| w.shows("Open without saving"));
+    w.click("Open without saving");
+    assert_eq!(w.items(), 0);
 }
 
 #[test]
