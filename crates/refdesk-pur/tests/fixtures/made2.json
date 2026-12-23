@@ -1,0 +1,183 @@
+{
+ "items": [
+  {
+   "kind": "image",
+   "asset": "a0.png",
+   "name": "image",
+   "pixels": [
+    5,
+    7
+   ],
+   "turns": 0,
+   "mirror": false,
+   "color": "#ffe4a1",
+   "size": 1,
+   "bounds": [
+    333.2757535547108,
+    298.4875846816519,
+    3.125,
+    4.374999999999999
+   ],
+   "rot": 60,
+   "group": 900000,
+   "id": 1
+  },
+  {
+   "kind": "image",
+   "asset": "a1.png",
+   "name": "tall one.png",
+   "pixels": [
+    20,
+    90
+   ],
+   "turns": 2,
+   "mirror": true,
+   "color": "#ffe4a1",
+   "size": 1,
+   "bounds": [
+    882.6862915010151,
+    -139.89949493661166,
+    12,
+    60
+   ],
+   "rot": 135,
+   "crop": [
+    0.25,
+    1.1102230246251565e-16,
+    0.6,
+    0.6666666666666666
+   ],
+   "id": 2
+  },
+  {
+   "kind": "image",
+   "asset": "a2.png",
+   "name": "red.png",
+   "pixels": [
+    64,
+    48
+   ],
+   "turns": 2,
+   "mirror": true,
+   "color": "#ffe4a1",
+   "size": 1,
+   "bounds": [
+    -34,
+    29.999999999999993,
+    60,
+    50.00000000000001
+   ],
+   "crop": [
+    0,
+    0.08333333333333337,
+    0.46875,
+    0.5208333333333334
+   ],
+   "opacity": 0.4,
+   "locked": true,
+   "id": 3
+  },
+  {
+   "kind": "note",
+   "text": "Warm shadows\n\ncool lights & 50%",
+   "color": "#102030",
+   "size": 33.75000000000001,
+   "bounds": [
+    403.7040105191637,
+    312.7609876605976,
+    320.62500000000006,
+    151.87500000000006
+   ],
+   "rot": 30,
+   "group": 900000,
+   "id": 4
+  },
+  {
+   "kind": "image",
+   "asset": "a2.png",
+   "name": "first",
+   "pixels": [
+    64,
+    48
+   ],
+   "turns": 0,
+   "mirror": false,
+   "color": "#ffe4a1",
+   "size": 1,
+   "bounds": [
+    312.7903067666919,
+    281.2440533171225,
+    39.999999999999986,
+    30
+   ],
+   "rot": 15,
+   "group": 900000,
+   "id": 5
+  },
+  {
+   "kind": "image",
+   "asset": "a1.png",
+   "name": "tall one.png",
+   "pixels": [
+    20,
+    90
+   ],
+   "turns": 0,
+   "mirror": false,
+   "color": "#ffe4a1",
+   "size": 1,
+   "bounds": [
+    -210,
+    -245,
+    20,
+    90
+   ],
+   "rot": 180,
+   "id": 6
+  },
+  {
+   "kind": "note",
+   "text": "large",
+   "color": "#383b40",
+   "size": 300,
+   "bounds": [
+    1,
+    1,
+    1050,
+    450
+   ],
+   "id": 7
+  },
+  {
+   "kind": "note",
+   "text": "plain & simple <- as typed",
+   "color": "#abcdef",
+   "size": 18,
+   "bounds": [
+    -80,
+    90,
+    252,
+    27
+   ],
+   "id": 8
+  }
+ ],
+ "assets": {
+  "a0.png": [
+   74,
+   3225462446
+  ],
+  "a1.png": [
+   105,
+   289919580
+  ],
+  "a2.png": [
+   156,
+   2645791344
+  ]
+ },
+ "skipped": {
+  "linked": 2,
+  "drawings": 2
+ }
+}

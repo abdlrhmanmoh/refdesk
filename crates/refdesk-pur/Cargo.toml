@@ -9,3 +9,11 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 refdesk-core.workspace = true
+memchr = "2"
+# Version 2 boards are SQLite databases. No Rust reader of the format is mature
+# enough to trust with damaged files; SQLite is, and is built here from source.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "serialize", "limits", "hooks"] }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

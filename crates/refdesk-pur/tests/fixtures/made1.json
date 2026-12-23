@@ -1,0 +1,148 @@
+{
+ "items": [
+  {
+   "kind": "note",
+   "text": "Light from the left & above\n\nKeep <edges> \"soft\"",
+   "color": "#383b40",
+   "size": 18,
+   "bounds": [
+    -50,
+    -60,
+    261,
+    81
+   ],
+   "rot": 340,
+   "id": 1
+  },
+  {
+   "kind": "image",
+   "asset": "a0.png",
+   "name": "image",
+   "pixels": [
+    64,
+    48
+   ],
+   "turns": 2,
+   "mirror": true,
+   "color": "#ffe4a1",
+   "size": 1,
+   "bounds": [
+    -306.6791489221944,
+    18.778297230900932,
+    15,
+    22.5
+   ],
+   "rot": 288,
+   "crop": [
+    0,
+    0,
+    0.31250000000000006,
+    0.625
+   ],
+   "id": 2
+  },
+  {
+   "kind": "image",
+   "asset": "a0.png",
+   "name": "red one.png",
+   "pixels": [
+    64,
+    48
+   ],
+   "turns": 0,
+   "mirror": false,
+   "color": "#ffe4a1",
+   "size": 1,
+   "bounds": [
+    76.69615242270663,
+    -54.598076211353316,
+    60,
+    30
+   ],
+   "rot": 30,
+   "crop": [
+    0.25,
+    0.25,
+    0.625,
+    0.4166666666666667
+   ],
+   "id": 3
+  },
+  {
+   "kind": "note",
+   "text": "hsv",
+   "color": "#383b40",
+   "size": 18,
+   "bounds": [
+    1,
+    2,
+    45,
+    27
+   ],
+   "id": 4
+  },
+  {
+   "kind": "note",
+   "text": "on the red one",
+   "color": "#12abff",
+   "size": 54,
+   "bounds": [
+    109.24038105676658,
+    -26.00480947161671,
+    432,
+    81
+   ],
+   "rot": 45,
+   "id": 5
+  },
+  {
+   "kind": "image",
+   "asset": "a1.png",
+   "name": "green.png",
+   "pixels": [
+    33,
+    21
+   ],
+   "turns": 2,
+   "mirror": true,
+   "color": "#ffe4a1",
+   "size": 1,
+   "bounds": [
+    -49.5,
+    479,
+    99,
+    42
+   ],
+   "rot": 90,
+   "id": 6
+  },
+  {
+   "kind": "note",
+   "text": "and on that note",
+   "color": "#383b40",
+   "size": 27,
+   "bounds": [
+    107.11906071320693,
+    -11.155567066699211,
+    243,
+    40.5
+   ],
+   "rot": 45,
+   "id": 7
+  }
+ ],
+ "assets": {
+  "a0.png": [
+   156,
+   2645791344
+  ],
+  "a1.png": [
+   90,
+   1273287029
+  ]
+ },
+ "skipped": {
+  "linked": 2,
+  "drawings": 0
+ }
+}

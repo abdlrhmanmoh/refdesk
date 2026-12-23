@@ -1,0 +1,34 @@
+{
+ "items": [
+  {
+   "kind": "image",
+   "asset": "a0.png",
+   "name": "a_red64x48.png",
+   "pixels": [
+    64,
+    48
+   ],
+   "turns": 0,
+   "mirror": false,
+   "color": "#ffe4a1",
+   "size": 1,
+   "bounds": [
+    0,
+    0,
+    1000,
+    750
+   ],
+   "id": 1
+  }
+ ],
+ "assets": {
+  "a0.png": [
+   157,
+   3062484748
+  ]
+ },
+ "skipped": {
+  "linked": 0,
+  "drawings": 0
+ }
+}
