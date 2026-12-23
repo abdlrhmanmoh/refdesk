@@ -28,15 +28,26 @@ const ZIP_BYTES: u64 = 1 << 30;
 const WIDTH: f64 = 480.;
 const MODEL_SIDE: f64 = 420.;
 
+/// How the files named by an import are opened.
+pub type Open<'a> = dyn Fn(&Path) -> Result<fs::File> + 'a;
+
+/// Any file the person can read, for what they do themselves.
+pub fn open_any(path: &Path) -> Result<fs::File> {
+    ensure!(path.metadata()?.is_file(), "expected a file");
+    Ok(fs::File::open(path)?)
+}
+
 /// A regular file of at most `limit` bytes.
 pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
-    let info = path.metadata()?;
+    read_file(open_any(path)?, limit)
+}
+
+fn read_file(file: fs::File, limit: u64) -> Result<Vec<u8>> {
+    let info = file.metadata()?;
     ensure!(info.is_file(), "expected a file");
     ensure!(info.len() <= limit, "file is over {} MB", limit >> 20);
     let mut out = Vec::with_capacity(info.len() as usize);
-    fs::File::open(path)?
-        .take(limit + 1)
-        .read_to_end(&mut out)?;
+    file.take(limit + 1).read_to_end(&mut out)?;
     ensure!(out.len() as u64 <= limit, "file is over {} MB", limit >> 20);
     Ok(out)
 }
@@ -320,6 +331,16 @@ pub fn import_bytes(
 /// Items for one file of any kind: a picture, video or 3D model, or a ZIP of
 /// them. `.gltf` models take the files beside them along.
 pub fn import(storage: &Storage, path: &Path, width: Option<f64>) -> Result<Vec<Item>> {
+    import_with(storage, path, width, &open_any)
+}
+
+/// [`import`], with every file opened by `open`, also those beside a model.
+pub fn import_with(
+    storage: &Storage,
+    path: &Path,
+    width: Option<f64>,
+    open: &Open,
+) -> Result<Vec<Item>> {
     let name = path
         .file_name()
         .context("missing filename")?
@@ -332,14 +353,15 @@ pub fn import(storage: &Storage, path: &Path, width: Option<f64>) -> Result<Vec<
         let inside = relative
             .components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-        let found = inside
-            .then(|| dir.join(relative))
-            .filter(|p| p.is_file())
-            .unwrap_or_else(|| dir.join(base_name(uri)));
-        read_limited(&found, MEDIA_LIMIT)
+        let found = match inside.then(|| open(&dir.join(relative))) {
+            Some(Ok(file)) => Ok(file),
+            _ => open(&dir.join(base_name(uri))),
+        };
+        found
+            .and_then(|file| read_file(file, MEDIA_LIMIT))
             .with_context(|| format!("This model needs another file: {}", base_name(uri)))
     };
-    let bytes = read_limited(path, MEDIA_LIMIT)?;
+    let bytes = read_file(open(path)?, MEDIA_LIMIT)?;
     one(storage, &name, &bytes, width, &side)
 }
 

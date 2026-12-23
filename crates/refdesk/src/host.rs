@@ -9,10 +9,13 @@
 //! In the window a `board_edit`, `board_add_image` or `board_history` answers
 //! only once its save is on disk, and says `"saved": false` when that failed.
 //!
+//! Every file a client names goes through the [`gate`](crate::gate).
+//!
 //! In the window there is also a person, and they decide when an AI is woken:
 //! `board_watch` ends for a message or a comment of theirs and for nothing
 //! else, and only one AI gets each. See [`Desk`].
 
+use crate::gate::{Allowed, Gate, LEAVING};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use refdesk_core::{BG, Item, Rect, Shape, View, bounds, document::Comment};
@@ -38,6 +41,8 @@ pub struct BoardHost {
     pub board: Arc<Mutex<Board>>,
     /// One short message for the person, set by `board_say` and edit `say`.
     pub say: Arc<Mutex<String>>,
+    /// Without a window: the folders the AI may read besides the board's.
+    pub allow: Vec<PathBuf>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -51,8 +56,14 @@ impl Host for BoardHost {
             return Ok(Reply::json(&json!({"asked": false,
                 "note": "There is no window, so nobody can ask for you. Do not wait."})));
         }
-        let mut board = lock(&self.board);
-        run(&mut board, &self.say, agent, tool, &args).map_err(|e| format!("{e:#}"))
+        let allowed = |storage: &Storage| Allowed::headless(storage, &self.allow);
+        let done = self
+            .read_files(tool, &args, allowed, || ())
+            .and_then(|files| {
+                let mut board = lock(&self.board);
+                run(&mut board, &self.say, agent, tool, &args, files)
+            });
+        done.map_err(|e| format!("{e:#}"))
     }
 }
 
@@ -96,6 +107,7 @@ pub struct Waking {
     pub host: BoardHost,
     pub desk: Arc<Desk>,
     pub wake: Arc<Wake>,
+    pub gate: Arc<Gate>,
     /// Set, with the board locked, while the window is closing or opening
     /// another board: an edit then would be lost.
     pub leaving: Arc<AtomicBool>,
@@ -119,7 +131,10 @@ impl Host for Waking {
             self.meanwhile();
             return view(&snapshot, &args).map_err(say);
         }
-        let files = self.read_files(tool, &args).map_err(say)?;
+        let files = self
+            .host
+            .read_files(tool, &args, |s| self.gate.allowed(s), || self.meanwhile())
+            .map_err(say)?;
         // A view is not claimed to be saved, so only these wait for the disk.
         let waits = matches!(tool, "board_edit" | "board_add_image" | "board_history");
         let changes = waits || tool == "board_focus";
@@ -135,12 +150,7 @@ impl Host for Waking {
             }
             // What differs now is the person's doing; what differs after the call is not.
             self.desk.notice(&board);
-            let reply = match files {
-                Some(files) => board.as_ai(&agent.id, |board| {
-                    files.apply(board, &self.host.say, &agent.name, &args)
-                }),
-                None => run(&mut board, &self.host.say, agent, tool, &args),
-            };
+            let reply = run(&mut board, &self.host.say, agent, tool, &args, files);
             self.desk.absorb(&board);
             if waits && reply.is_ok() {
                 let (tx, rx) = mpsc::channel();
@@ -165,6 +175,40 @@ impl Host for Waking {
             Some(Err(_)) => reply.map(|r| not_saved(r, "the save thread stopped")),
             _ => reply,
         }
+    }
+
+    /// Ask the person about the files a call names. What cannot work anyway is
+    /// refused first, so that they are not asked for nothing.
+    fn ask(&self, agent: &Agent, tool: &str, args: &Value, stop: &Stop) -> Result<(), String> {
+        let paths = paths(tool, args);
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let ask = || {
+            if tool == "board_edit" {
+                parse_ops(args)?;
+            }
+            let board = lock(&self.host.board);
+            ensure!(!self.leaving.load(Ordering::SeqCst), LEAVING);
+            check_revision(&board, args)?;
+            let (storage, round) = (board.storage.clone(), self.gate.round());
+            drop(board);
+            self.gate.admit(agent, &storage, &paths, round, stop)
+        };
+        ask().map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// The files a call names.
+fn paths(tool: &str, args: &Value) -> Vec<PathBuf> {
+    let named = |v: &Value| v["path"].as_str().map(PathBuf::from);
+    match tool {
+        "board_add_image" => named(args).into_iter().collect(),
+        "board_edit" => {
+            let ops = args["ops"].as_array().into_iter().flatten();
+            ops.filter_map(named).collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -218,9 +262,6 @@ pub fn same_storage(a: &Storage, b: &Storage) -> bool {
     }
 }
 
-const LEAVING: &str = "Refdesk is closing or opening another board, so nothing was changed. \
-                       Read the board again before trying again.";
-
 /// The change happened, so this is not an error, which would invite a repeat.
 fn not_saved(mut reply: Reply, error: &str) -> Reply {
     if let Some(text) = reply.text.first_mut()
@@ -255,10 +296,19 @@ impl Waking {
         snapshot.screen = board.screen;
         Ok(snapshot)
     }
+}
 
+impl BoardHost {
     /// Read the files a call names before the board is taken for it. `None`
-    /// when it names none.
-    fn read_files(&self, tool: &str, args: &Value) -> Result<Option<Files>> {
+    /// when it names none. The one place where that happens for an AI: `allowed`
+    /// says which it may have.
+    fn read_files(
+        &self,
+        tool: &str,
+        args: &Value,
+        allowed: impl FnOnce(&Storage) -> Allowed,
+        meanwhile: impl FnOnce(),
+    ) -> Result<Option<Files>> {
         let ops = match tool {
             "board_add_image" => None,
             "board_edit" => {
@@ -273,13 +323,15 @@ impl Waking {
             _ => return Ok(None),
         };
         let storage = {
-            let board = lock(&self.host.board);
+            let board = lock(&self.board);
             check_revision(&board, args)?;
             board.storage.clone()
         };
-        self.meanwhile();
+        meanwhile();
+        let allowed = allowed(&storage);
+        let open = |path: &Path| allowed.open(path);
         let Some(ops) = ops else {
-            let items = read_image(&storage, args)?;
+            let items = read_image(&storage, args, &open)?;
             return Ok(Some(Files {
                 storage,
                 items,
@@ -294,7 +346,7 @@ impl Waking {
         let mut ready = Vec::with_capacity(ops.len());
         for (n, op) in ops.into_iter().enumerate() {
             let name = op.name();
-            match op.prepare(&files.storage) {
+            match op.prepare(&files.storage, &open) {
                 Ok(op) => {
                     if let Op::Put { item } = &op {
                         files.items.push((**item).clone());
@@ -310,9 +362,7 @@ impl Waking {
         files.ops = Some(ready);
         Ok(Some(files))
     }
-}
 
-impl BoardHost {
     /// Revision (items and background), selection, camera and message.
     fn shown(&self) -> (u64, Vec<u64>, [f64; 3], String) {
         let board = lock(&self.board);
@@ -751,19 +801,24 @@ pub fn handle(
         id: agent_name.into(),
         name: agent_name.into(),
     };
-    run(board, say, &agent, tool, args)
+    run(board, say, &agent, tool, args, None)
 }
 
 /// One call by an AI: what it changes is its own to undo. `agent.id` tells
-/// the AIs apart, so none takes back another's work.
+/// the AIs apart, so none takes back another's work. `files` are those the call
+/// names, already read.
 fn run(
     board: &mut Board,
     say: &Arc<Mutex<String>>,
     agent: &Agent,
     tool: &str,
     args: &Value,
+    files: Option<Files>,
 ) -> Result<Reply> {
-    board.as_ai(&agent.id, |board| dispatch(board, say, agent, tool, args))
+    board.as_ai(&agent.id, |board| match files {
+        Some(files) => files.apply(board, say, &agent.name, args),
+        None => dispatch(board, say, agent, tool, args),
+    })
 }
 
 fn dispatch(
@@ -867,10 +922,6 @@ fn dispatch(
             *lock(say) = text.to_string();
             Ok(Reply::json(&json!({"said": text})))
         }
-        "board_add_image" => {
-            let items = read_image(&board.storage, args)?;
-            add(board, args, items.clone()).inspect_err(|_| assets::discard(&board.storage, &items))
-        }
         _ => bail!("Unknown tool: {tool}"),
     }
 }
@@ -960,10 +1011,10 @@ fn view(board: &Board, args: &Value) -> Result<Reply> {
 }
 
 /// The picture `board_add_image` names, read into `storage`.
-fn read_image(storage: &Storage, args: &Value) -> Result<Vec<Item>> {
+fn read_image(storage: &Storage, args: &Value, open: &assets::Open) -> Result<Vec<Item>> {
     let width = args["width"].as_f64();
     if let Some(path) = args["path"].as_str() {
-        assets::import(storage, Path::new(path), width).with_context(|| format!("reading {path}"))
+        assets::import_with(storage, Path::new(path), width, open)
     } else if let Some(svg) = args["svg"].as_str() {
         assets::import_bytes(storage, "drawing.svg", svg.as_bytes(), width)
     } else if let Some(data) = args["data"].as_str() {
@@ -1021,15 +1072,18 @@ mod tests {
             let desk = Arc::new(Desk::new(&board));
             let woken = Arc::new(AtomicUsize::new(0));
             let count = woken.clone();
+            let wake = Wake::new(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            });
             let host = Waking {
                 host: BoardHost {
                     board: Arc::new(Mutex::new(board)),
                     say: Arc::default(),
+                    allow: Vec::new(),
                 },
                 desk,
-                wake: Wake::new(move || {
-                    count.fetch_add(1, Ordering::SeqCst);
-                }),
+                gate: Arc::new(Gate::new(wake.clone())),
+                wake,
                 leaving: Arc::default(),
                 meanwhile: Mutex::default(),
             };
@@ -1332,6 +1386,7 @@ mod tests {
         let host = BoardHost {
             board: Arc::new(Mutex::new(Board::open(dir.path().to_owned()).unwrap())),
             say: Arc::default(),
+            allow: Vec::new(),
         };
         let agent = Agent {
             id: "test".into(),
@@ -1578,5 +1633,57 @@ mod tests {
         let why = fails(json!([image(&path), {"op": "delete", "id": 99}]));
         assert!(why.starts_with("Operation 2 (delete): "), "{why}");
         assert_eq!(lock(&w.host.host.board).doc.items.len(), 0);
+    }
+
+    /// A model names the files it is made of, so they pass the gate too.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_model_takes_along_has_to_be_allowed_as_well() {
+        let w = Window::open();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(elsewhere.path().join("secret"), [0; 12]).unwrap();
+        let at = |name: &str| w._dir.path().join(name);
+        std::os::unix::fs::symlink(elsewhere.path().join("secret"), at("out.bin")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path().join("none"), at("dead.bin")).unwrap();
+        std::fs::write(at("in.bin"), [0; 12]).unwrap();
+        let add = |uri: &str| {
+            let model = json!({"asset": {"version": "2.0"},
+                "buffers": [{"byteLength": 12, "uri": uri}]});
+            std::fs::write(at("model.gltf"), model.to_string()).unwrap();
+            let agent = Agent {
+                id: "a".into(),
+                name: "a".into(),
+            };
+            let args = json!({"path": at("model.gltf")});
+            w.host
+                .call(&agent, "board_add_image", args, &Stop::default())
+        };
+        assert!(add("in.bin").is_ok());
+        let [there, not] = ["out", "dead"].map(|name| {
+            let why = add(&format!("{name}.bin")).unwrap_err();
+            why.replace(name, "NAME")
+        });
+        assert!(there.contains("has not allowed"), "{there}");
+        assert_eq!(there, not);
+    }
+
+    #[test]
+    fn nobody_is_asked_for_what_cannot_work() {
+        let w = Window::open();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let agent = Agent {
+            id: "a".into(),
+            name: "a".into(),
+        };
+        // Would be asked about, and then say "Stopped".
+        let gone = Stop::default();
+        gone.set();
+        let op = json!({"op": "image", "path": elsewhere.path().join("x.png"), "x": 0, "y": 0});
+        let ask = |args: Value| w.host.ask(&agent, "board_edit", &args, &gone).unwrap_err();
+        assert_eq!(ask(json!({"ops": [op]})), "Stopped");
+        assert!(ask(json!({"ops": [op], "revision": 99})).contains("Board changed"));
+        assert!(ask(json!({"ops": [op, {"op": "fly"}]})).contains("expected ops"));
+        w.host.leaving.store(true, Ordering::SeqCst);
+        assert_eq!(ask(json!({"ops": [op]})), LEAVING);
     }
 }

@@ -41,6 +41,13 @@ pub trait Host: Send + Sync {
     /// `board_watch` runs beside the others. A call that waits must return soon after `stop` turns true, and must
     /// not mark anything as seen then, because nobody will read the answer.
     fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String>;
+
+    /// Asks the person whatever the call needs their leave for, and waits for the answer, up to [`LONGEST_ASK`] and
+    /// until [`Stop::has_left`] at most. It runs before the call has its turn, so that the agent's other calls go on
+    /// meanwhile, and an `Err` ends the call.
+    fn ask(&self, _: &Agent, _tool: &str, _args: &Value, _: &Stop) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Who is calling.
@@ -99,6 +106,7 @@ pub struct Stop(Arc<Signal>);
 #[derive(Debug, Default)]
 struct Signal {
     set: AtomicBool,
+    left: AtomicBool,
     /// Kept until the next [`Stop::wait`], so that a wake-up just before it is not lost.
     woken: Mutex<bool>,
     changed: Condvar,
@@ -110,6 +118,15 @@ impl Stop {
     }
     pub fn set(&self) {
         self.0.set.store(true, Ordering::Release);
+        self.wake();
+    }
+    /// Whether it is no use to wait for the person, because the client went away.
+    pub fn has_left(&self) -> bool {
+        self.is_set() || self.0.left.load(Ordering::Acquire)
+    }
+    /// The client will say nothing more. What it asked for is still done, unless that takes the person's leave.
+    pub(crate) fn leave(&self) {
+        self.0.left.store(true, Ordering::Release);
         self.wake();
     }
     /// Ends a [`wait`](Self::wait) without stopping the call.
@@ -150,6 +167,8 @@ pub const LONGEST_WAIT: u64 = 1800;
 pub const DEFAULT_WAIT: u64 = 50;
 /// The longest it may wait without progress.
 const LONGEST_UNTOLD: u64 = 300;
+/// The longest [`Host::ask`] may take with all its questions, in seconds.
+pub const LONGEST_ASK: u64 = 300;
 
 /// How often a waiting call tells its client that it is still running: several times in the 60 s after which
 /// common apps give up.

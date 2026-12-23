@@ -1,5 +1,5 @@
-//! A waiting board_watch: progress for the client that asks for it, and what becomes of the wait when the client
-//! cancels, goes away or moves on. In the crate, so that the beat and the grace are short.
+//! A call that waits for the person. A board_watch: progress for the client that asks for it, and what becomes of the wait when the client
+//! cancels, goes away or moves on. Then a call that needs the person's leave. In the crate, so that the beat and the grace are short.
 
 use crate::{Agent, BEAT, Host, LONGEST_WAIT, Reply, Server, Stop, forward, lock, new_key, serve};
 use serde_json::{Value, json};
@@ -40,6 +40,21 @@ impl Host for Board {
             return Ok(Reply::text("stopped"));
         }
         Ok(Reply::text("the message"))
+    }
+
+    fn ask(&self, _: &Agent, _: &str, args: &Value, stop: &Stop) -> Result<(), String> {
+        if args["path"].is_null() {
+            return Ok(());
+        }
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        while !self.message.load(Ordering::SeqCst) {
+            stop.wait(Duration::from_secs(10));
+            if stop.has_left() {
+                self.stopped.fetch_add(1, Ordering::SeqCst);
+                return Err("nobody answered".into());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -269,6 +284,58 @@ fn a_later_call_ends_a_wait_the_client_may_have_given_up_on() {
         assert_eq!(got[1]["id"], 3);
         until(|| board.stopped.load(Ordering::SeqCst) == stopped + 1);
     }
+}
+
+fn asking(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": {"name": "board_add_image", "arguments": {"path": "/x.png"}}})
+}
+
+#[test]
+fn a_question_does_not_hold_up_what_else_the_same_agent_does() {
+    let (board, _client, _server, dir) = forwarding();
+    let socket = dir.path().join("ipc/live.sock");
+    // Both are "cli".
+    let first = {
+        let socket = socket.clone();
+        thread::spawn(move || crate::call(&socket, "board_add_image", json!({"path": "/x.png"})))
+    };
+    until(|| board.waiting.load(Ordering::SeqCst) == 1);
+    let other = crate::call(&socket, "board_read", json!({})).unwrap();
+    assert_eq!(other.text, ["did board_read"]);
+    assert!(!first.is_finished());
+    // An answer that needs no wake-up of ours: the call goes on by itself.
+    board.message.store(true, Ordering::SeqCst);
+    drop(first);
+}
+
+#[test]
+fn a_question_ends_when_its_call_is_cancelled() {
+    let (board, mut c, _server, _dir) = forwarding();
+    c.say(&asking(1));
+    until(|| board.waiting.load(Ordering::SeqCst) == 1);
+    c.say(
+        &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": {"requestId": 1}}),
+    );
+    until(|| board.stopped.load(Ordering::SeqCst) == 1);
+    c.say(&other(2));
+    assert_eq!(c.answer()["id"], 2, "no answer to the first");
+}
+
+/// The app closed its end. What needs nobody is still done and answered.
+#[test]
+fn a_question_ends_when_the_client_leaves_and_other_calls_do_not() {
+    let (board, mut c, _server, _dir) = forwarding();
+    c.say(&asking(1));
+    until(|| board.waiting.load(Ordering::SeqCst) == 1);
+    c.say(&other(2));
+    c.say(&asking(3));
+    c.to.take();
+    let text = |reply: Value| reply["result"]["content"][0]["text"].clone();
+    assert_eq!(text(c.answer()), "nobody answered");
+    assert_eq!(text(c.answer()), "did board_read");
+    assert_eq!(text(c.answer()), "nobody answered");
 }
 
 /// POSTs a message and returns the connection.

@@ -10,6 +10,9 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+mod real;
+pub use real::{is_remote, open_resolved, plain, resolve, shown};
+
 // Windows 10+ has Unix domain sockets, but std does not expose them there.
 #[cfg(unix)]
 pub use std::os::unix::net::{UnixListener, UnixStream};

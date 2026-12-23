@@ -11,6 +11,7 @@
 //! - Files being added go to the board they were dropped or chosen for, all of
 //!   one batch as one undo step, and nowhere if another board is opened.
 
+use crate::gate::Gate;
 use crate::host::{BoardHost, Desk, Wake, Waking, same_storage};
 use refdesk_core::{Assets, Edit, Item, Pt, View};
 use refdesk_engine::{archive::Storage, assets, board::Board, data_dir};
@@ -40,6 +41,7 @@ mod navigator;
 #[cfg(test)]
 mod notes;
 mod pin;
+mod question;
 mod toast;
 mod toolbar;
 
@@ -52,6 +54,7 @@ use files::Files;
 use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Releases, Task, block_on};
 use menu::Menu;
 use navigator::Navigator;
+use question::Asking;
 use toast::Toast;
 use toolbar::{Help, OnTop};
 
@@ -118,6 +121,9 @@ pub struct BoardApp {
     board: Arc<Mutex<Board>>,
     say: Arc<Mutex<String>>,
     desk: Arc<Desk>,
+    /// What the AIs may read, and what they ask to.
+    gate: Arc<Gate>,
+    asking: Asking,
     /// What is typed for the AI and not yet sent.
     ask: String,
     widget: BoardWidget,
@@ -298,13 +304,16 @@ impl BoardApp {
             }
         });
         let refuse = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(Gate::new(wake.clone()));
         let host = Arc::new(Waking {
             host: BoardHost {
                 board: shared.clone(),
                 say: say.clone(),
+                allow: Vec::new(),
             },
             desk: desk.clone(),
             wake: wake.clone(),
+            gate: gate.clone(),
             leaving: refuse.clone(),
             #[cfg(test)]
             meanwhile: Mutex::default(),
@@ -319,6 +328,8 @@ impl BoardApp {
             board: shared,
             say,
             desk,
+            gate,
+            asking: Asking::default(),
             ask: String::new(),
             widget: BoardWidget::new(),
             assets,
@@ -668,6 +679,7 @@ impl BoardApp {
             self.error = Some(format!("{e:#}"));
         }
         self.refuse.store(true, Ordering::SeqCst);
+        self.gate.end_questions();
         if self.unsaved(&board) {
             self.save_now(&board);
         }
@@ -762,14 +774,17 @@ impl BoardApp {
         self.widget.tools.cancel();
         self.widget.drop_note();
         self.widget.forget_return();
-        let old = std::mem::replace(&mut *lock(&self.board), *fresh);
+        let mut board = lock(&self.board);
+        let old = std::mem::replace(&mut *board, *fresh);
+        drop(board);
         self.releases.add(move || drop(old));
         self.refuse.store(false, Ordering::SeqCst);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
-            "Refdesk — {}",
-            name_of(&lock(&self.board).root)
-        )));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(self.title()));
         ctx.request_repaint();
+    }
+
+    fn title(&self) -> String {
+        format!("Refdesk — {}", name_of(&lock(&self.board).root))
     }
 
     /// What happened to the last copy that was asked for.
@@ -1011,6 +1026,7 @@ impl eframe::App for BoardApp {
         if self.leaving.is_some() && self.ready() {
             self.leave(ctx);
         }
+        self.call_to_question(ctx);
         let board = lock(&self.board);
         self.wake.after_save(&board);
         self.desk.notice(&board);
@@ -1107,6 +1123,7 @@ impl eframe::App for BoardApp {
         self.navigator_dialog(ui.ctx());
         self.help_dialog(ui.ctx());
         self.check_on_top(ui.ctx(), frame);
+        self.question(ui.ctx());
         self.toast.ui(ui.ctx(), self.widget.rect());
         self.leaving_dialog(ui.ctx());
         // What the person did this frame; a comment of theirs calls an AI.

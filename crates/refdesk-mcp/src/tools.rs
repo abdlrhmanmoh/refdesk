@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 
 const OPS: &str = r##"Each op has "op" and these fields. x grows right, y grows down, in board units. bounds = [x, y, width, height]. color is #rrggbb.
-image {path, x, y, width}: adds a picture file from this computer, by absolute path.
+image {path, x, y, width}: adds a picture file from this computer, by absolute path (see board_add_image).
 note {x, y, text, color, size, width, height}: text may use "# heading", "- item", "- [ ] task", "**bold**"; size is the letter height, usually 16 to 24; width wraps; height is a minimum, 0 fits the text.
 stroke {points: [[x,y],...], color, size}: a freehand line, one per pen movement. Use many points for smooth curves; sharp corners stay sharp.
 arrow {points: [[x1,y1],[x2,y2]], color, size}. rect {bounds, color, size}. ellipse {bounds, color, size}: outlines.
@@ -152,7 +152,7 @@ fn build() -> Value {
             "board_add_image",
             "Add a picture",
             false,
-            "Puts a picture on the board from SVG code you write, base64 data or a file on this computer. SVG is good for clean diagrams, icons and shapes.",
+            "Puts a picture on the board from SVG code you write, base64 data or a file on this computer. Files outside the board's own folder need the person's OK, asked in the window. SVG is good for clean diagrams, icons and shapes.",
             json!({"svg": text("A complete <svg> with width and height"),
                 "data": text("Base64 of a PNG, JPG, WebP or GIF"),
                 "path": text("Absolute path of a picture file on this computer"),

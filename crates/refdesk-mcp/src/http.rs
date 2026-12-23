@@ -317,7 +317,7 @@ pub fn serve(shared: &Shared, mut stream: TcpStream, port: u16, path: &str) -> i
 
     let known = session.and_then(|id| sessions.name(id).map(|name| (id, name)));
     let stop = Stop::default();
-    let _watcher = Watcher::new(&stream, &stop)?;
+    let _watcher = Watcher::new(&stream, &stop, |_| {})?;
     let one = |message: Value, told: bool| -> Option<Value> {
         let name = protocol::name_of(&message)
             .or_else(|| {

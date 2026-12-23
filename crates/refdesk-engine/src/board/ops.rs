@@ -279,9 +279,10 @@ fn read_placed(
     at: Pt,
     width: Option<f64>,
     kind: &str,
+    open: &assets::Open,
 ) -> Result<Item> {
     ensure!(path.is_absolute(), "provide an absolute file path");
-    let mut items = assets::import(storage, path, width)?;
+    let mut items = assets::import_with(storage, path, width, open)?;
     let fits = items.len() == 1
         && kind
             == match items[0].shape {
@@ -309,18 +310,18 @@ fn read_placed(
 impl Op {
     /// Read the file of an `image`, `video` or `model` op into `storage` and
     /// return the [`Op::Put`] of the finished item, so that someone who shares
-    /// the board can do this without holding it. Other ops are returned as
-    /// they are.
-    pub fn prepare(self, storage: &Storage) -> Result<Self> {
+    /// the board can do this without holding it. `open` decides which files may
+    /// be read. Other ops are returned as they are.
+    pub fn prepare(self, storage: &Storage, open: &assets::Open) -> Result<Self> {
         let item = match self {
             Self::Image { path, x, y, width } => {
-                read_placed(storage, &path, [x, y], width, "image")?
+                read_placed(storage, &path, [x, y], width, "image", open)?
             }
             Self::Video { path, x, y, width } => {
-                read_placed(storage, &path, [x, y], width, "video")?
+                read_placed(storage, &path, [x, y], width, "video", open)?
             }
             Self::Model { path, x, y, width } => {
-                read_placed(storage, &path, [x, y], width, "model")?
+                read_placed(storage, &path, [x, y], width, "model", open)?
             }
             other => return Ok(other),
         };
@@ -411,7 +412,7 @@ impl Board {
         kind: &str,
         imported: &mut Vec<Item>,
     ) -> Result<u64> {
-        let mut item = read_placed(&self.storage, path, at, width, kind)?;
+        let mut item = read_placed(&self.storage, path, at, width, kind, &assets::open_any)?;
         imported.push(item.clone());
         item.id = self.alloc();
         self.push(item)

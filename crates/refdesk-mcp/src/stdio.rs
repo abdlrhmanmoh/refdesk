@@ -292,10 +292,12 @@ fn lines<W: Write + Send>(
                 break Ok(());
             }
         };
-        lock(&session.running)
-            .iter()
-            .filter(|r| r.waits.is_some())
-            .for_each(|r| r.stop.set());
+        for r in lock(&session.running).iter() {
+            match r.waits {
+                Some(_) => r.stop.set(),
+                None => r.stop.leave(),
+            }
+        }
         drop(queue);
         read
     })

@@ -20,13 +20,14 @@ use uds_windows::UnixStream;
 
 const ANSWER: Duration = Duration::from_secs(120);
 
-/// How long to wait for the answer. A board_watch may itself wait [`LONGEST_WAIT`](crate::LONGEST_WAIT).
+/// How long to wait for the answer. A board_watch may itself wait [`LONGEST_WAIT`](crate::LONGEST_WAIT), and a call
+/// that names files may wait [`LONGEST_ASK`](crate::LONGEST_ASK) for the person.
 pub fn patience(tool: &str) -> Duration {
     ANSWER
-        + Duration::from_secs(if tool == "board_watch" {
-            crate::LONGEST_WAIT
-        } else {
-            0
+        + Duration::from_secs(match tool {
+            "board_watch" => crate::LONGEST_WAIT,
+            "board_edit" | "board_add_image" => crate::LONGEST_ASK,
+            _ => 0,
         })
 }
 /// Pictures of the board come back as text.
@@ -88,6 +89,7 @@ pub fn exchange(
         .read_within(Duration::from_millis(100))
         .map_err(|_| Failure::Lost)?;
     let until = Instant::now() + patience;
+    let mut more = stream.another().map_err(|_| Failure::Lost)?;
     let mut reader = BufReader::new(stream.take(LARGEST_ANSWER as u64));
     let mut line = Vec::new();
     loop {
@@ -103,6 +105,11 @@ pub fn exchange(
         }
         if stop.is_set() {
             return Err(Failure::Lost);
+        }
+        if stop.has_left() {
+            // Again each time, as the first may be read together with the call. The window may also have just
+            // answered and closed, so an error means nothing.
+            let _ = send(&mut more, b"\n");
         }
         if Instant::now() > until {
             return Err(Failure::Silent);

@@ -51,6 +51,11 @@ impl Calls {
         stop: &Stop,
     ) -> Value {
         lock(&self.running).push(stop.clone());
+        let asked = if self.closed.load(Ordering::SeqCst) {
+            Err("Stopped".into())
+        } else {
+            guarded(|| host.ask(agent, tool, &args, stop))
+        };
         // Watching runs beside the rest, or an agent could not change anything while it waits for the person.
         let turn = (tool != "board_watch").then(|| {
             lock(&self.turns)
@@ -58,22 +63,26 @@ impl Calls {
                 .or_default()
                 .clone()
         });
-        let done = {
+        let done = asked.and_then(|()| {
             let _turn = turn.as_deref().map(lock);
             if stop.is_set() || self.closed.load(Ordering::SeqCst) {
                 Err("Stopped".into())
             } else {
-                catch_unwind(AssertUnwindSafe(|| host.call(agent, tool, args, stop)))
-                    .unwrap_or_else(|_| {
-                        Err("Refdesk ran into a problem doing this. Check the board before trying again.".into())
-                    })
+                guarded(|| host.call(agent, tool, args, stop))
             }
-        };
+        });
         drop(turn);
         lock(&self.turns).retain(|_, turn| Arc::strong_count(turn) > 1);
         lock(&self.running).retain(|s| !s.is(stop));
         protocol::result(done)
     }
+}
+
+/// A bug in the board costs one call.
+fn guarded<T>(work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| {
+        Err("Refdesk ran into a problem doing this. Check the board before trying again.".into())
+    })
 }
 
 pub struct Shared {
@@ -302,13 +311,14 @@ pub fn send(stream: &mut impl Sock, mut bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Sets `stop` if the client closes its end while a call runs. Nothing more is expected from it.
+/// Sets `stop` if the client closes its end while a call runs. Nothing more is expected from it; `more` is called if
+/// something comes.
 pub struct Watcher<S: Sock> {
     stream: S,
     done: Arc<AtomicBool>,
 }
 impl<S: Sock> Watcher<S> {
-    pub fn new(stream: &S, stop: &Stop) -> io::Result<Self> {
+    pub fn new(stream: &S, stop: &Stop, more: fn(&Stop)) -> io::Result<Self> {
         let (stream, mut reader) = (stream.another()?, stream.another()?);
         let done = Arc::new(AtomicBool::new(false));
         let (stop, finished) = (stop.clone(), done.clone());
@@ -317,7 +327,7 @@ impl<S: Sock> Watcher<S> {
             let mut extra = [0; 256];
             while !finished.load(Ordering::Acquire) {
                 match reader.read(&mut extra) {
-                    Ok(n) if n > 0 => {}
+                    Ok(n) if n > 0 => more(&stop),
                     Err(e)
                         if matches!(
                             e.kind(),
@@ -345,7 +355,8 @@ impl<S: Sock> Drop for Watcher<S> {
     }
 }
 
-/// One line with the call, one line with the CallToolResult, then the connection closes.
+/// One line with the call, one line with the CallToolResult, then the connection closes. Anything after the call says
+/// that the AI app has gone and only the answer is still wanted.
 #[cfg(not(target_arch = "wasm32"))]
 fn serve_socket(shared: &Shared, mut stream: UnixStream) -> io::Result<()> {
     let line = client::read_line(&mut Until(&mut stream, Instant::now() + PATIENCE), MOST)?;
@@ -363,7 +374,7 @@ fn serve_socket(shared: &Shared, mut stream: UnixStream) -> io::Result<()> {
     };
     let tool = field(&ask["tool"], 64);
     let stop = Stop::default();
-    let _watcher = Watcher::new(&stream, &stop)?;
+    let _watcher = Watcher::new(&stream, &stop, Stop::leave)?;
     let result = if tools::known(&tool) {
         shared.calls.run(&*shared.host, &agent, &tool, args, &stop)
     } else {

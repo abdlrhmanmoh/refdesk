@@ -209,3 +209,89 @@ fn headless_mcp_creates_and_saves() {
     let index = Index::parse(File::open(dir.path().join(BOARD)).unwrap()).unwrap();
     assert_eq!(json!(index.preview_revision), state["revision"]);
 }
+
+/// One tool call to a headless server started with `args`: its answer, or why not.
+fn one_call(dir: &TempDir, args: &[&str], tool: &str, arguments: Value) -> Result<Value, String> {
+    let mut child = refdesk(dir)
+        .args(["mcp", "--headless"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments}});
+    writeln!(child.stdin.take().unwrap(), "{message}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    match reply["result"]["isError"] == true {
+        true => Err(text.to_owned()),
+        false => Ok(serde_json::from_str(text).unwrap()),
+    }
+}
+
+#[test]
+fn headless_mcp_reads_only_the_folder_of_the_board_and_those_allowed() {
+    let dir = tempdir().unwrap();
+    for folder in ["boards/refs", "pics/sub", "pics2"] {
+        fs::create_dir_all(dir.path().join(folder)).unwrap();
+        fs::copy(PNG, dir.path().join(folder).join("a.png")).unwrap();
+    }
+    let board = "boards/new.refdesk";
+    let add = |args: &[&str], path: &str| {
+        let path = dir.path().join(path);
+        one_call(&dir, args, "board_add_image", json!({"path": path}))
+            .map_err(|e| e.replace(&path.display().to_string(), "FILE"))
+    };
+    add(&[board], "boards/refs/a.png").unwrap();
+    let refused = add(&[board], "pics/sub/a.png").unwrap_err();
+    assert!(
+        refused.contains("--allow FOLDER") && refused.contains("FILE"),
+        "{refused}"
+    );
+    // Whether there is such a file is not said.
+    assert_eq!(add(&[board], "pics/sub/none.png").unwrap_err(), refused);
+    assert_eq!(
+        add(&[board], "boards/../pics/sub/a.png").unwrap_err(),
+        refused
+    );
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("boards/link.png");
+        std::os::unix::fs::symlink(dir.path().join("pics2/a.png"), link).unwrap();
+        assert_eq!(add(&[board], "boards/link.png").unwrap_err(), refused);
+    }
+
+    let allowed = [board, "--allow", "pics", "--allow", "boards"];
+    add(&allowed, "pics/sub/a.png").unwrap();
+    assert_eq!(add(&allowed, "pics2/a.png").unwrap_err(), refused);
+    let ops = |name: &str| {
+        let at = |path: &str| {
+            let path = dir.path().join(path);
+            json!({"op": "image", "path": path, "x": 0, "y": 0})
+        };
+        json!({"ops": [at("pics/sub/a.png"), at(name)]})
+    };
+    let why = one_call(&dir, &allowed, "board_edit", ops("pics2/a.png")).unwrap_err();
+    assert!(
+        why.starts_with("Operation 2 (image): Refdesk may not read"),
+        "{why}"
+    );
+    one_call(&dir, &allowed, "board_edit", ops("pics/sub/a.png")).unwrap();
+    // Two alone and two in one batch; what was refused left nothing.
+    assert_eq!(read(&dir, board)["total"], 4);
+    // The person's own jobs read what the person can.
+    ok(&dir, &["-b", board, "--import", "pics2/a.png"]);
+
+    for args in [
+        &["mcp", "--headless", board, "--allow"][..],
+        &["mcp", "--headless", board, "--allow", "none"],
+        &["mcp", "--headless", board, "--allow", "pics/sub/a.png"],
+        &["mcp", "--headless", board, "pics"],
+        &["mcp", "--allow", "pics"],
+    ] {
+        fails(&dir, args);
+    }
+}

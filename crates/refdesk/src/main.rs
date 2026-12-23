@@ -1,6 +1,7 @@
 mod convert;
 mod dialog;
 mod failed;
+mod gate;
 mod host;
 mod ui;
 
@@ -28,32 +29,15 @@ fn main() -> Result<()> {
             run_window(Some(PathBuf::from(path)))
         }
         Some("-b" | "--background" | "--headless") => headless(args),
-        Some("mcp") => match (args.next().as_deref(), args.next(), args.next()) {
-            (None, None, None) => {
+        Some("mcp") => match args.next().as_deref() {
+            None => {
                 let socket = live_socket();
                 let stdin = io::BufReader::new(io::stdin());
                 let mut stdout = io::stdout();
                 refdesk_mcp::forward(&socket, None, stdin, &mut stdout).map_err(anyhow::Error::from)
             }
-            (Some("--headless"), Some(path), None) => {
-                let board = open_or_create(Path::new(&path))?;
-                let revision = board.doc.revision;
-                let board = Arc::new(Mutex::new(board));
-                let host = host::BoardHost {
-                    board: board.clone(),
-                    say: Arc::new(Mutex::new(String::new())),
-                };
-                let stdin = io::BufReader::new(io::stdin());
-                let mut stdout = io::stdout();
-                let served = refdesk_mcp::serve(&host, stdin, &mut stdout);
-                // Every edit already saved itself; this refreshes the stored preview.
-                let board = board.lock().unwrap_or_else(|e| e.into_inner());
-                if board.doc.revision != revision {
-                    board.checkpoint()?;
-                }
-                served.map_err(anyhow::Error::from)
-            }
-            _ => bail!("usage: refdesk mcp [--headless BOARD]"),
+            Some("--headless") => headless_mcp(args),
+            _ => bail!(MCP_USAGE),
         },
         Some(op @ ("pack" | "unpack")) => {
             let (Some(src), Some(dst)) = (args.next(), args.next()) else {
@@ -86,6 +70,7 @@ refdesk -b BOARD [OPTIONS]      Run without a window
 
 refdesk mcp                     Connect stdio MCP to the desktop
 refdesk mcp --headless BOARD    Open or create a project for standalone stdio MCP
+  --allow FOLDER                Let it read files there too, not only in the board's folder (repeatable)
 
 refdesk pack DIR NAME.refdesk   Package a directory or compact a file
 refdesk unpack FILE DIR         Restore an editable directory
@@ -121,6 +106,38 @@ refdesk board_history JSON      Undo or redo"
         Some(path) if Path::new(path).is_dir() => run_window(Some(PathBuf::from(path))),
         _ => bail!("See refdesk --help"),
     }
+}
+
+const MCP_USAGE: &str = "usage: refdesk mcp [--headless BOARD [--allow FOLDER]...]";
+
+fn headless_mcp(mut args: impl Iterator<Item = String>) -> Result<()> {
+    let path = args.next().context(MCP_USAGE)?;
+    let mut allow = Vec::new();
+    while let Some(flag) = args.next() {
+        ensure!(flag == "--allow", MCP_USAGE);
+        let folder = args.next().context(MCP_USAGE)?;
+        let real = fs::canonicalize(&folder)
+            .with_context(|| format!("Cannot open the folder {folder}"))?;
+        ensure!(real.is_dir(), "{folder} is not a folder");
+        allow.push(real);
+    }
+    let board = open_or_create(Path::new(&path))?;
+    let revision = board.doc.revision;
+    let board = Arc::new(Mutex::new(board));
+    let host = host::BoardHost {
+        board: board.clone(),
+        say: Arc::new(Mutex::new(String::new())),
+        allow,
+    };
+    let stdin = io::BufReader::new(io::stdin());
+    let mut stdout = io::stdout();
+    let served = refdesk_mcp::serve(&host, stdin, &mut stdout);
+    // Every edit already saved itself; this refreshes the stored preview.
+    let board = board.lock().unwrap_or_else(|e| e.into_inner());
+    if board.doc.revision != revision {
+        board.checkpoint()?;
+    }
+    served.map_err(anyhow::Error::from)
 }
 
 /// Open a project to edit it, creating it first when nothing is there: an empty

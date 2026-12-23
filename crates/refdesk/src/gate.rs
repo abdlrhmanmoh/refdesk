@@ -1,0 +1,730 @@
+//! Which files an AI may have Refdesk read. Refdesk opens a file with the
+//! person's rights, while the AI app only ever approved the tool and not the
+//! path, so every path that comes from an AI passes here.
+//!
+//! Free are the files in the board's own folder. For any other the person is
+//! asked in the window, once per folder; without a window there are only the
+//! folders given with `--allow`. What the person allows lasts as long as the
+//! board is open in the window and is never written down.
+//!
+//! Whether a file is there is no reason to ask or not: an AI that may not read
+//! a folder is not told what is in it.
+
+use crate::host::Wake;
+use anyhow::{Context, Result, bail, ensure};
+use refdesk_engine::{archive::Storage, platform};
+use refdesk_mcp::{Agent, LONGEST_ASK, Stop};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+
+/// How long a question is up. Common AI apps give up on a call after 60 s.
+const PATIENCE: Duration = Duration::from_secs(50);
+/// How long a no also answers what the same AI asks of the same folder next:
+/// apps send a file per call, and those behind the first come right after it.
+const SAME_NO: Duration = Duration::from_secs(5);
+/// Longer than any path that works on Linux and macOS, and than any in use on
+/// Windows.
+const LONGEST_PATH: usize = 4096;
+
+pub const LEAVING: &str = "Refdesk is closing or opening another board, so nothing was changed. \
+                           Read the board again before trying again.";
+
+/// What may be read for one call.
+#[derive(Clone, Default)]
+pub struct Allowed {
+    /// With all that is below them. Resolved, like all paths here.
+    folders: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    /// Whether there is a person who could allow more.
+    person: bool,
+}
+
+impl Allowed {
+    /// Without a window: the board's folder and those given with `--allow`.
+    pub fn headless(storage: &Storage, given: &[PathBuf]) -> Self {
+        let mut folders = given.to_vec();
+        folders.push(own_folder(storage));
+        Self {
+            folders,
+            ..Self::default()
+        }
+    }
+
+    fn covers(&self, real: &Path) -> bool {
+        self.folders.iter().any(|f| real.starts_with(f)) || self.files.iter().any(|f| f == real)
+    }
+
+    fn resolve(&self, path: &Path) -> Result<PathBuf> {
+        ensure!(path.is_absolute(), "provide an absolute file path");
+        ensure!(
+            path.as_os_str().len() <= LONGEST_PATH,
+            "this file path is too long"
+        );
+        // To look at a share is to sign in to whatever server the AI names, so
+        // the person is asked before that.
+        if platform::is_remote(path) && !self.covers(&platform::plain(path)) {
+            return Ok(platform::plain(path));
+        }
+        Ok(platform::resolve(path))
+    }
+
+    /// Open exactly the file that was decided on.
+    pub fn open(&self, path: &Path) -> Result<File> {
+        let real = self.resolve(path)?;
+        let shown = path.display();
+        if !self.covers(&real) {
+            match self.person {
+                true => bail!(
+                    "The person has not allowed Refdesk to read {shown}. Try again, so that they \
+                     are asked."
+                ),
+                false => bail!(
+                    "Refdesk may not read {shown}, as it is outside the board's folder: ask the \
+                     person to add --allow FOLDER to the command that starts this server, or send \
+                     the picture itself as data."
+                ),
+            }
+        }
+        platform::open_resolved(&real).with_context(|| format!("reading {shown}"))
+    }
+}
+
+/// The board folder, or the folder a packed board is in.
+fn own_folder(storage: &Storage) -> PathBuf {
+    platform::resolve(match storage {
+        Storage::Folder(dir, ..) => dir,
+        Storage::Packed(_) => platform::parent(storage.path()),
+    })
+}
+
+/// What the person is asked.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Question {
+    pub ticket: u64,
+    /// The name the AI gives itself.
+    pub agent: String,
+    pub folder: PathBuf,
+    /// The files in it that the call wants, at least one.
+    pub files: Vec<PathBuf>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Folder,
+    Files,
+    No,
+}
+
+enum Outcome {
+    Yes,
+    No,
+    Leaving,
+}
+
+struct Waiting {
+    question: Arc<Question>,
+    agent: String,
+    stop: Stop,
+    /// Since when it is the one the person sees.
+    since: Option<Instant>,
+    outcome: Option<Outcome>,
+}
+
+struct State {
+    folders: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    /// The latest no to each AI and folder.
+    refused: Vec<(String, PathBuf, Instant)>,
+    /// Oldest first; the person sees the first that is still open.
+    waiting: Vec<Waiting>,
+    tickets: u64,
+    /// Goes up each time the window leaves its board.
+    round: u64,
+    patience: Duration,
+}
+
+/// The window's gate: what the person allowed, and what they are being asked.
+/// Lock the board first if both are needed.
+pub struct Gate {
+    state: Mutex<State>,
+    wake: Arc<Wake>,
+}
+
+impl Gate {
+    pub fn new(wake: Arc<Wake>) -> Self {
+        Self {
+            state: Mutex::new(State {
+                folders: Vec::new(),
+                files: Vec::new(),
+                refused: Vec::new(),
+                waiting: Vec::new(),
+                tickets: 0,
+                round: 0,
+                patience: PATIENCE,
+            }),
+            wake,
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What may be read now for the board in `storage`.
+    pub fn allowed(&self, storage: &Storage) -> Allowed {
+        let own = own_folder(storage);
+        let state = self.state();
+        let mut folders = state.folders.clone();
+        folders.push(own);
+        Allowed {
+            folders,
+            files: state.files.clone(),
+            person: true,
+        }
+    }
+
+    /// Read it with the board locked and give it to [`admit`](Self::admit), so
+    /// that no question outlives the board it is about.
+    pub fn round(&self) -> u64 {
+        self.state().round
+    }
+
+    /// Ask the person about those of `paths` that may not be read yet, a folder
+    /// at a time, and wait for the answers. Not for a thread that holds the
+    /// board, nor for the window's.
+    pub fn admit(
+        &self,
+        agent: &Agent,
+        storage: &Storage,
+        paths: &[PathBuf],
+        round: u64,
+        stop: &Stop,
+    ) -> Result<()> {
+        let end = Instant::now() + Duration::from_secs(LONGEST_ASK);
+        loop {
+            // Looked at again after each answer, as it can cover several.
+            let allowed = self.allowed(storage);
+            // In this order a folder comes before those in it.
+            let mut wanted: BTreeMap<PathBuf, (&Path, BTreeSet<PathBuf>)> = BTreeMap::new();
+            for path in paths {
+                let real = allowed.resolve(path)?;
+                if !allowed.covers(&real) {
+                    let folder = real.parent().unwrap_or(&real).to_owned();
+                    let of = wanted.entry(folder);
+                    of.or_insert((path, BTreeSet::new())).1.insert(real);
+                }
+            }
+            let Some((folder, (path, files))) = wanted.pop_first() else {
+                return Ok(());
+            };
+            let shown = path.display();
+            match self.ask(agent, folder, files, round, end, stop) {
+                Some(Outcome::Yes) => {}
+                Some(Outcome::No) => bail!(
+                    "The person did not allow Refdesk to read {shown}, so nothing was changed. \
+                     Do not try it again unless they tell you to."
+                ),
+                Some(Outcome::Leaving) => bail!(LEAVING),
+                None if stop.has_left() => bail!("Stopped"),
+                None => bail!(
+                    "The person has not answered whether Refdesk may read {shown}, so nothing was \
+                     changed. Tell them that the Refdesk window asks for this, then try again."
+                ),
+            }
+        }
+    }
+
+    /// Put up one question and wait. `None` when nobody answered.
+    fn ask(
+        &self,
+        agent: &Agent,
+        folder: PathBuf,
+        files: BTreeSet<PathBuf>,
+        round: u64,
+        end: Instant,
+        stop: &Stop,
+    ) -> Option<Outcome> {
+        let ticket = {
+            let mut state = self.state();
+            if state.round != round {
+                return Some(Outcome::Leaving);
+            }
+            state.refused.retain(|r| r.2.elapsed() < SAME_NO);
+            if state
+                .refused
+                .iter()
+                .any(|r| r.0 == agent.id && r.1 == folder)
+            {
+                return Some(Outcome::No);
+            }
+            state.tickets += 1;
+            let question = Question {
+                ticket: state.tickets,
+                agent: agent.name.clone(),
+                folder,
+                files: files.into_iter().collect(),
+            };
+            state.waiting.push(Waiting {
+                question: Arc::new(question),
+                agent: agent.id.clone(),
+                stop: stop.clone(),
+                since: None,
+                outcome: None,
+            });
+            state.next();
+            state.tickets
+        };
+        self.wake.now();
+        let mut left = Duration::ZERO;
+        let outcome = loop {
+            stop.wait(left);
+            let mut state = self.state();
+            let of = |w: &Waiting| w.question.ticket == ticket;
+            let at = state.waiting.iter().position(of)?;
+            let patience = state.patience;
+            let one = &mut state.waiting[at];
+            let until = one.since.map_or(end, |since| end.min(since + patience));
+            left = until.saturating_duration_since(Instant::now());
+            let outcome = one.outcome.take();
+            if outcome.is_none() && !stop.has_left() && !left.is_zero() {
+                continue;
+            }
+            state.waiting.remove(at);
+            state.next();
+            break outcome;
+        };
+        self.wake.now();
+        outcome
+    }
+
+    /// The question to show, and how many wait behind it.
+    pub fn question(&self) -> Option<(Arc<Question>, usize)> {
+        let state = self.state();
+        let mut open = state.waiting.iter().filter(|w| w.outcome.is_none());
+        let first = open.next()?.question.clone();
+        Some((first, open.count()))
+    }
+
+    /// The person's answer. It also settles what else waits for the same.
+    pub fn answer(&self, ticket: u64, answer: Answer) {
+        let mut state = self.state();
+        let State {
+            folders,
+            files,
+            refused,
+            waiting,
+            ..
+        } = &mut *state;
+        let mut open = waiting.iter().filter(|w| w.outcome.is_none());
+        let Some(asked) = open.find(|w| w.question.ticket == ticket) else {
+            return;
+        };
+        let (question, agent) = (asked.question.clone(), asked.agent.clone());
+        match answer {
+            Answer::Folder => folders.push(question.folder.clone()),
+            Answer::Files => files.extend(question.files.iter().cloned()),
+            Answer::No => refused.push((agent.clone(), question.folder.clone(), Instant::now())),
+        }
+        let now = Allowed {
+            folders: folders.clone(),
+            files: files.clone(),
+            person: true,
+        };
+        for other in waiting.iter_mut().filter(|w| w.outcome.is_none()) {
+            if other.question.files.iter().all(|f| now.covers(f)) {
+                other.outcome = Some(Outcome::Yes);
+            } else if answer == Answer::No
+                && other.agent == agent
+                && other.question.folder == question.folder
+            {
+                other.outcome = Some(Outcome::No);
+            } else {
+                continue;
+            }
+            other.stop.wake();
+        }
+        state.next();
+    }
+
+    /// The window is about to leave its board: nobody is asked any more. Call
+    /// it with the board locked.
+    pub fn end_questions(&self) {
+        let mut state = self.state();
+        state.round += 1;
+        for one in &mut state.waiting {
+            one.outcome.get_or_insert(Outcome::Leaving);
+            one.stop.wake();
+        }
+    }
+
+    /// Another board is on screen: what was allowed was for the one before.
+    /// Call it with the board locked.
+    pub fn forget(&self) {
+        self.end_questions();
+        let mut state = self.state();
+        state.folders.clear();
+        state.files.clear();
+        state.refused.clear();
+    }
+
+    #[cfg(test)]
+    pub fn set_patience(&self, patience: Duration) {
+        self.state().patience = patience;
+    }
+}
+
+impl State {
+    /// Start the clock of the question that is now the one to show.
+    fn next(&mut self) {
+        let first = self.waiting.iter_mut().find(|w| w.outcome.is_none());
+        if let Some(first) = first
+            && first.since.is_none()
+        {
+            first.since = Some(Instant::now());
+            first.stop.wake();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use refdesk_engine::{archive, board::Board};
+    use std::{fs, thread};
+
+    /// A folder board and pictures beside it, with nobody at the window yet.
+    struct Desk {
+        gate: Gate,
+        storage: Storage,
+        /// Resolved, and holds the folders `board` and `pics`.
+        root: PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    fn ai(id: &str) -> Agent {
+        Agent {
+            id: id.into(),
+            name: format!("AI {id}"),
+        }
+    }
+
+    impl Desk {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(dir.path()).unwrap();
+            for folder in ["board", "pics/sub", "pics2"] {
+                fs::create_dir_all(root.join(folder)).unwrap();
+            }
+            for file in [
+                "board/in.png",
+                "pics/a.png",
+                "pics/b.png",
+                "pics/sub/c.png",
+                "pics2/d.png",
+            ] {
+                fs::write(root.join(file), file).unwrap();
+            }
+            let board = Board::open(root.join("board")).unwrap();
+            Self {
+                gate: Gate::new(Wake::new(|| ())),
+                storage: board.storage.clone(),
+                root,
+                _dir: dir,
+            }
+        }
+        fn admit(&self, agent: &str, paths: &[&str], stop: &Stop) -> Result<(), String> {
+            let paths: Vec<PathBuf> = paths.iter().map(|p| self.root.join(p)).collect();
+            let round = self.gate.round();
+            let done = self
+                .gate
+                .admit(&ai(agent), &self.storage, &paths, round, stop);
+            done.map_err(|e| format!("{e:#}"))
+        }
+        /// What needs no question.
+        fn free(&self, paths: &[&str]) {
+            // Would fail at once if anyone were asked.
+            let gone = Stop::default();
+            gone.set();
+            assert_eq!(self.admit("free", paths, &gone), Ok(()), "{paths:?}");
+        }
+        /// The question on screen, once one other than `last` is.
+        fn after(&self, last: u64) -> Arc<Question> {
+            let limit = Instant::now() + Duration::from_secs(10);
+            loop {
+                if let Some((q, _)) = self.gate.question()
+                    && q.ticket > last
+                {
+                    return q;
+                }
+                assert!(Instant::now() < limit, "nobody was asked");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        fn until_waiting(&self, count: usize) {
+            let limit = Instant::now() + Duration::from_secs(10);
+            while self.gate.state().waiting.len() != count {
+                assert!(Instant::now() < limit, "not {count} waiting");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        /// Make a request and give these answers. Returns it and the questions.
+        fn asked(
+            &self,
+            paths: &[&str],
+            answers: &[Answer],
+        ) -> (Result<(), String>, Vec<Arc<Question>>) {
+            thread::scope(|scope| {
+                let call = scope.spawn(|| self.admit("a", paths, &Stop::default()));
+                let mut last = 0;
+                let questions = answers.iter().map(|&answer| {
+                    let question = self.after(last);
+                    last = question.ticket;
+                    self.gate.answer(last, answer);
+                    question
+                });
+                let questions = questions.collect();
+                (call.join().unwrap(), questions)
+            })
+        }
+        fn read(&self, path: &str) -> Result<String, String> {
+            let allowed = self.gate.allowed(&self.storage);
+            let file = allowed.open(&self.root.join(path));
+            let file = file.map_err(|e| format!("{e:#}"))?;
+            Ok(std::io::read_to_string(file).unwrap())
+        }
+    }
+
+    #[test]
+    fn the_folder_of_the_board_is_free() {
+        let d = Desk::new();
+        fs::create_dir(d.root.join("board/more")).unwrap();
+        d.free(&[
+            "board/in.png",
+            "board/more/none.png",
+            "pics/../board/in.png",
+        ]);
+        assert_eq!(d.read("board/in.png").unwrap(), "board/in.png");
+
+        // For a packed board it is the folder the file is in.
+        let packed = d.root.join("pics/study.refdesk");
+        let board = Board::open(d.root.join("board")).unwrap();
+        archive::create(&packed, &board).unwrap();
+        let board = Board::open(packed).unwrap();
+        let allowed = Allowed::headless(&board.storage, &[]);
+        assert!(allowed.open(&d.root.join("pics/a.png")).is_ok());
+        assert!(allowed.open(&d.root.join("pics/sub/c.png")).is_ok());
+        assert!(allowed.open(&d.root.join("board/in.png")).is_err());
+    }
+
+    #[test]
+    fn many_files_of_a_folder_are_one_question_and_the_folder_covers_those_in_it() {
+        let d = Desk::new();
+        let paths = ["pics/a.png", "board/in.png", "pics/b.png", "pics/sub/c.png"];
+        let (done, asked) = d.asked(&paths, &[Answer::Folder]);
+        assert_eq!(done, Ok(()));
+        assert_eq!(asked[0].agent, "AI a");
+        assert_eq!(asked[0].folder, d.root.join("pics"));
+        let files = [d.root.join("pics/a.png"), d.root.join("pics/b.png")];
+        assert_eq!(asked[0].files, files);
+        d.free(&["pics/other.png", "pics/sub/deeper/x.png"]);
+        assert_eq!(d.read("pics/sub/c.png").unwrap(), "pics/sub/c.png");
+        // Its name begins like that of the folder, but it is another.
+        let (done, _) = d.asked(&["pics2/d.png"], &[Answer::No]);
+        assert!(done.is_err());
+        assert!(d.read("pics2/d.png").is_err());
+    }
+
+    #[test]
+    fn only_these_files_leaves_the_rest_of_the_folder_closed() {
+        let d = Desk::new();
+        let paths = ["pics/a.png", "pics2/d.png"];
+        let (done, asked) = d.asked(&paths, &[Answer::Files, Answer::Files]);
+        assert_eq!(done, Ok(()));
+        assert_eq!(asked[1].files, [d.root.join("pics2/d.png")]);
+        d.free(&paths);
+        let (done, asked) = d.asked(&["pics/a.png", "pics/b.png"], &[Answer::No]);
+        assert_eq!(asked[0].files, [d.root.join("pics/b.png")]);
+        let why = done.unwrap_err();
+        assert!(
+            why.contains("did not allow") && why.contains("b.png"),
+            "{why}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_and_dots_are_resolved_before_deciding() {
+        use std::os::unix::fs::symlink;
+        let d = Desk::new();
+        symlink(d.root.join("pics/a.png"), d.root.join("board/link.png")).unwrap();
+        symlink(d.root.join("pics"), d.root.join("board/folder")).unwrap();
+        symlink(d.root.join("pics/none.png"), d.root.join("board/dead.png")).unwrap();
+        for (path, real) in [
+            ("board/link.png", "pics/a.png"),
+            ("board/folder/b.png", "pics/b.png"),
+            ("board/../pics/a.png", "pics/a.png"),
+            ("board/dead.png", "pics/none.png"),
+        ] {
+            let why = d.read(path).unwrap_err();
+            assert!(!why.contains("pics/") || path.contains("pics/"), "{why}");
+            let (done, asked) = d.asked(&[path], &[Answer::No]);
+            assert!(done.is_err());
+            assert_eq!(asked[0].files, [d.root.join(real)], "{path}");
+            d.gate.forget();
+        }
+        // The other way in, a link into the board's folder is as free as that.
+        symlink(d.root.join("board"), d.root.join("pics/board")).unwrap();
+        d.free(&["pics/board/in.png"]);
+        // What was allowed is the file, not the name.
+        let (done, _) = d.asked(&["board/link.png"], &[Answer::Files]);
+        assert_eq!(done, Ok(()));
+        assert_eq!(d.read("board/link.png").unwrap(), "pics/a.png");
+        fs::remove_file(d.root.join("board/link.png")).unwrap();
+        symlink(d.root.join("pics2/d.png"), d.root.join("board/link.png")).unwrap();
+        assert!(d.read("board/link.png").is_err());
+    }
+
+    #[test]
+    fn a_missing_file_is_asked_for_and_refused_like_any_other() {
+        let d = Desk::new();
+        let said = |path: &str| {
+            let (done, asked) = d.asked(&[path], &[Answer::No]);
+            d.gate.forget();
+            assert_eq!(asked[0].folder, d.root.join("pics"));
+            let name = d.root.join(path).display().to_string();
+            [done.unwrap_err(), d.read(path).unwrap_err()].map(|e| e.replace(&name, "FILE"))
+        };
+        assert_eq!(said("pics/a.png"), said("pics/none.png"));
+        // Nor does a folder of the way say so.
+        assert_eq!(said("pics/a.png"), said("pics/sub/../a.png"));
+        // Where the AI may read it is told what is wrong.
+        assert!(
+            d.read("board/none.png")
+                .unwrap_err()
+                .starts_with("reading ")
+        );
+        for bad in [Path::new("pics/a.png"), Path::new("")] {
+            let done = d.gate.allowed(&d.storage).open(bad).unwrap_err();
+            assert!(done.to_string().contains("absolute"), "{done}");
+        }
+    }
+
+    #[test]
+    fn a_question_nobody_answers_ends_and_the_next_has_its_own_time() {
+        let d = Desk::new();
+        let patience = Duration::from_millis(400);
+        d.gate.set_patience(patience);
+        let timed = |agent, path| {
+            let done = d.admit(agent, &[path], &Stop::default());
+            (done, Instant::now())
+        };
+        thread::scope(|scope| {
+            let first = scope.spawn(|| timed("a", "pics/a.png"));
+            d.until_waiting(1);
+            let second = scope.spawn(|| timed("b", "pics2/d.png"));
+            d.until_waiting(2);
+            let (_, behind) = d.gate.question().unwrap();
+            assert_eq!(behind, 1);
+            let ((first, at), (second, later)) = (first.join().unwrap(), second.join().unwrap());
+            for why in [first.unwrap_err(), second.unwrap_err()] {
+                assert!(why.contains("has not answered"), "{why}");
+                assert!(
+                    why.contains("Tell them") && why.contains("try again"),
+                    "{why}"
+                );
+            }
+            assert!(later - at >= patience / 2, "{:?}", later - at);
+        });
+        assert!(d.gate.question().is_none());
+        // It was no answer: the next try asks again.
+        let (done, _) = d.asked(&["pics/a.png"], &[Answer::Files]);
+        assert_eq!(done, Ok(()));
+    }
+
+    #[test]
+    fn cancelling_takes_the_question_away_and_shows_the_next() {
+        let d = Desk::new();
+        let stop = Stop::default();
+        thread::scope(|scope| {
+            let first = scope.spawn(|| d.admit("a", &["pics/a.png"], &stop));
+            let shown = d.after(0);
+            let second = scope.spawn(|| d.admit("b", &["pics2/d.png"], &Stop::default()));
+            d.until_waiting(2);
+            stop.set();
+            assert!(first.join().unwrap().is_err());
+            // Too late for the one that is gone, and nothing to the next.
+            d.gate.answer(shown.ticket, Answer::Folder);
+            assert_eq!(d.after(shown.ticket).agent, "AI b");
+            assert!(d.read("pics/a.png").is_err());
+            d.gate.answer(shown.ticket + 1, Answer::Folder);
+            assert_eq!(second.join().unwrap(), Ok(()));
+        });
+    }
+
+    #[test]
+    fn an_answer_settles_everything_that_waits_for_the_same() {
+        let d = Desk::new();
+        for (answer, others) in [(Answer::No, false), (Answer::Folder, true)] {
+            thread::scope(|scope| {
+                let ask = |agent, path| {
+                    let d = &d;
+                    scope.spawn(move || d.admit(agent, &[path], &Stop::default()))
+                };
+                let same = [ask("a", "pics/a.png"), ask("a", "pics/b.png")];
+                d.until_waiting(2);
+                let other = ask("b", "pics/b.png");
+                d.until_waiting(3);
+                let first = d.after(0);
+                d.gate.answer(first.ticket, answer);
+                for call in same {
+                    assert_eq!(call.join().unwrap().is_ok(), answer == Answer::Folder);
+                }
+                if !others {
+                    // A no was said to one AI.
+                    let question = d.after(first.ticket);
+                    assert_eq!(question.agent, "AI b");
+                    d.gate.answer(question.ticket, Answer::No);
+                }
+                assert_eq!(other.join().unwrap().is_ok(), others);
+            });
+            // Also the one that comes right behind.
+            let gone = Stop::default();
+            gone.set();
+            let done = d.admit("a", &["pics/sub/../new.png"], &gone);
+            assert_eq!(done.is_ok(), others);
+            if !others {
+                assert!(done.unwrap_err().contains("did not allow"));
+                d.gate.forget();
+            }
+        }
+    }
+
+    #[test]
+    fn leaving_the_board_ends_the_questions_and_another_board_the_leave() {
+        let d = Desk::new();
+        let (done, _) = d.asked(&["pics/a.png"], &[Answer::Folder]);
+        assert_eq!(done, Ok(()));
+        let round = d.gate.round();
+        let paths = [d.root.join("pics2/d.png")];
+        thread::scope(|scope| {
+            let call = scope.spawn(|| d.admit("a", &["pics2/d.png"], &Stop::default()));
+            d.after(0);
+            d.gate.end_questions();
+            assert!(d.gate.question().is_none());
+            assert_eq!(call.join().unwrap().unwrap_err(), LEAVING);
+        });
+        // One that had looked at the board before that comes too late.
+        let stop = Stop::default();
+        let late = d.gate.admit(&ai("a"), &d.storage, &paths, round, &stop);
+        assert_eq!(late.unwrap_err().to_string(), LEAVING);
+        // The person stayed after all: what they allowed holds.
+        d.free(&["pics/a.png"]);
+        d.gate.forget();
+        assert!(d.read("pics/a.png").is_err());
+    }
+}
