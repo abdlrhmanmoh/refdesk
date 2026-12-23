@@ -74,7 +74,7 @@ refdesk pack Vehicle-editable Vehicle-v2.refdesk
 
 `build` skips subfolders and fails on any file it can't import. `build`, `pack` and `unpack` don't overwrite.
 
-The window saves after every edit, on a thread of its own, and opens, converts and imports on others (`crates/refdesk/src/ui/jobs.rs`). A `board_edit`, `board_add_image` or `board_history` call in the window answers once its save is on disk; if that failed, the change is still on the board and the answer has `"saved": false`. It does not keep earlier versions yet, although the engine can.
+The window saves after every edit, on a thread of its own, and opens, converts and imports on others (`crates/refdesk/src/ui/jobs.rs`). A `board_edit`, `board_add_image` or `board_history` call in the window answers once its save is on disk; if that failed, the change is still on the board and the answer has `"saved": false`. Where the file system cannot clone files (ext4, NTFS), a save of a packed board copies all its pictures, so the next automatic one then pauses for 1 to 10 seconds and covers every change made meanwhile; Ctrl+S, closing, leaving and those three calls end the pause. An AI that makes many edits in a row therefore still costs a copy each: put them in one `board_edit`. It does not keep earlier versions yet, although the engine can.
 
 ## Headless CLI
 

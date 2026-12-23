@@ -145,8 +145,8 @@ pub fn temp_beside(path: &Path) -> Result<NamedTempFile> {
 }
 /// A writable copy next to the original, as private as the original.
 /// Copy-on-write on Btrfs, XFS and APFS; a full copy, slower but just as
-/// crash-safe, everywhere else.
-pub fn clone_beside(path: &Path) -> Result<NamedTempFile> {
+/// crash-safe, everywhere else. Also says whether it had to copy.
+pub fn clone_beside(path: &Path) -> Result<(NamedTempFile, bool)> {
     let mut src = File::open(path)?;
     #[cfg(target_os = "macos")]
     {
@@ -164,16 +164,16 @@ pub fn clone_beside(path: &Path) -> Result<NamedTempFile> {
                 });
         if let Ok(out) = cloned {
             keep_access(out.as_file(), path)?;
-            return Ok(out);
+            return Ok((out, false));
         }
     }
     let mut out = temp_beside(path)?;
     #[cfg(target_os = "linux")]
     if rustix::fs::ioctl_ficlone(out.as_file(), &src).is_ok() {
-        return Ok(out);
+        return Ok((out, false));
     }
     std::io::copy(&mut src, out.as_file_mut())?;
-    Ok(out)
+    Ok((out, true))
 }
 
 /// The group bits become those of everyone else, so that a group which could

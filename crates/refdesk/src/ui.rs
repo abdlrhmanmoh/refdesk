@@ -1012,6 +1012,10 @@ impl eframe::App for BoardApp {
             self.leave(ctx);
         }
         let board = lock(&self.board);
+        if self.leaving.is_some() {
+            // Also what arrived since leaving began, such as files being added.
+            board.hurry_saves();
+        }
         self.wake.after_save(&board);
         self.desk.notice(&board);
     }

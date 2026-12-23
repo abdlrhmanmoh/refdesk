@@ -445,7 +445,8 @@ impl Package {
         *current = Arc::new(next);
         Ok(true)
     }
-    /// Cloning leaves the immutable asset prefix shared where supported.
+    /// Cloning leaves the immutable asset prefix shared where supported. Also
+    /// says whether it had to be copied instead.
     fn update(
         &self,
         old: &Index,
@@ -453,9 +454,9 @@ impl Package {
         doc: &Document,
         data: &[u8],
         png: Option<&[u8]>,
-    ) -> Result<NamedTempFile> {
+    ) -> Result<(NamedTempFile, bool)> {
         self.unchanged(old)?;
-        let mut out = platform::clone_beside(&self.path)?;
+        let (mut out, copied) = platform::clone_beside(&self.path)?;
         let mut truncate = out.as_file().try_clone()?;
         let mut w = ZipWriter::new_append(out.as_file_mut())?;
         for _ in TAIL {
@@ -484,7 +485,7 @@ impl Package {
         }
         w.finish()?;
         out.as_file().sync_all()?;
-        Ok(out)
+        Ok((out, copied))
     }
     /// Every member is copied, which a version 1 container needs when videos or
     /// models leave the board, and replaced posters need in any case.
@@ -540,13 +541,14 @@ impl Package {
             }
         }
     }
+    /// True when the file system cannot clone, so that all pictures were copied.
     pub(crate) fn save(
         &self,
         src: &Storage,
         doc: &Document,
         refresh: bool,
         versions: Option<&Versions>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let data = serde_json::to_vec(doc)?;
         loop {
             let old = self.index();
@@ -563,16 +565,18 @@ impl Package {
             let changed = old.document != data;
             let needs_preview = refresh && doc.revision != old.preview_revision;
             if !changed && !needs_preview && !new_posters && !stale_posters && !demote {
-                return self.unchanged(&old);
+                return self.unchanged(&old).map(|()| false);
             }
             let png = needs_preview.then(|| preview(src, doc));
             let out = if demote || stale_posters {
+                // Copies on every file system, but the next save will not.
                 self.rewrite(&old, src, doc, &data, png.as_deref(), versions)
+                    .map(|out| (out, false))
             } else {
                 self.update(&old, src, doc, &data, png.as_deref())
             };
-            let out = match out {
-                Ok(out) => out,
+            let (out, copied) = match out {
+                Ok(done) => done,
                 // Retry if another publisher advanced the index while we prepared this copy.
                 Err(_) if !Arc::ptr_eq(&old, &self.index()) => continue,
                 Err(e) => return Err(e),
@@ -580,7 +584,7 @@ impl Package {
             if self.publish(&old, out)? {
                 self.clean_stage(src, &old, doc);
                 self.dirty.store(true, Ordering::Release);
-                return Ok(());
+                return Ok(copied);
             }
         }
     }
@@ -627,7 +631,7 @@ impl Package {
             stage(&old, src, &dropped)?;
             complete(&self.path, src, doc, &data, &files, &png, doc.revision)?
         } else {
-            self.update(&old, src, doc, &data, Some(&png))?
+            self.update(&old, src, doc, &data, Some(&png))?.0
         };
         if self.publish(&old, out)? {
             self.clean_stage(src, &old, doc);
