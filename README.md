@@ -1,5 +1,7 @@
 # <img src="assets/io.refdesk.Refdesk.svg" width="38" alt=""> Refdesk
 
+> **On the `rust-native` branch:** [Try the experimental Rust viewer](native/README.md) with `cargo run --locked --release --manifest-path native/Cargo.toml`. It opens packed boards read-only without GTK. The guide below describes the existing editor.
+
 Refdesk is a reference board for artists. Gather images, compare colors and values, and sketch ideas beside your references. It works offline and saves your boards on your computer. No account required.
 
 Refdesk also has a **built-in MCP server**. Connect an AI assistant to your open board, or have it prepare a separate project without opening a window.
