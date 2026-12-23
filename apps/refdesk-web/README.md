@@ -14,9 +14,11 @@ cd apps/refdesk-web
 trunk build --release          # -> dist/
 ```
 
-Trunk drives `wasm-bindgen` at the version pinned in `Cargo.lock` and
-runs `wasm-opt -Oz` (needs `wasm-opt` on PATH; without it the build
-still succeeds, larger). Serve `dist/` over http(s) or localhost —
+Trunk drives `wasm-bindgen` at the version pinned in `Cargo.lock`.
+`wasm-opt` is currently off (`data-wasm-opt="0"` in `index.html`)
+because trunk's download of binaryen timed out here; re-enable with
+`data-wasm-opt="z"` once it is installed. Serve `dist/` over http(s)
+or localhost —
 `file://` cannot work (wasm streaming compilation and workers need a
 secure context).
 

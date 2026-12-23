@@ -16,7 +16,10 @@ and a 2048px atlas.
 
 The window widget now lives in `refdesk-ui` behind a `BoardSource` intent trait (desktop adapts the
 engine board); every tier compiles for wasm32 (`cargo xtask wasm`), with the runtime caveats recorded
-in `ARCHITECTURE.md`.
+in `ARCHITECTURE.md`. `apps/refdesk-web` is the matching web shell over a memory document (dropped
+pictures only, nothing persists): `trunk build --release` produces `dist/` at 9.8 MB wasm raw /
+3.5 MB gzip with the `[profile.web]` settings, `wasm-opt` off because trunk's binaryen download timed
+out here. Serving verified; running in a real browser not yet (no browser on this machine).
 
 **Still stubbed, by decision:** `refdesk-media` and `refdesk-model` (the `wip/media` and
 `wip/model3d` branches were never compiled; video/3D items have no live rendering yet).

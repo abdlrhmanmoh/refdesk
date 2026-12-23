@@ -4,7 +4,10 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Refdesk</title>
-<link data-trunk rel="rust" data-wasm-opt="z" data-weak-refs />
+<!-- wasm-opt off for now: trunk's download of binaryen timed out on this
+     machine; the Craft xtask treats wasm-opt as optional too. Re-enable
+     with data-wasm-opt="z" once binaryen is installed locally. -->
+<link data-trunk rel="rust" data-wasm-opt="0" data-weak-refs data-cargo-profile="web" />
 <style>
   html, body { margin: 0; height: 100%; background: #181a1f; }
   #refdesk_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
@@ -12,15 +15,6 @@
 </head>
 <body>
 <canvas id="refdesk_canvas"></canvas>
-<script type="module">
-  import init, { WebHandle } from "./refdesk_web.js";
-  const canvas = document.getElementById("refdesk_canvas");
-  const wasm = await init({ module_or_path: canvas });
-  const handle = new WebHandle();
-  await handle.start(canvas);
-  // Keep the handle reachable for debugging in the console.
-  window.refdesk = handle;
-  void wasm;
-</script>
+
 </body>
 </html>

@@ -278,37 +278,41 @@ impl eframe::App for WebApp {
     }
 }
 
+/// Trunk's injected loader initializes the module and runs this start
+/// function; it finds the canvas trunk's page declares.
 #[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub struct WebHandle {
-    runner: eframe::WebRunner,
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+async fn start() {
+    use wasm_bindgen::JsCast;
+    eframe::WebLogger::init(log::LevelFilter::Info).ok();
+    console_error_panic_hook();
+    let document = web_sys::window()
+        .and_then(|w| w.document())
+        .expect("page has a document");
+    let canvas = document
+        .get_element_by_id("refdesk_canvas")
+        .and_then(|el| el.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+        .expect("page has a #refdesk_canvas");
+    let runner = eframe::WebRunner::new();
+    if let Err(e) = runner
+        .start(
+            canvas,
+            eframe::WebOptions::default(),
+            Box::new(|cc| Ok(Box::new(WebApp::new(cc.egui_ctx.clone())))),
+        )
+        .await
+    {
+        log::error!("failed to start refdesk-web: {e:?}");
+    }
+    // The runner owns the canvas from here; forgetting it leaks the runner
+    // handle but keeps the app alive for the page's lifetime, which is the
+    // whole session. Dropping it would stop the app.
+    std::mem::forget(runner);
 }
 
 #[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen]
-impl WebHandle {
-    #[expect(clippy::new_without_default)]
-    #[wasm_bindgen::prelude::wasm_bindgen(constructor)]
-    pub fn new() -> Self {
-        eframe::WebLogger::init(log::LevelFilter::Info).ok();
-        Self {
-            runner: eframe::WebRunner::new(),
-        }
-    }
-
-    #[wasm_bindgen::prelude::wasm_bindgen]
-    pub async fn start(
-        &self,
-        canvas: web_sys::HtmlCanvasElement,
-    ) -> Result<(), wasm_bindgen::JsValue> {
-        self.runner
-            .start(
-                canvas,
-                eframe::WebOptions::default(),
-                Box::new(|cc| Ok(Box::new(WebApp::new(cc.egui_ctx.clone())))),
-            )
-            .await
-    }
+fn console_error_panic_hook() {
+    console_error_panic_hook::set_once();
 }
 
 #[cfg(test)]
