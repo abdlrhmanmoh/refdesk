@@ -17,8 +17,12 @@ fn refdesk(dir: &TempDir) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_refdesk"));
     cmd.current_dir(dir.path())
         .env("REFDESK_HOME", dir.path().join("home"))
+        // Also where no variable says that there is no display.
+        .env("REFDESK_NO_DIALOG", "1")
         .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY");
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("DBUS_SESSION_BUS_ADDRESS");
     cmd
 }
 

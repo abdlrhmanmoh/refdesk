@@ -1,0 +1,156 @@
+//! PureRef conversion through the built binary: all or nothing, never over an
+//! existing file, and one bad picture does not lose the board.
+
+use serde_json::Value;
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output, Stdio},
+};
+use tempfile::{TempDir, tempdir};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../refdesk-pur/tests/fixtures");
+
+fn fixture(name: &str) -> Vec<u8> {
+    fs::read(Path::new(FIXTURES).join(name)).unwrap()
+}
+
+/// The fixture with its `nth` PNG given a width of 0, which cannot be decoded.
+fn broken(name: &str, nth: usize) -> Vec<u8> {
+    let mut bytes = fixture(name);
+    let at = bytes
+        .windows(8)
+        .enumerate()
+        .filter(|(_, w)| *w == b"\x89PNG\r\n\x1a\n")
+        .nth(nth)
+        .unwrap()
+        .0;
+    bytes[at + 16..at + 20].fill(0);
+    bytes
+}
+
+fn run(dir: &TempDir, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_refdesk"))
+        .args(args)
+        .current_dir(dir.path())
+        .env("REFDESK_HOME", dir.path().join("home"))
+        .env("REFDESK_NO_DIALOG", "1")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn read(dir: &TempDir, board: &str) -> (Value, String) {
+    let out = run(dir, &["-b", board, "--read"]);
+    assert!(out.status.success(), "{board}: {out:?}");
+    (
+        serde_json::from_slice(&out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn failure(dir: &TempDir, args: &[&str]) -> String {
+    let out = run(dir, args);
+    assert!(!out.status.success(), "{args:?}: {out:?}");
+    String::from_utf8(out.stderr).unwrap()
+}
+
+fn names(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "home")
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_converted_board_is_one_packed_file() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("old.pur"), fixture("v1.pur")).unwrap();
+    let (state, _) = read(&dir, "old.pur");
+    assert_eq!(state["total"], 1);
+    assert_eq!(state["storage"], "zip");
+    assert!(dir.path().join("old.refdesk").is_file());
+    assert_eq!(read(&dir, "old.refdesk").0["total"], 1);
+}
+
+#[test]
+fn rotated_items_make_the_board_version_2() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("turned.pur"), fixture("made1.pur")).unwrap();
+    let (state, _) = read(&dir, "turned.pur");
+    assert!(
+        state["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["rot"].as_f64().is_some_and(|r| r != 0.))
+    );
+    assert_eq!(state["format"], "refdesk/2");
+    assert_eq!(read(&dir, "turned.refdesk").0["format"], "refdesk/2");
+    // A board without rotation stays readable by older editors.
+    fs::write(dir.path().join("plain.pur"), fixture("v1.pur")).unwrap();
+    assert_eq!(read(&dir, "plain.pur").0["format"], "refdesk/1");
+}
+
+#[test]
+fn an_unreadable_picture_is_left_out_and_reported() {
+    let dir = tempdir().unwrap();
+    // The first file is shown twice, so two places on the board are lost.
+    fs::write(dir.path().join("old.pur"), broken("made1.pur", 0)).unwrap();
+    let (state, error) = read(&dir, "old.pur");
+    assert_eq!(state["total"], 5, "{error}");
+    assert!(
+        error.contains(
+            "Left out of the PureRef board: 2 unreadable pictures, \
+             2 linked pictures (their files are not inside the board)"
+        ),
+        "{error}"
+    );
+    assert_eq!(read(&dir, "old.refdesk").0["total"], 5);
+}
+
+#[test]
+fn a_failed_conversion_leaves_nothing_and_can_be_tried_again() {
+    let dir = tempdir().unwrap();
+    // The only thing on this board cannot be read.
+    fs::write(dir.path().join("old.pur"), broken("v1.pur", 0)).unwrap();
+    for _ in 0..2 {
+        let error = failure(&dir, &["-b", "old.pur", "--read"]);
+        assert!(error.contains("Nothing could be converted"), "{error}");
+        assert_eq!(names(&dir), ["old.pur"]);
+    }
+    fs::write(dir.path().join("old.pur"), fixture("v1.pur")).unwrap();
+    assert_eq!(read(&dir, "old.pur").0["total"], 1);
+}
+
+#[test]
+fn a_conversion_never_overwrites() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("old.pur"), fixture("v1.pur")).unwrap();
+    let taken = dir.path().join("old.refdesk");
+    fs::write(&taken, "mine").unwrap();
+    let error = failure(&dir, &["-b", "old.pur", "--read"]);
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(fs::read(&taken).unwrap(), b"mine");
+    fs::remove_file(&taken).unwrap();
+    fs::create_dir(&taken).unwrap();
+    let error = failure(&dir, &["-b", "old.pur", "--read"]);
+    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(fs::read_dir(&taken).unwrap().count(), 0);
+    #[cfg(unix)]
+    {
+        fs::remove_dir(&taken).unwrap();
+        std::os::unix::fs::symlink("nowhere", &taken).unwrap();
+        let error = failure(&dir, &["-b", "old.pur", "--read"]);
+        assert!(error.contains("already exists"), "{error}");
+        assert_eq!(fs::read_link(&taken).unwrap(), Path::new("nowhere"));
+        assert!(!dir.path().join("nowhere").exists());
+    }
+}

@@ -1,14 +1,16 @@
+mod convert;
+mod dialog;
 mod host;
 mod ui;
 
 use anyhow::{Context, Result, bail, ensure};
+use convert::LeftOut;
 use refdesk_core::Assets;
 use refdesk_engine::{archive, assets, board::Board, data_dir, lock};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -73,7 +75,7 @@ fn main() -> Result<()> {
             println!(
                 "refdesk                         Open the shared window
 refdesk NAME.refdesk            Open a portable file, a board folder or board.json
-refdesk NAME.pur                Convert a PureRef board to NAME.refdesk (folder) and open it
+refdesk NAME.pur                Convert a PureRef board to NAME.refdesk and open it
 
 refdesk -b BOARD [OPTIONS]      Run without a window
   --import PATH                 Add an image or folder (repeatable)
@@ -159,104 +161,76 @@ fn live_socket() -> PathBuf {
 }
 
 /// Open an existing project folder, `.refdesk` file, or PureRef `.pur` board
-/// (converted into a new folder project beside it) to edit it. Fails when
+/// (converted into a new `.refdesk` file beside it) to edit it. Fails when
 /// another process has it.
 pub fn open_board(path: &Path) -> Result<Board> {
+    Ok(open_board_reporting(path)?.0)
+}
+
+/// `open_board`, also telling what a PureRef conversion left out.
+pub fn open_board_reporting(path: &Path) -> Result<(Board, LeftOut)> {
     ensure!(path.try_exists()?, "No board at {}", path.display());
     if holds_pur(path)? {
-        return convert_pur(path);
+        return convert::convert(path);
     }
-    Board::open(path.to_path_buf())
+    Ok((Board::open(path.to_path_buf())?, LeftOut::default()))
 }
 
 /// The same for jobs that only look, which also work beside an editor.
 fn open_board_read_only(path: &Path) -> Result<Board> {
     if holds_pur(path)? {
-        return convert_pur(path);
+        return Ok(convert::convert(path)?.0);
     }
     Board::open_read_only(path)
 }
 
+/// Looks no further than the header, as boards can be very large.
 fn holds_pur(path: &Path) -> Result<bool> {
-    Ok(path.is_file() && (is_pur_name(path) || refdesk_pur::is_pur(&fs::read(path)?)))
-}
-
-fn convert_pur(path: &Path) -> Result<Board> {
-    let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let pur = refdesk_pur::read(&bytes)?;
-    let dest = path.with_extension("refdesk");
-    // Claims the name, so that two conversions cannot share one folder.
-    fs::create_dir(&dest).map_err(|e| match e.kind() {
-        io::ErrorKind::AlreadyExists => anyhow::anyhow!("{} already exists", dest.display()),
-        _ => anyhow::Error::new(e).context(format!("creating {}", dest.display())),
-    })?;
-    let mut board = Board::open(dest)?;
-    let mut items = Vec::new();
-    let mut assets_by_key: HashMap<i64, String> = HashMap::new();
-    for entry in &pur.entries {
-        match entry {
-            refdesk_pur::Entry::Image(image) => {
-                if !assets_by_key.contains_key(&image.key) {
-                    let imported = refdesk_engine::assets::import_bytes(
-                        &board.storage,
-                        &image.name,
-                        &image.data,
-                        None,
-                    )
-                    .with_context(|| format!("importing pur picture {}", image.name))?;
-                    let key = imported
-                        .first()
-                        .and_then(|it| it.asset())
-                        .map(|(_, k)| k.to_string())
-                        .context("imported picture has no asset")?;
-                    assets_by_key.insert(image.key, key);
-                }
-                let key = &assets_by_key[&image.key];
-                let pixels = image_dimensions(&image.data).unwrap_or([1, 1]);
-                items.push(refdesk_pur::to_item(image, key, pixels));
-            }
-            refdesk_pur::Entry::Note(note) => {
-                items.push(refdesk_pur::note_item(note, |text, size| {
-                    let layout = refdesk_text::layout(text, 400.);
-                    let scale = size / 18.;
-                    [f64::from(layout.w) * scale, f64::from(layout.h) * scale]
-                }));
-            }
-        }
+    /// The most `refdesk_pur::is_pur` looks at: a length and 20 bytes of version.
+    const HEADER: u64 = 24;
+    if !path.is_file() {
+        return Ok(false);
     }
-    if !items.is_empty() {
-        for item in &mut items {
-            item.id = board.alloc();
-        }
-        *board.doc.items_mut() = items;
-        board.save()?;
+    if is_pur_name(path) {
+        return Ok(true);
     }
-    eprintln!(
-        "converted {} entries ({} linked pictures left out)",
-        pur.entries.len(),
-        pur.skipped.linked
-    );
-    Ok(board)
+    let mut header = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(HEADER).read_to_end(&mut header))
+        .with_context(|| format!("reading {}", path.display()))?;
+    Ok(refdesk_pur::is_pur(&header))
 }
 
-fn image_dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
-    let reader = image::ImageReader::new(io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    reader.into_dimensions().ok().map(|(w, h)| [w, h])
-}
-
+/// The window. What keeps it from appearing is also said in a dialog, for
+/// someone who started it from an icon and sees no terminal.
 fn run_window(path: Option<PathBuf>) -> Result<()> {
+    if let Err((message, error)) = window(path) {
+        // Printed first: the dialog stays until it is dismissed.
+        eprintln!("Error: {error:?}");
+        dialog::show(&message);
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+/// Returns what to tell the person along with the error.
+fn window(path: Option<PathBuf>) -> Result<(), (String, anyhow::Error)> {
     let path = match path {
         Some(p) => p,
         None => {
             // The one board that is made on demand.
             let shared = data_dir().join("shared");
-            fs::create_dir_all(&shared)?;
+            fs::create_dir_all(&shared).map_err(|e| {
+                let e = anyhow::Error::new(e);
+                (dialog::open_message(&shared, &e), e)
+            })?;
             shared
         }
     };
-    let board = open_board(&path)?;
+    // ponytail: what a conversion left out is only on stderr until the window
+    // takes a notice (`LeftOut::sentence`).
+    let (board, _left_out) =
+        open_board_reporting(&path).map_err(|e| (dialog::open_message(&path, &e), e))?;
     // Held while the window, and so its socket, is there.
     let _window = lock::window(&data_dir());
     let title = path
@@ -274,7 +248,7 @@ fn run_window(path: Option<PathBuf>) -> Result<()> {
         options,
         Box::new(move |_cc| Ok(Box::new(ui::BoardApp::new(board)))),
     )
-    .map_err(|e| anyhow::anyhow!("{e}"))
+    .map_err(|e| (dialog::window_message(&e), anyhow::anyhow!("{e}")))
 }
 
 fn unpack(src: &Path, dst: &Path) -> Result<()> {
@@ -462,4 +436,42 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    /// Bytes this thread has read so far.
+    fn bytes_read() -> u64 {
+        let io = fs::read_to_string("/proc/thread-self/io").unwrap();
+        io.lines()
+            .find_map(|l| l.strip_prefix("rchar: "))
+            .unwrap()
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn looking_for_a_pureref_header_reads_only_the_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let pur = include_bytes!("../../refdesk-pur/tests/fixtures/v1.pur");
+        for (name, start, is) in [
+            ("big.refdesk", &b"PK\x03\x04"[..], false),
+            ("big", pur, true),
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, start).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(16 << 20)
+                .unwrap();
+            let before = bytes_read();
+            assert_eq!(holds_pur(&path).unwrap(), is, "{name}");
+            let read = bytes_read() - before;
+            assert!(read < 4096, "{name}: {read} bytes read");
+        }
+    }
 }

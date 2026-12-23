@@ -17,10 +17,13 @@ fn refdesk(dir: &TempDir) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_refdesk"));
     cmd.current_dir(dir.path())
         .env("REFDESK_HOME", dir.path().join("home"))
+        // Also where no variable says that there is no display.
+        .env("REFDESK_NO_DIALOG", "1")
         // Nothing here may reach a desktop.
         .env_remove("DISPLAY")
         .env_remove("WAYLAND_DISPLAY")
-        .env_remove("WAYLAND_SOCKET");
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("DBUS_SESSION_BUS_ADDRESS");
     cmd
 }
 
@@ -360,7 +363,7 @@ fn a_pureref_board_is_converted_once_into_a_locked_project() {
     );
     fs::copy(pur, dir.path().join("old.pur")).unwrap();
     let owner = Mcp::open(&dir, "old.pur");
-    assert!(dir.path().join("old.refdesk/board.json").is_file());
+    assert!(dir.path().join("old.refdesk").is_file());
     refused(&dir, &["mcp", "--headless", "old.refdesk"]);
     owner.close();
     let again = run(&dir, &["-b", "old.pur", "--read"]);
