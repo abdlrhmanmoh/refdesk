@@ -28,16 +28,22 @@ use std::{
 mod actions;
 mod clipboard;
 #[cfg(test)]
+mod crop_pick;
+mod eyedropper;
+#[cfg(test)]
 mod flows;
 mod jobs;
 mod menu;
 #[cfg(test)]
 mod notes;
+mod toast;
 
 use actions::Action;
 use clipboard::Clipboard;
+use eyedropper::Eyedropper;
 use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Releases, Task, block_on};
 use menu::Menu;
+use toast::Toast;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -149,6 +155,8 @@ pub struct BoardApp {
     clipboard: Clipboard,
     /// The right-click menu of the selection.
     menu: Menu,
+    eyedropper: Eyedropper,
+    toast: Toast,
     leaving: Option<Leaving>,
     may_close: bool,
     /// The server's end, for tests to call as several AIs at once.
@@ -310,6 +318,8 @@ impl BoardApp {
             copying: None,
             clipboard: Clipboard::default(),
             menu: Menu::default(),
+            eyedropper: Eyedropper::default(),
+            toast: Toast::default(),
             leaving: None,
             may_close: false,
             #[cfg(test)]
@@ -879,9 +889,10 @@ impl BoardApp {
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         let mut pick = None;
         let mut edit = None;
-        let mut zoom = None;
+        let mut command = None;
         egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            // Narrow windows must not push buttons out of reach.
+            ui.horizontal_wrapped(|ui| {
                 let free = self.dialog.is_none() && self.leaving.is_none();
                 let open = egui::Button::new("Open…");
                 if ui
@@ -898,37 +909,44 @@ impl BoardApp {
                 if ui
                     .add_enabled(board.can_undo(), egui::Button::new("Undo"))
                     .clicked()
-                    && let Err(e) = board.history(false)
                 {
-                    self.error = Some(format!("{e:#}"));
+                    self.widget.end_crop();
+                    if let Err(e) = board.history(false) {
+                        self.error = Some(format!("{e:#}"));
+                    }
                 }
                 if ui
                     .add_enabled(board.can_redo(), egui::Button::new("Redo"))
                     .clicked()
-                    && let Err(e) = board.history(true)
                 {
-                    self.error = Some(format!("{e:#}"));
+                    self.widget.end_crop();
+                    if let Err(e) = board.history(true) {
+                        self.error = Some(format!("{e:#}"));
+                    }
                 }
                 if ui
                     .add_enabled(board.can_undo_ai(), egui::Button::new("Undo AI"))
                     .on_hover_text("Take back the AI's last change")
                     .clicked()
-                    && let Err(e) = board.undo_ai()
                 {
-                    self.error = Some(format!("{e:#}"));
+                    self.widget.end_crop();
+                    if let Err(e) = board.undo_ai() {
+                        self.error = Some(format!("{e:#}"));
+                    }
                 }
                 if ui.button("Fit").clicked() {
                     let _ = board.focus(None);
                 }
-                for (name, command, hint) in [
+                for (name, zoom, hint) in [
                     ("−", Command::ZoomOut, "Zoom out (−)"),
                     ("+", Command::ZoomIn, "Zoom in (+)"),
                 ] {
                     if ui.button(name).on_hover_text(hint).clicked() {
-                        zoom = Some(command);
+                        command = Some(zoom);
                     }
                 }
-                let menu = ui.button("Edit");
+                let cropping = self.widget.tools.tool() == Tool::Crop;
+                let menu = ui.add_enabled(!cropping, egui::Button::new("Edit"));
                 if menu.clicked() {
                     edit = Some(menu.rect.left_bottom());
                 }
@@ -940,12 +958,17 @@ impl BoardApp {
                     (Tool::Rect, "Rectangle", "R"),
                     (Tool::Eraser, "Eraser", "E"),
                     (Tool::Note, "Note", "N"),
+                    (Tool::Picker, "Picker", "I"),
                 ] {
                     let active = self.widget.tools.tool() == tool;
                     let button = egui::Button::selectable(active, name);
                     if ui.add(button).on_hover_text(hint).clicked() {
                         self.widget.tools.set_tool(tool);
                     }
+                }
+                let crop = egui::Button::selectable(cropping, "Crop");
+                if ui.add(crop).on_hover_text("C").clicked() {
+                    command = Some(Command::Crop);
                 }
                 let drawing = matches!(
                     self.widget.tools.tool(),
@@ -1003,14 +1026,19 @@ impl BoardApp {
                 self.widget.tools.set_tool(Tool::Select);
             }
         }
-        if let Some(command) = zoom {
-            let mut board = lock(&self.board);
-            let mut source = EngineSource {
-                board: &mut board,
-                error: &mut self.error,
-            };
-            self.widget.command(&mut source, command);
+        if let Some(command) = command {
+            self.command(command);
         }
+    }
+
+    /// A command of the widget's from a button or menu.
+    fn command(&mut self, command: Command) {
+        let mut board = lock(&self.board);
+        let mut source = EngineSource {
+            board: &mut board,
+            error: &mut self.error,
+        };
+        self.widget.command(&mut source, command);
     }
 }
 
@@ -1131,13 +1159,19 @@ impl eframe::App for BoardApp {
         self.add(dropped);
         // A batch that waited for a drag to end.
         self.poll_adding();
+        self.eyedropper(ui.ctx());
         let off = typing || self.leaving.is_some() || self.may_close || self.widget.busy();
         self.clipboard(ui.ctx(), off);
         self.menu(
             ui.ctx(),
-            typing || self.leaving.is_some() || self.may_close || self.hidden,
+            typing
+                || self.leaving.is_some()
+                || self.may_close
+                || self.hidden
+                || self.widget.tools.tool() == Tool::Crop,
             self.widget.busy(),
         );
+        self.toast.ui(ui.ctx(), self.widget.rect());
         self.leaving_dialog(ui.ctx());
         // What the person did this frame; a comment of theirs calls an AI.
         let mut board = lock(&self.board);

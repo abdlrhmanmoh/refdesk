@@ -4,7 +4,7 @@ use super::actions::{Action, Needs};
 use super::{BoardApp, lock};
 use egui::{Key, PointerButton, Pos2};
 use refdesk_core::arrange;
-use refdesk_ui::Tool;
+use refdesk_ui::{Command, Tool};
 
 /// A right press waiting to see whether it is a click or a pan, and the menu.
 #[derive(Default)]
@@ -69,15 +69,17 @@ impl BoardApp {
         let Some(at) = self.menu.at else {
             return;
         };
-        let [any, image, several] = {
+        let [any, image, one_image, several] = {
             let board = lock(&self.board);
             [
                 Needs::Any.met(&board),
                 Needs::Image.met(&board),
+                Needs::OneImage.met(&board),
                 Needs::Several.met(&board),
             ]
         };
         let mut action = None;
+        let mut crop = false;
         let shown = egui::Area::new(egui::Id::unique("item_menu"))
             .fixed_pos(at)
             .order(egui::Order::Foreground)
@@ -116,6 +118,9 @@ impl BoardApp {
                             }
                         }
                         ui.separator();
+                    }
+                    if one_image && entry(ui, "Crop", "C") {
+                        crop = true;
                     }
                     if image {
                         if entry(ui, "Rotate", "T") {
@@ -157,6 +162,12 @@ impl BoardApp {
         if let Some(action) = action {
             self.menu.at = None;
             self.act(action);
+        }
+        if crop {
+            self.menu.at = None;
+            self.command(Command::Crop);
+            // The crop appears in the next frame.
+            ctx.request_repaint();
         }
     }
 

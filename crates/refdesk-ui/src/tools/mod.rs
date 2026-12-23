@@ -12,6 +12,8 @@ mod pick;
 mod resize;
 mod select;
 
+pub(crate) use crop::croppable;
+
 use crate::{BoardSource, Mark};
 use refdesk_core::{Edit, Item, Pt, View};
 use std::collections::{HashMap, HashSet};
@@ -39,7 +41,8 @@ impl Tool {
             Tool::Eraser => Box::new(erase::Eraser::default()),
             Tool::Note => Box::new(note::Note::default()),
             Tool::Picker => Box::new(pick::Picker),
-            Tool::Crop => Box::new(crop::Crop),
+            // Without a picture it ends at once: see `ToolState::crop`.
+            Tool::Crop => Box::new(crop::Crop::default()),
         }
     }
 }
@@ -83,6 +86,11 @@ pub enum Effect {
     Apply(Edit),
     /// Type in place into this note; id 0 for one that is not on the board yet.
     Write(Box<Item>),
+    /// Change to another tool.
+    Tool(Tool),
+    /// Find the color of the originals at this board point. See
+    /// [`crate::BoardWidget::take_sample`].
+    Sample(Pt),
 }
 
 /// What to show over the board.
@@ -95,6 +103,8 @@ pub struct Preview {
     /// Drawn above the board.
     pub top: Vec<Item>,
     pub marks: Vec<Mark>,
+    /// The picture being cropped, shown whole.
+    pub crop: Option<refdesk_canvas::Crop>,
     pub cursor: egui::CursorIcon,
 }
 
@@ -114,6 +124,15 @@ pub trait Handler {
     fn double_click(&mut self, _cx: &Cx, _p: Pointer) -> Vec<Effect> {
         vec![]
     }
+    /// Enter was pressed while no button was down.
+    fn enter(&mut self, _cx: &Cx) -> Vec<Effect> {
+        vec![]
+    }
+    /// Called before each frame's gestures: the board may have changed under
+    /// the tool, as when an AI deletes what it works on.
+    fn check(&mut self, _cx: &Cx) -> Vec<Effect> {
+        vec![]
+    }
     /// Drop the gesture in progress.
     fn cancel(&mut self) {}
     /// `hover` is the pointer over the board when no button is down.
@@ -126,6 +145,9 @@ pub enum Input {
     Move(Pointer),
     Release(Pointer),
     DoubleClick(Pointer),
+    Enter,
+    /// A frame begins.
+    Check,
 }
 
 struct Held {
@@ -142,6 +164,8 @@ pub struct ToolState {
     handler: Box<dyn Handler>,
     pan: pan::Pan,
     held: Option<Held>,
+    /// The drawing tool to go back to once a color is picked.
+    after_pick: Tool,
 }
 
 impl Default for ToolState {
@@ -153,6 +177,7 @@ impl Default for ToolState {
             handler: Tool::default().handler(),
             pan: pan::Pan::default(),
             held: None,
+            after_pick: Tool::Pen,
         }
     }
 }
@@ -164,10 +189,27 @@ impl ToolState {
 
     pub fn set_tool(&mut self, tool: Tool) {
         if tool != self.tool {
+            if tool == Tool::Picker {
+                // As in GTK: only these are worth going back to.
+                self.after_pick = match self.tool {
+                    Tool::Arrow | Tool::Rect | Tool::Note => self.tool,
+                    _ => Tool::Pen,
+                };
+            }
             self.cancel();
             self.tool = tool;
             self.handler = tool.handler();
         }
+    }
+
+    /// Crop the picture with this id.
+    pub(crate) fn crop(&mut self, id: u64) {
+        self.set_tool(Tool::Crop);
+        self.handler = Box::new(crop::Crop::new(id));
+    }
+
+    pub(crate) fn after_pick(&self) -> Tool {
+        self.after_pick
     }
 
     /// The pointer of the gesture under way, if a button is down on the board.
@@ -221,6 +263,9 @@ impl ToolState {
             },
             Input::DoubleClick(p) if !p.pan => self.handler.double_click(&cx, p),
             Input::DoubleClick(_) => vec![],
+            Input::Enter if self.held.is_none() => self.handler.enter(&cx),
+            Input::Enter => vec![],
+            Input::Check => self.handler.check(&cx),
         }
     }
 
