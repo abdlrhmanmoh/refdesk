@@ -12,11 +12,22 @@ drops on Wayland. PhotoCraft, whose design this port follows, patches winit for 
 in the workspace `Cargo.toml`. So the window is native Wayland now and the choice between the two servers is gone.
 GNOME has no data-control protocol, so pasting a picture there may not work; not tried.
 
+**Later the same night.** An independent review was checked against the code. Merged from it: unknown fields and item kinds
+of newer versions are kept (FORMAT.md), automatic saves pause where files cannot be cloned, screen readers are served, and
+both bundles carry the licence texts. 533 tests pass on Linux.
+
 Next, in this order:
-1. The owner has tried dragging, dropping and pasting on Umbriel with native Wayland, and they work. Not yet tried by hand:
+1. **Asking before an AI reads other folders.** Unfinished, on `wip/ask-folders`. The rule the owner chose: the board's own
+   folder and pictures sent as data are free; anywhere else the window asks once per folder, with the full path (allow the
+   folder until Refdesk closes, only this file, or no). Headless refuses unless started with `--allow FOLDER`. Review it,
+   finish it, merge it.
+2. **What the GTK editor does and this does not:** a second launch hands its board to the open window or brings it forward;
+   dropped pictures land where they are dropped; `--import` and `build` take folders with their subfolders; the messages
+   "Board saved" and, after an AI's edit, that it can be undone; the words "Missing image" on a lost picture.
+3. Build the AppImage and Windows ZIP again: only CI can prove the licence step, and the older ones lack the texts.
+4. The owner has tried dragging, dropping and pasting on Umbriel with native Wayland, and they work. Not yet tried by hand:
    notes, crop, search, Save as, export, and closing with unsaved work.
-2. Try the AppImage and the Windows portable build.
-3. A second launch that hands its board to the open window.
+5. Later: keep a half-typed note through a crash, store the same picture once, then actions (ROADMAP.md).
 
 Small and open: an AI client that silently gives up on `board_watch` can still take the next message unread (idea: hold it
 in `Desk` until that AI's next call).
