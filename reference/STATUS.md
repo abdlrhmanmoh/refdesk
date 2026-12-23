@@ -1,4 +1,4 @@
-# Where the native port stands (23 Dec 2026, evening)
+# Where the native port stands (24 Dec 2026)
 
 Plan and rules: `/ARCHITECTURE.md`, `reference/WORKERS.md`. The GTK editor still builds from `main`, not from here.
 
@@ -16,21 +16,57 @@ GNOME has no data-control protocol, so pasting a picture there may not work; not
 of newer versions are kept (FORMAT.md), automatic saves pause where files cannot be cloned, screen readers are served, and
 both bundles carry the licence texts. 533 tests pass on Linux.
 
+**Review (24 Dec 2026).** An independent review of `3fea788` ran `cargo test --locked --workspace` (533 passed,
+1 long test ignored), `cargo xtask layers`, a headless build/render and the live window on XWayland with an isolated
+data folder and a copy of the example board. The board menu, selection, `?` help, Find, and creating, typing and
+saving a note all worked; the note reached disk and `board_read`. At idle the debug build averaged 0.3% CPU and used
+222 MB RSS for 79 items. Not tried by hand: crop, Save as, export, closing with unsaved work or a failed save,
+native Wayland, Windows and macOS. No code changed; the follow-ups are at the end of this file.
+
 Next, in this order:
 1. **Asking before an AI reads other folders.** Unfinished, on `wip/ask-folders`. The rule the owner chose: the board's own
    folder and pictures sent as data are free; anywhere else the window asks once per folder, with the full path (allow the
    folder until Refdesk closes, only this file, or no). Headless refuses unless started with `--allow FOLDER`. Review it,
-   finish it, merge it.
+   finish it, merge it. Reads to gate are in `crates/refdesk/src/host.rs` (`read_files`, `read_image`),
+   `crates/refdesk-engine/src/board/ops.rs` (`Op::prepare`) and the `.gltf` side files in
+   `crates/refdesk-engine/src/assets.rs`. Resolve links first so an allowed folder cannot lead out of itself, and test
+   `..`, symlinked folders and refused calls.
 2. **What the GTK editor does and this does not:** a second launch hands its board to the open window or brings it forward;
    dropped pictures land where they are dropped; `--import` and `build` take folders with their subfolders; the messages
    "Board saved" and, after an AI's edit, that it can be undone; the words "Missing image" on a lost picture.
 3. Build the AppImage and Windows ZIP again: only CI can prove the licence step, and the older ones lack the texts.
-4. The owner has tried dragging, dropping and pasting on Umbriel with native Wayland, and they work. Not yet tried by hand:
-   notes, crop, search, Save as, export, and closing with unsaved work.
+4. The owner has tried dragging, dropping and pasting on Umbriel with native Wayland, and they work. The 24 Dec review
+   tried notes and Find on XWayland and they worked. Still not tried by hand: crop, Save as, export, closing with
+   unsaved work or a failed save, and the native Wayland equivalents. On Windows and macOS nothing desktop-facing has
+   been checked yet.
 5. Later: keep a half-typed note through a crash, store the same picture once, then actions (ROADMAP.md).
 
 Small and open: an AI client that silently gives up on `board_watch` can still take the next message unread (idea: hold it
 in `Desk` until that AI's next call).
+
+**Review follow-ups (24 Dec 2026):**
+- [ ] **Bound what a ZIP import can allocate.** `unzip` in `crates/refdesk-engine/src/assets.rs` collects every
+  decompressed entry into memory before importing anything, up to `ZIP_BYTES` (1 GiB), with entries up to 256 MB each.
+  A small compressed archive can therefore pin about 1 GiB. Lower the decompressed total to something realistic,
+  process entries one at a time, and add a decompression-bomb test. Check `.gltf` side-file resolution follows the
+  same bounds and consent rules.
+- [ ] **Make a second start behave as documented.** `crates/refdesk/src/main.rs` takes `lock::window` and discards
+  the result, and `crates/refdesk/src/ui.rs` only writes a failed `listen_socket` to stderr. A second start on a
+  different unlocked board opens a window with no live socket, while `refdesk board_*` and MCP still reach the first
+  window; the README says a second start gets an error. Either hand the board to the open window (GTK parity) or
+  refuse visibly, and align the README.
+- [ ] **Clear warnings and enforce formatting and lints in CI.** `cargo check --workspace --all-targets` reports dead
+  code (`Script`, `parse`, `side_files`, non-wasm web types), unused test helpers, unused workspace dependencies
+  (`refdesk-cutout`, `refdesk-figure`, `refdesk-media`, `refdesk-model`) and a `[profile.web.package] resize` entry
+  that matches no package (`Cargo.toml`). Fix or remove them, then add `cargo fmt --check` and
+  `cargo clippy --workspace --all-targets -- -D warnings` to `.github/workflows/ci.yml`.
+- [ ] **Bound one-off background threads.** `Task::start`, `Releases::add`, `Adding::start` in
+  `crates/refdesk/src/ui/jobs.rs` and `discard_elsewhere` in `crates/refdesk/src/ui.rs` each spawn a thread. Imports
+  are already serialised, so this is low risk in normal use, but a burst of dialogs, copies or discards can accumulate
+  threads; use a small pool or bounded queue.
+- [ ] **Split `BoardApp` when the next features touch it.** `crates/refdesk/src/ui.rs` is about 2,200 lines and owns
+  leaving/saving, dialogs, adding queues, clipboard and menus. Headless tests cover it well today; keep it that way
+  and extract the leave/save and add-queue state machines rather than letting them grow in place.
 
 Don't run `install.sh` on the owner's computer: it replaces the GTK Refdesk. Disk space is short: no release builds or
 large test files; `cargo clean` frees about 9 GB.

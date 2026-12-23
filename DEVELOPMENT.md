@@ -18,6 +18,15 @@ cargo xtask wasm                      # crates that must keep compiling for the 
 
 `cargo xtask ci` runs both xtask checks. The canvas pixel tests render offscreen; without a graphics adapter they print `skipped` and pass. CI installs a software Vulkan driver on Linux for that reason.
 
+CI runs the tier check, the wasm compile and the workspace tests. The 24 Dec review recommended also enforcing formatting and lints once the existing warnings are cleared:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+See [reference/STATUS.md](reference/STATUS.md) for the review follow-ups.
+
 ```sh
 cargo run --release -p refdesk-canvas --example bench   # offscreen frame costs
 ```

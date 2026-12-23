@@ -16,6 +16,17 @@ build does the same. See [what is not ported yet](README.md#not-ported-yet).
   test the downloaded AppImage with the MCP SDK on Wayland and XWayland.
 - [ ] Before publishing, check file dialogs, clipboard, drag-and-drop and MCP
   on clean native X11 and Wayland desktops.
+- [ ] Ask before an AI reads files outside the board's folder; headless refuses
+  unless started with `--allow FOLDER`. Resolve links so an allowed folder cannot
+  lead out of itself.
+- [ ] Bound ZIP and media imports: process entries one at a time, lower the total
+  decompressed limit, and add a decompression-bomb test.
+- [ ] Decide a second start: hand the board to the open window, or refuse it with a
+  clear message. A second window must not run without the live MCP socket.
+- [ ] Check notes, crop, Find, Save as, export, closing with unsaved work and a failed
+  save by hand, and confirm a version 1 board opens in the GTK editor.
+- [ ] After clearing existing warnings, add `cargo fmt --check` and
+  `cargo clippy --workspace --all-targets -- -D warnings` to CI.
 - [x] **(GTK)** Document Windows source builds and connections for Claude, Codex and Pi.
 - [x] **(GTK)** Prioritize visible previews, cancel outdated loads and accelerate panning
   across large image-only overviews. Add a repeatable jump test.
