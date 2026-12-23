@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-enum Step {
+pub(super) enum Step {
     /// Other values at these positions.
     Replace(Vec<(usize, Item)>),
     Splice {

@@ -8,4 +8,19 @@ publish.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+base64.workspace = true
+serde_json.workspace = true
+image.workspace = true
 refdesk-core.workspace = true
+refdesk-engine.workspace = true
+refdesk-canvas.workspace = true
+refdesk-render.workspace = true
+refdesk-text.workspace = true
+refdesk-mcp.workspace = true
+refdesk-pur.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
+rfd = "0.17"
+tempfile.workspace = true
