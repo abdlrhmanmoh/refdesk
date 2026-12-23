@@ -13,6 +13,17 @@ refdesk-text.workspace = true
 refdesk-render.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-image.workspace = true
-zip.workspace = true
+base64.workspace = true
+# TIFF and icons are converted to PNG or JPEG when they are imported.
+image = { workspace = true, features = ["tiff", "ico"] }
+# Deflate is only for ZIP files people drop on a board; projects are stored.
+zip = { workspace = true, features = ["deflate"] }
 tempfile.workspace = true
+resvg = "0.51"
+dunce = "1"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1"
