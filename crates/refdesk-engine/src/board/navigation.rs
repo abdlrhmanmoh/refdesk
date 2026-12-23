@@ -1,44 +1,20 @@
 //! Saved views and named groups. Changing them is an undo step; looking is not.
-use super::{Board, Patch};
+use super::{Board, patch::Name};
 use anyhow::{Context, Result, ensure};
 use refdesk_core::{
     View, bounds,
-    document::{Document, Navigation, check_view, checked_name, group_path},
+    document::{Navigation, check_view, checked_name, group_path},
 };
 use std::{collections::HashSet, sync::Arc};
 
-/// Take deleted items out of named groups, as part of the same undo step.
-pub(super) fn prune_groups(doc: &mut Document, undo: &mut Patch) {
-    if doc.navigation.groups.is_empty() {
-        return;
-    }
-    let deleted = undo.removed(&doc.items);
-    if deleted.is_empty()
-        || !doc
-            .navigation
-            .groups
-            .values()
-            .flatten()
-            .any(|id| deleted.contains(id))
-    {
-        return;
-    }
-    undo.navigation = Some(doc.navigation.clone());
-    Arc::make_mut(&mut doc.navigation).groups.retain(|_, ids| {
-        ids.retain(|id| !deleted.contains(id));
-        !ids.is_empty()
-    });
-}
-
 impl Board {
-    fn edit_navigation(&mut self, edit: impl FnOnce(&mut Navigation)) -> Result<()> {
+    fn edit_navigation(&mut self, name: Name, edit: impl FnOnce(&mut Navigation)) -> Result<()> {
         self.idle_only()?;
         let previous = self.doc.navigation.clone();
         edit(Arc::make_mut(&mut self.doc.navigation));
-        self.record(Patch {
-            navigation: Some(previous),
-            ..Patch::default()
-        })
+        let (step, marks) = self.histories.named(&previous, name);
+        self.record(step, marks)
+            .inspect_err(|_| self.doc.navigation = previous)
     }
 
     /// Name the current view.
@@ -50,7 +26,7 @@ impl Board {
         );
         let view = self.doc.view;
         check_view(view)?;
-        self.edit_navigation(|nav| {
+        self.edit_navigation(Name::View(name.to_owned()), |nav| {
             nav.views.insert(name.to_owned(), view);
         })
     }
@@ -68,7 +44,7 @@ impl Board {
             .map(|n| self.doc.items[n].id)
             .collect();
         ensure!(!ids.is_empty(), "Select something first");
-        self.edit_navigation(|nav| {
+        self.edit_navigation(Name::Group(name.to_owned()), |nav| {
             nav.groups.insert(name.to_owned(), ids);
         })
     }
@@ -78,7 +54,7 @@ impl Board {
             self.doc.navigation.views.contains_key(name),
             "Unknown view: {name}"
         );
-        self.edit_navigation(|nav| {
+        self.edit_navigation(Name::View(name.to_owned()), |nav| {
             nav.views.remove(name);
         })
     }
@@ -89,7 +65,7 @@ impl Board {
             self.doc.navigation.groups.contains_key(name),
             "Unknown group: {name}"
         );
-        self.edit_navigation(|nav| {
+        self.edit_navigation(Name::Group(name.to_owned()), |nav| {
             nav.groups.remove(name);
         })
     }

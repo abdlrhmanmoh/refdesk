@@ -21,9 +21,9 @@ Start `refdesk`, or `refdesk NAME.refdesk` to open a board. **Open…** picks an
 | What you want to do | How |
 | --- | --- |
 | Add files | **Add images…**, or drag them onto the window. Folders don't work. |
-| Zoom / pan | Scroll or pinch / drag empty space, or drag with the middle or right button |
-| Select | Click an item. **Shift+click** adds or removes one. Click empty space to clear the selection. |
-| Move items | Drag one. If it is selected, the whole selection moves. |
+| Zoom / pan | Scroll or pinch / hold **Space** and drag, drag with the middle or right button, or press **H** for the hand and **V** to go back |
+| Select | Click an item, or drag a box from an empty spot. **Shift** adds to the selection. **Ctrl+A** selects everything. |
+| Move items | Drag one, or a selection. It snaps to other items; hold **Ctrl** to turn that off. |
 | Frame one item / the whole board | Double-click it / double-click empty space, press **F** or choose **Fit** |
 | Remove selected items | **Delete** or **Backspace** |
 | Undo / redo | **Ctrl+Z** / **Ctrl+Shift+Z** or **Ctrl+Y** (**Cmd** on macOS), or the buttons |
@@ -81,7 +81,7 @@ Untested. `cargo build --release --locked` is the expected way to build; the [ma
 
 ## Work with AI using MCP
 
-**Claude Code**, **Codex CLI** and other MCP (Model Context Protocol) clients can work on your open board. Keep the board window open. After connecting, click an image to select it and ask: *“What do I have selected? Describe it without changing the board.”* Press **Ctrl+Z** to undo a batch of edits.
+**Claude Code**, **Codex CLI** and other MCP (Model Context Protocol) clients can work on your open board. Keep the board window open. After connecting, click an image to select it and ask: *“What do I have selected? Describe it without changing the board.”* **Undo AI** takes back its last change; **Ctrl+Z** only takes back yours.
 
 ### Claude Code and Codex CLI
 
@@ -168,7 +168,7 @@ These work in the GTK editor on `main`, or are planned for this port, but not in
 - Pen, arrow, rectangle and note tools, and editing notes. MCP can create and edit them.
 - Comments in the window. MCP can create them, but the window doesn't show them.
 - Resizing, cropping, rotating, mirroring, arranging and grayscale. MCP can do these.
-- Box selection, select all and copy and paste.
+- Copy and paste.
 - New board, **Save as**, export and reopening the last board.
 - Search, saved views and groups. MCP can jump to views and groups already saved in a board.
 - Color sampling, the grid, **Always on top** and the GPU setting.

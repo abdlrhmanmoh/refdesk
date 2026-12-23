@@ -1,18 +1,30 @@
-//! The shared board widget: draws the canvas and turns pointer gestures
-//! into intents on a [`BoardSource`].
+//! The shared board widget: draws the canvas and hands pointer gestures to the
+//! tool in use, which works on a [`BoardSource`].
 //!
 //! Both shells drive it the same way: the desktop app adapts the engine
 //! `Board` (fs saves, undo patches), the web app adapts a plain document
 //! with in-memory assets. This crate knows no storage, no files and no
 //! windowing library beyond egui; shells hand it the wgpu surface pieces
-//! from their frame and tell it where drops and keyboard shortcuts live.
+//! from their frame, pass keyboard commands to [`BoardWidget::command`] and
+//! handle drops themselves.
+
+mod command;
+mod marks;
+mod source;
+pub mod tools;
+
+pub use command::{Command, commands};
+pub use marks::Mark;
+pub use source::BoardSource;
+pub use tools::{Tool, ToolState};
 
 use refdesk_canvas::{Canvas, Frame, Options};
-use refdesk_core::{Assets, CORAL, Item, Pt, Shape, View};
+use refdesk_core::{Assets, CORAL, Item, Rect, Shape, View};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
 };
+use tools::{Effect, Input, Pointer};
 
 /// Selection outline: line width and distance from the item, in logical pixels.
 const OUTLINE: f64 = 2.;
@@ -20,30 +32,6 @@ const GAP: f64 = 4.;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// What the widget needs from a board to draw and gesture.
-pub trait BoardSource {
-    fn items(&self) -> &Arc<Vec<Item>>;
-    fn view(&self) -> View;
-    fn set_view(&mut self, view: View);
-    fn background(&self) -> Option<String>;
-    fn selection(&self) -> &[u64];
-    /// Select only `id`, or with `toggle` add it to the selection or take it
-    /// out. None clears the selection.
-    fn select(&mut self, id: Option<u64>, toggle: bool);
-    /// Start a drag gesture. Pairs with [`end_drag`](Self::end_drag).
-    fn begin_drag(&mut self);
-    /// Move the selected items, in board units.
-    fn drag_items(&mut self, dx: f64, dy: f64);
-    /// `commit` false cancels (Escape).
-    fn end_drag(&mut self, commit: bool);
-    fn fit(&mut self);
-    fn focus_item(&mut self, id: u64);
-    /// The board area's size in logical pixels, for fit/framing math.
-    fn set_screen_size(&mut self, size: Pt);
-    /// The view settled after a pan or double-click; persist it if wanted.
-    fn on_view_settled(&mut self) {}
 }
 
 /// The wgpu pieces a shell extracts from its frame each frame.
@@ -58,8 +46,10 @@ struct Paint {
     size: [u32; 2],
     scale: f32,
     background: Option<String>,
-    /// Drawn above the board, around the selected items.
-    outlines: Vec<Item>,
+    /// Items as the gesture under way shows them.
+    moved: HashMap<u64, Item>,
+    /// Drawn above the board: around the selection, and what a tool draws.
+    top: Vec<Item>,
 }
 
 struct BoardCallback {
@@ -80,7 +70,8 @@ impl egui_wgpu::CallbackTrait for BoardCallback {
         if let Some(canvas) = lock(&self.canvas).as_mut() {
             let mut frame = Frame::new(paint.view, paint.size, paint.scale);
             frame.background = paint.background.as_deref();
-            frame.top = &paint.outlines;
+            frame.moved = Some(&paint.moved);
+            frame.top = &paint.top;
             canvas.prepare(encoder, &frame);
         }
         Vec::new()
@@ -98,25 +89,16 @@ impl egui_wgpu::CallbackTrait for BoardCallback {
     }
 }
 
-/// A drag that never moves is a slow click: egui stops calling it a click
-/// when the button is held long enough.
-enum Drag {
-    Pan {
-        last: egui::Pos2,
-        click: bool,
-    },
-    Items {
-        id: u64,
-        last: egui::Pos2,
-        moved: bool,
-    },
-}
-
 pub struct BoardWidget {
     canvas: Arc<Mutex<Option<Canvas>>>,
     paint: Arc<Mutex<Paint>>,
     assets: Option<Arc<dyn Assets>>,
-    drag: Option<Drag>,
+    pub tools: ToolState,
+    /// The button that started the gesture under way.
+    button: egui::PointerButton,
+    /// Where the board was drawn last.
+    rect: egui::Rect,
+    marks: Vec<Mark>,
 }
 
 impl Default for BoardWidget {
@@ -134,15 +116,165 @@ impl BoardWidget {
                 size: [1, 1],
                 scale: 1.,
                 background: None,
-                outlines: Vec::new(),
+                moved: HashMap::new(),
+                top: Vec::new(),
             })),
             assets: None,
-            drag: None,
+            tools: ToolState::default(),
+            button: egui::PointerButton::Primary,
+            rect: egui::Rect::ZERO,
+            marks: Vec::new(),
+        }
+    }
+
+    /// Where the board was drawn last.
+    pub fn rect(&self) -> egui::Rect {
+        self.rect
+    }
+
+    /// What the gesture under way drew over the board last.
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
+    }
+
+    /// Whether a button is down on the board.
+    pub fn busy(&self) -> bool {
+        self.tools.held().is_some()
+    }
+
+    /// Do what of a command is the widget's, and return it if it is the
+    /// shell's. During a gesture only Escape counts.
+    pub fn command(&mut self, source: &mut dyn BoardSource, command: Command) -> Option<Command> {
+        match command {
+            // Cancels, goes back to selecting and lets go of the selection.
+            Command::Escape => {
+                self.tools.cancel();
+                self.tools.set_tool(Tool::Select);
+                source.select(&[], false);
+            }
+            _ if self.busy() => {}
+            Command::Tool(tool) => self.tools.set_tool(tool),
+            Command::SelectAll => {
+                let all: Vec<u64> = source
+                    .items()
+                    .iter()
+                    .filter(|i| !i.hidden && !i.locked)
+                    .map(|i| i.id)
+                    .collect();
+                source.select(&all, false);
+            }
+            other => return Some(other),
+        }
+        None
+    }
+
+    /// End the gesture under way where the pointer is, as if released.
+    pub fn finish(&mut self, source: &mut dyn BoardSource) {
+        if let Some(p) = self.tools.held() {
+            self.input(source, Input::Release(p));
+        }
+    }
+
+    fn input(&mut self, source: &mut dyn BoardSource, input: Input) {
+        let size = [self.rect.width(), self.rect.height()].map(f64::from);
+        for effect in self.tools.input(source, size, input) {
+            match effect {
+                Effect::Select(ids, add) => source.select(&ids, add),
+                Effect::Toggle(id) => source.toggle(id),
+                Effect::View(view) => source.set_view(view),
+                Effect::ViewSettled => source.on_view_settled(),
+                Effect::Focus(Some(id)) => source.focus_item(id),
+                Effect::Focus(None) => source.fit(),
+                Effect::Apply(edit) => source.apply(edit),
+            }
+        }
+    }
+
+    /// The pointer's presses, moves and releases of this frame, in order, so
+    /// that nothing is lost when several arrive at once.
+    fn gestures(&mut self, ui: &egui::Ui, source: &mut dyn BoardSource, response: &egui::Response) {
+        let (events, modifiers, space) = ui.input(|i| {
+            let space = i.key_down(egui::Key::Space);
+            (i.events.clone(), i.modifiers, space)
+        });
+        // Not while the space bar is typing into a field.
+        let space = space && ui.memory(|m| m.focused().is_none_or(|id| id == response.id));
+        let rect = self.rect;
+        let size = [rect.width(), rect.height()].map(f64::from);
+        let pointer = |source: &dyn BoardSource, pos: egui::Pos2, m: egui::Modifiers, pan| {
+            let screen = [pos.x - rect.min.x, pos.y - rect.min.y].map(f64::from);
+            Pointer {
+                screen,
+                world: source.view().world(screen, size),
+                shift: m.shift,
+                free: m.command,
+                pan,
+            }
+        };
+        let mut at = None;
+        for event in events {
+            match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers,
+                } => {
+                    use egui::PointerButton::{Middle, Primary, Secondary};
+                    at = Some(pos);
+                    if !matches!(button, Primary | Middle | Secondary) {
+                        continue;
+                    }
+                    let pan = space || button != Primary;
+                    let p = pointer(source, pos, modifiers, pan);
+                    if !pressed {
+                        if button == self.button {
+                            self.input(source, Input::Release(p));
+                        }
+                    } else if response.contains_pointer() && rect.contains(pos) {
+                        // The same button again: its release never came.
+                        if button == self.button {
+                            self.finish(source);
+                        }
+                        if !self.busy() {
+                            self.button = button;
+                            self.input(source, Input::Press(p));
+                        }
+                    }
+                }
+                egui::Event::PointerMoved(pos) => {
+                    at = Some(pos);
+                    if let Some(held) = self.tools.held() {
+                        let p = pointer(source, pos, modifiers, held.pan);
+                        self.input(source, Input::Move(p));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(held) = self.tools.held() {
+            if !ui.input(|i| i.pointer.button_down(self.button)) {
+                self.finish(source);
+            } else {
+                // A modifier counts at once, also with the pointer at rest.
+                let p = Pointer {
+                    shift: modifiers.shift,
+                    free: modifiers.command,
+                    ..held
+                };
+                self.input(source, Input::Move(p));
+            }
+        }
+        if response.double_clicked()
+            && let Some(pos) = at.or_else(|| response.interact_pointer_pos())
+        {
+            let p = pointer(source, pos, modifiers, space);
+            self.input(source, Input::DoubleClick(p));
         }
     }
 
     /// Draw the board into the whole rect `ui` offers and handle its
-    /// pointer gestures. Keyboard shortcuts and file drops stay with the
+    /// pointer gestures. Keyboard shortcuts and file drops come through the
     /// shell, which knows its board's undo and import paths.
     pub fn show(
         &mut self,
@@ -156,6 +288,7 @@ impl BoardWidget {
         let size = [f64::from(rect.width()), f64::from(rect.height())];
         let scale = ctx.pixels_per_point();
         source.set_screen_size(size);
+        self.rect = rect;
 
         let assets_changed = !self
             .assets
@@ -182,12 +315,6 @@ impl BoardWidget {
             ));
         }
         let response = ui.allocate_response(rect.size(), egui::Sense::click_and_drag());
-        let to_world = |view: View, pos: egui::Pos2| {
-            view.world(
-                [f64::from(pos.x - rect.min.x), f64::from(pos.y - rect.min.y)],
-                size,
-            )
-        };
 
         if let Some(pos) = response.hover_pos()
             && let Some(factor) = ui
@@ -208,94 +335,16 @@ impl BoardWidget {
             source.set_view(view);
         }
 
-        let shift = ui.input(|i| i.modifiers.shift);
-        let under = |source: &dyn BoardSource, pos| hit(source, to_world(source.view(), pos));
-        if response.clicked()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let id = under(source, pos);
-            click(source, id, shift);
-        }
-        if response.drag_started()
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            // Where the button went down: by now the pointer has moved off it.
-            let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
-            let other = response.dragged_by(egui::PointerButton::Middle)
-                || response.dragged_by(egui::PointerButton::Secondary);
-            self.drag = Some(match (!other).then(|| under(source, origin)).flatten() {
-                Some(id) => Drag::Items {
-                    id,
-                    last: origin,
-                    moved: false,
-                },
-                None => Drag::Pan {
-                    last: origin,
-                    click: !other,
-                },
-            });
-        }
-        if (response.dragged() || response.drag_stopped())
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            let zoom = source.view().zoom;
-            match &mut self.drag {
-                Some(Drag::Items { id, last, moved }) if pos != *last => {
-                    if !*moved {
-                        // A selected item brings the rest of the selection along.
-                        if !source.selection().contains(id) {
-                            source.select(Some(*id), shift);
-                        }
-                        source.begin_drag();
-                        *moved = true;
-                    }
-                    source.drag_items(
-                        f64::from(pos.x - last.x) / zoom,
-                        f64::from(pos.y - last.y) / zoom,
-                    );
-                    *last = pos;
-                }
-                Some(Drag::Pan { last, click }) if pos != *last => {
-                    let mut view = source.view();
-                    view.center[0] -= f64::from(pos.x - last.x) / zoom;
-                    view.center[1] -= f64::from(pos.y - last.y) / zoom;
-                    source.set_view(view);
-                    *last = pos;
-                    *click = false;
-                }
-                _ => {}
-            }
-        }
-        if response.drag_stopped() {
-            match self.drag.take() {
-                Some(Drag::Items { moved: true, .. }) => source.end_drag(true),
-                Some(Drag::Items { id, .. }) => click(source, Some(id), shift),
-                Some(Drag::Pan { click: true, .. }) => click(source, None, shift),
-                Some(Drag::Pan { .. }) => source.on_view_settled(),
-                None => {}
-            }
-        }
-        // With Shift, two quick clicks only toggle twice.
-        if response.double_clicked()
-            && !shift
-            && let Some(pos) = response.interact_pointer_pos()
-        {
-            match under(source, pos) {
-                Some(id) => source.focus_item(id),
-                None => source.fit(),
-            }
-            source.on_view_settled();
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            if matches!(self.drag, Some(Drag::Items { moved: true, .. })) {
-                source.end_drag(false);
-            }
-            self.drag = None;
-        }
+        self.gestures(ui, source, &response);
 
         // After the gestures, so that this frame already shows what they did.
         if let Some(canvas) = lock(&self.canvas).as_mut() {
             canvas.set_items(source.items());
+        }
+        let space = ui.input(|i| i.key_down(egui::Key::Space));
+        let preview = self.tools.preview(source, size, space);
+        if self.busy() || response.hovered() {
+            ctx.set_cursor_icon(preview.cursor);
         }
         {
             let mut paint = lock(&self.paint);
@@ -306,8 +355,12 @@ impl BoardWidget {
             ];
             paint.scale = scale;
             paint.background = source.background();
-            outlines(source, &mut paint.outlines);
+            paint.moved = preview.moved;
+            let Paint { moved, top, .. } = &mut *paint;
+            outlines(source, moved, top);
+            top.extend(preview.top);
         }
+        self.marks = preview.marks;
 
         ui.painter().add(egui::epaint::Shape::Callback(
             egui_wgpu::Callback::new_paint_callback(
@@ -318,6 +371,9 @@ impl BoardWidget {
                 },
             ),
         ));
+        for mark in &self.marks {
+            marks::paint(&ui.painter_at(rect), rect, source.view(), mark);
+        }
         if let Some(canvas) = lock(&self.canvas).as_ref()
             && (canvas.busy() || canvas.needs_repaint())
         {
@@ -326,50 +382,38 @@ impl BoardWidget {
     }
 }
 
-/// Shift on empty board keeps the selection, so that a near miss while
-/// building one does not lose it.
-fn click(source: &mut dyn BoardSource, id: Option<u64>, shift: bool) {
-    if id.is_some() || !shift {
-        source.select(id, shift);
-    }
-}
-
-/// The topmost item at a board point. Lines and drawn frames are hit on the
-/// line, so that what a frame surrounds stays reachable.
-fn hit(source: &dyn BoardSource, world: [f64; 2]) -> Option<u64> {
-    let near = 5. / source.view().zoom;
-    source
-        .items()
-        .iter()
-        .rev()
-        .find(|item| !item.hidden && item.hit(world, near))
-        .map(|item| item.id)
-}
-
-/// A frame around each selected item, turned with it and as thick at any zoom.
-fn outlines(source: &dyn BoardSource, out: &mut Vec<Item>) {
+/// A frame around each selected item, turned with it and as thick at any zoom,
+/// and a thinner one around all of several.
+fn outlines(source: &dyn BoardSource, moved: &HashMap<u64, Item>, out: &mut Vec<Item>) {
     out.clear();
     if source.selection().is_empty() {
         return;
     }
     let zoom = source.view().zoom;
     let selected: HashSet<u64> = source.selection().iter().copied().collect();
-    let chosen = source
+    let chosen: Vec<&Item> = source
         .items()
         .iter()
-        .filter(|i| !i.hidden && selected.contains(&i.id));
-    out.extend(chosen.map(|item| {
+        .filter(|i| !i.hidden && selected.contains(&i.id))
+        .map(|i| moved.get(&i.id).unwrap_or(i))
+        .collect();
+    let around = |[x, y, w, h]: Rect, pad: f64| [x - pad, y - pad, w + 2. * pad, h + 2. * pad];
+    out.extend(chosen.iter().map(|item| {
         // Lines are painted half their width beyond their bounds.
         let ink = if item.is_path() || matches!(item.shape, Shape::Rect) {
             item.size / 2.
         } else {
             0.
         };
-        let pad = GAP / zoom + ink;
-        let [x, y, w, h] = item.bounds;
-        let around = [x - pad, y - pad, w + 2. * pad, h + 2. * pad];
-        let mut outline = Item::new(item.id, Shape::Rect, around, CORAL, OUTLINE / zoom);
+        let bounds = around(item.bounds, GAP / zoom + ink);
+        let mut outline = Item::new(item.id, Shape::Rect, bounds, CORAL, OUTLINE / zoom);
         outline.rot = item.rot;
         outline
     }));
+    if chosen.len() > 1
+        && let Some(all) = refdesk_core::bounds(chosen.iter().map(|i| i.outline()))
+    {
+        let all = around(all, 2. * GAP / zoom);
+        out.push(Item::new(0, Shape::Rect, all, CORAL, OUTLINE / 2. / zoom));
+    }
 }

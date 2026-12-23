@@ -52,7 +52,7 @@ impl Host for BoardHost {
                 "note": "There is no window, so nobody can ask for you. Do not wait."})));
         }
         let mut board = lock(&self.board);
-        handle(&mut board, &self.say, &agent.name, tool, &args).map_err(|e| format!("{e:#}"))
+        run(&mut board, &self.say, agent, tool, &args).map_err(|e| format!("{e:#}"))
     }
 }
 
@@ -136,8 +136,10 @@ impl Host for Waking {
             // What differs now is the person's doing; what differs after the call is not.
             self.desk.notice(&board);
             let reply = match files {
-                Some(files) => files.apply(&mut board, &self.host.say, &agent.name, &args),
-                None => handle(&mut board, &self.host.say, &agent.name, tool, &args),
+                Some(files) => board.as_ai(&agent.id, |board| {
+                    files.apply(board, &self.host.say, &agent.name, &args)
+                }),
+                None => run(&mut board, &self.host.say, agent, tool, &args),
             };
             self.desk.absorb(&board);
             if waits && reply.is_ok() {
@@ -737,6 +739,7 @@ fn brief(item: &mut Value) {
     }
 }
 
+/// One call for the command line's own jobs, outside any client.
 pub fn handle(
     board: &mut Board,
     say: &Arc<Mutex<String>>,
@@ -744,6 +747,33 @@ pub fn handle(
     tool: &str,
     args: &Value,
 ) -> Result<Reply> {
+    let agent = Agent {
+        id: agent_name.into(),
+        name: agent_name.into(),
+    };
+    run(board, say, &agent, tool, args)
+}
+
+/// One call by an AI: what it changes is its own to undo. `agent.id` tells
+/// the AIs apart, so none takes back another's work.
+fn run(
+    board: &mut Board,
+    say: &Arc<Mutex<String>>,
+    agent: &Agent,
+    tool: &str,
+    args: &Value,
+) -> Result<Reply> {
+    board.as_ai(&agent.id, |board| dispatch(board, say, agent, tool, args))
+}
+
+fn dispatch(
+    board: &mut Board,
+    say: &Arc<Mutex<String>>,
+    agent: &Agent,
+    tool: &str,
+    args: &Value,
+) -> Result<Reply> {
+    let agent_name = agent.name.as_str();
     check_revision(board, args)?;
     match tool {
         "board_read" => {
@@ -805,8 +835,28 @@ pub fn handle(
         "board_history" => {
             let direction = args["direction"].as_str().context("Specify undo or redo")?;
             ensure!(matches!(direction, "undo" | "redo"), "Specify undo or redo");
-            board.history(direction == "redo")?;
-            Ok(Reply::json(&json!({"revision": board.doc.revision})))
+            let redo = direction == "redo";
+            ensure!(
+                board.can_history(Some(&agent.id), redo),
+                "You have no change of your own to {direction}. The person's are theirs."
+            );
+            let left = board.history_of(Some(&agent.id), redo)?;
+            let mut said = json!({"revision": board.doc.revision});
+            if !left.items.is_empty() {
+                let listed = &left.items[..left.items.len().min(CHANGES)];
+                let listed: Vec<Value> = listed
+                    .iter()
+                    .map(|(id, why)| json!({"id": id, "why": why.word()}))
+                    .collect();
+                said["left"] = listed.into();
+                if left.items.len() > CHANGES {
+                    said["left_more"] = json!(left.items.len() - CHANGES);
+                }
+            }
+            if !left.names.is_empty() {
+                said["left_names"] = json!(left.names);
+            }
+            Ok(Reply::json(&said))
         }
         "board_say" => {
             let text = args["text"].as_str().context("expected text")?;
@@ -1389,7 +1439,8 @@ mod tests {
         w.person(|b| {
             assert_eq!(b.doc.items.len(), 4);
             assert_eq!(b.doc.items[2].bounds, [5., 6., 40., 30.]);
-            b.history(false).unwrap();
+            assert!(b.can_undo_ai());
+            b.undo_ai().unwrap();
             assert_eq!(b.doc.items.len(), 2);
         });
     }
@@ -1426,6 +1477,82 @@ mod tests {
         assert!(refused.unwrap_err().contains("Another board was opened"));
         assert_eq!(lock(&w.host.host.board).doc.items.len(), 0);
         assert_eq!(stored(&w), 0);
+    }
+
+    #[test]
+    fn each_ai_undoes_only_its_own_and_hears_what_was_left() {
+        let w = Window::open();
+        let mine = w.draw(0.);
+        let add = |ai: &str, x: f64| w.call(ai, "board_edit", note_op(x))["ids"][0].clone();
+        let (a, b) = (add("a", 200.), add("b", 400.));
+        let undo = json!({"direction": "undo"});
+        let listed = || {
+            let got = w.call("c", "board_read", json!({}));
+            ids(&got["items"])
+        };
+        let a = a.as_u64().unwrap();
+        let b = b.as_u64().unwrap();
+        // Not the latest change, but a's own.
+        let said = w.call("a", "board_history", undo.clone());
+        assert!(said.get("left").is_none());
+        assert_eq!(listed(), [mine, b]);
+        w.call("a", "board_history", json!({"direction": "redo"}));
+        assert_eq!(listed(), [mine, a, b]);
+        let fails = |ai: &str| {
+            let agent = Agent {
+                id: ai.into(),
+                name: ai.into(),
+            };
+            let done = w
+                .host
+                .call(&agent, "board_history", undo.clone(), &Stop::default());
+            done.unwrap_err()
+        };
+        assert!(fails("c").contains("no change of your own"));
+
+        // The person moves what b added, so b's undo must leave it.
+        w.person(|board| {
+            let n = board.index(b).unwrap();
+            board
+                .change(|items| {
+                    items[n].move_by(0., 9.);
+                    Ok(())
+                })
+                .unwrap();
+        });
+        assert!(fails("b").contains(&format!("item {b} (changed since)")));
+        assert!(fails("b").contains("no change of your own"));
+
+        // One of two is left, and the reply says which.
+        let two = json!({"ops": [
+            {"op": "note", "x": 0, "y": 300, "text": "one"},
+            {"op": "note", "x": 200, "y": 300, "text": "two"},
+        ]});
+        let made = w.call("b", "board_edit", two)["ids"].clone();
+        let tint = json!({"ops": [{"op": "update", "id": made[1], "color": "#ff0000"}]});
+        w.call("a", "board_edit", tint);
+        let said = w.call("b", "board_history", undo.clone());
+        assert_eq!(
+            said["left"],
+            json!([{"id": made[1], "why": "changed since"}])
+        );
+        assert_eq!(listed(), [mine, a, b, made[1].as_u64().unwrap()]);
+    }
+
+    #[test]
+    fn the_persons_undo_ai_counts_as_theirs() {
+        let w = Window::open();
+        w.call("a", "board_read", json!({}));
+        let made = w.call("a", "board_edit", note_op(0.))["ids"][0]
+            .as_u64()
+            .unwrap();
+        w.person(|b| {
+            assert!(!b.can_undo(), "the AI's change is not the person's");
+            b.undo_ai().unwrap();
+        });
+        w.ask("");
+        let got = w.quiet("a");
+        assert_eq!(ids(&got["person_changed"]["deleted"]), [made]);
     }
 
     #[test]

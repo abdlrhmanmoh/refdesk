@@ -140,9 +140,24 @@ refdesk board_history '{"direction":"undo"}'
 - `board_view` returns a PNG and the `[x,y,width,height]` region it covers; the CLI writes only the PNG. Pass `id` (one picture), `ids`, `all` or `region`, or nothing for the current view.
 - `board_edit` accepts 1–512 operations: `image`, `video`, `model`, `note`, `stroke`, `arrow`, `rect`, `ellipse`, `transform`, `update`, `crop`, `arrange`, `rotate`, `mirror`, `front`, `back`, `delete`, `group`, `ungroup`, `comment`, `reply`, `done`. A batch is one undo step, except that comments are not part of undo.
 - `board_focus` takes at most one of `id`, `view` (exact name), `group` (path, including subgroups) or `region`; with none it fits the board. Avoid moving the camera unless asked.
+- `board_history` undoes or redoes the calling AI's own changes only. See [Undo](#undo).
 - Pass the `revision` from `board_read` to reject stale edits.
 
 Coordinates grow right and down.
+
+### Undo
+
+The person and each AI have their own history of 100 steps. Ctrl+Z takes back the person's last change, never an AI's; `board_history` takes back the caller's, never the person's or another AI's. **Undo AI** in the window takes back the latest change by any AI; that is then the person's change, so Ctrl+Z brings it back.
+
+AIs are told apart by their session, so a client that reconnects starts an empty history (only **Undo AI** reaches its earlier changes) and the eight most recently active are remembered. Shell calls such as `refdesk board_history` share one history of their own. Headless MCP histories end with the server.
+
+When others have changed the board since, an undo or redo restores what is still as that change left it, item by item, and reports the rest:
+
+- An item changed, deleted or restacked since is left as it is, also when undoing would delete it. An AI's undo leaves locked items.
+- A deleted item returns above the items it was above, with its group, and to the saved sets it was in unless the person has saved or removed that set since. An item that goes away leaves saved sets.
+- A step of which nothing can be taken back is dropped with a message, so the next undo moves on.
+
+Comments and the board colour are not part of undo.
 
 ### Waking the AI
 

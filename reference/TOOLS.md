@@ -19,7 +19,7 @@ Corrections to the guess:
 
 | GTK feature | Ref | Native / reuse | Missing | Size |
 |---|---|---|---|---|
-| Pan: Space-drag, H, middle/right drag; grab cursor | I194,247; W416 | ◐ empty, middle, right | Space, H, cursor | S |
+| Pan: Space-drag, H, middle/right drag; grab cursor | I194,247; W416 | ✔ (try by hand) | — | — |
 | Wheel 1.16/notch eased 110 ms; touchpad continuous; 0.001–32 | I285-335; W325 | ◐ zooms | easing, limits | S |
 | `+ -`, `1`, F, Shift+F, zoom buttons and % | I129,138-146; C637 | ◐ F, Fit, %; `focus_selection` | rest | S |
 | Double-click image: frame, again returns | W506-513; Nav55 | ◐ `focus` | return point | S |
@@ -32,12 +32,12 @@ Corrections to the guess:
 
 | GTK feature | Ref | Native / reuse | Missing | Size |
 |---|---|---|---|---|
-| V; click, Shift-click; click inside a multi-selection narrows | W481-531 | ✔ | V | S |
-| Box select (Shift adds; frames only by outline) | W488-495,584 | ✘; `Item::touches` | all | M |
-| Ctrl+A | W279 | ✘; `select_all` | key | S |
+| V; click, Shift-click; click inside a multi-selection narrows | W481-531 | ✔ | — | — |
+| Box select (Shift adds; frames only by outline) | W488-495,584 | ✔ | — | — |
+| Ctrl+A | W279 | ✔ | — | — |
 | Move; all-or-nothing limits | W601-667 | ✔ `move_selected` | — | — |
-| Snap to edges/centres, 5 px, after 3 px; Ctrl disables, even when stationary; guides | `ui/snap.rs`; I10-25; R341 | ✘; `snap::align` uses **6 px**, lacks GTK's on-screen guide check | wiring | M |
-| Outlines, group box | R447 | ◐ item outlines | group box | S |
+| Snap to edges/centres, 5 px, after 3 px; Ctrl disables, even when stationary; guides | `ui/snap.rs`; I10-25; R341 | ✔ (try by hand) | — | — |
+| Outlines, group box | R447 | ✔ | — | — |
 | Corner resize, proportional, top-left fixed; cursors | W351-381,629 | ✘; `transform`, `scale_about` | all; four corners, see 5 | M |
 | Note width/height handles reflow | W614; R468 | ✘; engine `Reflow` | all | M |
 | Delete/Backspace | I147 | ✔ | — | — |
@@ -103,60 +103,37 @@ I have no usage data; this follows the GTK README's first-board flow and the eff
 10. Always on top, help, remaining chrome.
 
 ## 3. Architecture
-- **State:** tool state lives in `refdesk-ui`, so the web shell shares it and egui_kittest can test it.
-- **Preview:** a gesture **does not mutate the document**. Item previews use `Frame.moved` and `Frame.top`. Handles, marquee, guides and the eraser ring use the egui painter.
-- **Commit:** release emits one `Edit`, applied through one `Board::change` call, so one undo step. This is also where the person's authorship goes for separate undo.
-- **AI during a drag:** MCP edits are accepted. On release, deltas apply by id to the *current* items; deleted ids are skipped. Saves never hold half a drag.
+Built in step 1.
+
+- **A tool is a `Handler`** (`refdesk-ui/src/tools/mod.rs`) that keeps its own state: `press`, `drag`, `release`,
+  `double_click`, `cancel`, `preview`, all doing nothing by default. There is no gesture enum. `ToolState` holds the
+  tool in use, its handler and the pan gesture (Space, hand, middle or right button), so panning never reaches a tool.
+- A handler reads the board through `Cx` and answers with `Effect`s (`Select`, `Toggle`, `View`, `ViewSettled`,
+  `Focus`, `Apply(Edit)`), which `BoardWidget` carries out on the `BoardSource`.
+- **Preview:** a gesture **does not change the document**. `Preview { moved, top, marks, cursor }`: items go through
+  `Frame.moved` and `Frame.top`, `Mark`s (`marks.rs`) are drawn with the egui painter.
+- **Commit:** `core::Edit` (`edit.rs`) names items by id. `edit::changed` computes both the preview and what is
+  applied. `Board::apply_edit` (`apply` was taken) is one `Board::change`, so one undo step by the person.
+- **AI during a drag:** MCP edits are accepted. The drag applies to the items as they are at release; deleted ids are
+  skipped. Leaving the board ends the drag first; another board drops it.
+- **Input:** `BoardWidget` reads raw pointer events, so a press counts at once. Keys: `commands(ctx, typing)`, then
+  `BoardWidget::command`, which handles Escape, tool keys and select all and returns the rest to the shell. Only
+  Escape counts during a gesture.
 - **Note being typed:** if the AI deletes it, commit the text as a new note.
 
-```rust
-// core/src/edit.rs
-pub enum Change { Move(Pt), Scale { origin: Pt, k: f64 }, Crop(Rect),
-    NoteBox { bounds: Rect, min_height: Option<f64> }, Text(String) }
-pub enum Edit { Add(Vec<Item>), Change(Vec<(u64, Change)>), Remove(Vec<u64>) }
-impl Edit { pub fn apply(&self, items: &mut Vec<Item>) -> anyhow::Result<()>; }
+**Adding a tool.** Its file in `tools/` already has a stub `Handler` (pen, arrow and rectangle share `draw.rs` and
+read `Cx::tool`; resize is called by `select.rs`, see `resize.rs`). Fill it in, then add its key in `command.rs` and
+its button in `ui.rs`. Still to add when first needed:
+- note editor: a `Handler` method that gets the `egui::Ui`, and a double-click path from `select.rs`;
+- picker: a `sample` method on `BoardSource` (or an `Effect` the shell handles);
+- crop: `Preview.crop` for `Frame.crop`, and an Enter command passed to the handler;
+- handles and eraser ring: new `Mark` variants; grid and grayscale: fields for `Frame.grid` and `Frame.gray`.
 
-// refdesk-ui/src/source.rs
-pub trait BoardSource {
-    fn items(&self) -> &Arc<Vec<Item>>;
-    fn view(&self) -> View;
-    fn set_view(&mut self, v: View);
-    fn background(&self) -> Option<String>;
-    fn selection(&self) -> &[u64];
-    fn select(&mut self, ids: &[u64], add: bool);   // expands item groups
-    fn toggle(&mut self, id: u64);
-    fn apply(&mut self, edit: Edit);                // one undo step, assigns new ids
-    fn fit(&mut self);
-    fn focus_item(&mut self, id: u64);
-    fn set_screen_size(&mut self, s: Pt);
-    fn on_view_settled(&mut self) {}
-}
+**Not done in step 1.** The `ui.rs` split (`ui/source.rs`, `actions.rs`, `toolbar.rs`, `status.rs`, `tests.rs`): all
+is still in `ui.rs`. The toolbar has only plain Select and Hand buttons. Nothing was tried by hand.
 
-// refdesk-ui/src/tools/mod.rs
-pub enum Tool { Select, Hand, Pen, Arrow, Rect, Eraser, Note, Picker }
-pub enum Gesture { Pan(Pan), Move(Move), Marquee(Marquee), Resize(Resize),
-    Draw(Draw), Erase(Erase), Crop(CropDrag), NoteBox(NoteBox) }
-pub struct ToolState { pub tool: Tool, pub color: String, pub weight: f64,
-    pub gesture: Option<Gesture>, pub crop: Option<Cropping>, pub grid: bool, pub gray: bool }
-pub struct Pointer { pub screen: Pt, pub world: Pt, pub shift: bool,
-    pub free: bool, pub pan: bool, pub double: bool }
-pub enum Input { Press(Pointer), Move(Pointer), Release(Pointer), Cancel }
-pub enum Effect { Select(Vec<u64>, bool), Toggle(u64), View(View), Focus(Option<u64>),
-    Apply(Edit), EditNote(Option<u64>, Rect), Sample(Pt) }
-pub enum Mark { Outline(Rect), Handle(Rect), Marquee(Rect), Guide([Pt; 2]), Ring(Pt, f64) }
-pub struct Preview { pub moved: HashMap<u64, Item>, pub top: Vec<Item>,
-    pub marks: Vec<Mark>, pub cursor: egui::CursorIcon }
-impl ToolState {
-    pub fn input(&mut self, src: &dyn BoardSource, screen: Pt, i: Input) -> Vec<Effect>;
-    pub fn preview(&self, src: &dyn BoardSource, screen: Pt, hover: Option<Pt>) -> Preview;
-}
-// refdesk-ui/src/command.rs
-pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command>;
-```
-
-**File split.** Step 1 declares every variant and creates the stubs, so later workers edit only their own files.
-- `refdesk-ui/src/`: `lib.rs` (widget), `source.rs`, `command.rs`, `marks.rs`, `tools/{mod,select,resize,draw,erase,crop,note,pick}.rs`
-- `refdesk/src/ui/`: `mod.rs` (layout only), `source.rs`, `actions.rs`, `menu.rs`, `clipboard.rs`, `toolbar.rs`, `status.rs`, `dialogs.rs`, `tests.rs`
+**Differences from GTK.** A press moves items only after 3 px. Box select skips hidden items and takes whole groups.
+Shift+press on an item toggles it and starts no drag (as GTK).
 
 ## 4. Briefs
 All three start after the current `ui.rs`, `host.rs` and engine work lands. If separate undo lands later, `apply` must still be the person's single entry point.

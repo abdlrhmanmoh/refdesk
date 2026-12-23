@@ -12,7 +12,7 @@ pub struct Snap {
 /// `rect` is where the selection would land, `screen` the visible board region
 /// and `zoom` screen units per board unit. Items off screen do not attract.
 pub fn align(items: &[Item], moving: &HashSet<u64>, rect: Rect, screen: Rect, zoom: f64) -> Snap {
-    let radius = 6. / zoom;
+    let radius = 5. / zoom;
     let mut shift = [0.; 2];
     let mut guides: [Option<[Pt; 2]>; 2] = [None; 2];
     let mut best = [(radius, f64::INFINITY); 2];
@@ -38,7 +38,12 @@ pub fn align(items: &[Item], moving: &HashSet<u64>, rect: Rect, screen: Rect, zo
                 .max(0.);
             for (from, to) in [(a, l), (b, r), (a, r), (b, l), ((a + b) / 2., (l + r) / 2.)] {
                 let d = (to - from).abs();
-                if d > best[x].0 || (d == best[x].0 && gap >= best[x].1) {
+                // A line off screen would be a snap to nothing the person sees.
+                if d > best[x].0
+                    || (d == best[x].0 && gap >= best[x].1)
+                    || to < screen[x]
+                    || to > screen[x] + screen[x + 2]
+                {
                     continue;
                 }
                 best[x] = (d, gap);
@@ -62,5 +67,34 @@ pub fn align(items: &[Item], moving: &HashSet<u64>, rect: Rect, screen: Rect, zo
     Snap {
         shift,
         guides: guides.into_iter().flatten().collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Shape;
+
+    #[test]
+    fn five_screen_pixels_and_only_lines_on_screen() {
+        let items = [Item::new(
+            1,
+            Shape::Rect,
+            [100., 0., 80., 60.],
+            "#ffffff",
+            1.,
+        )];
+        let x = |at: f64, screen_width: f64, zoom: f64| {
+            let screen = [0., -500., screen_width, 1000.];
+            let rect = [at, 200., 20., 20.];
+            align(&items, &HashSet::new(), rect, screen, zoom).shift[0]
+        };
+        // The left edge against the target's: 5 pixels, then 6.
+        assert_eq!(x(95., 1000., 1.), 5.);
+        assert_eq!(x(94., 1000., 1.), 0.);
+        assert_eq!(x(97.5, 1000., 2.), 2.5);
+        // The target's right edge at 180 is off a screen 150 wide.
+        assert_eq!(x(178., 1000., 1.), 2.);
+        assert_eq!(x(178., 150., 1.), 0.);
     }
 }

@@ -1,7 +1,7 @@
 //! The selection outline, read back from pixels rendered offscreen.
 
 use egui_kittest::{Harness, wgpu::WgpuTestRenderer};
-use refdesk_core::{AssetKind, Assets, Item, Picture, Pt, Rect, Shape, View, rotate};
+use refdesk_core::{AssetKind, Assets, Edit, Item, Picture, Pt, Rect, Shape, View, rotate};
 use refdesk_ui::{BoardSource, BoardWidget, Surface};
 use std::sync::Arc;
 
@@ -34,12 +34,11 @@ impl BoardSource for Source {
     fn selection(&self) -> &[u64] {
         &self.selection
     }
-    fn select(&mut self, id: Option<u64>, _: bool) {
-        self.selection = id.into_iter().collect();
+    fn select(&mut self, ids: &[u64], _: bool) {
+        self.selection = ids.to_vec();
     }
-    fn begin_drag(&mut self) {}
-    fn drag_items(&mut self, _: f64, _: f64) {}
-    fn end_drag(&mut self, _: bool) {}
+    fn toggle(&mut self, _: u64) {}
+    fn apply(&mut self, _: Edit) {}
     fn fit(&mut self) {}
     fn focus_item(&mut self, _: u64) {}
     fn set_screen_size(&mut self, _: Pt) {}

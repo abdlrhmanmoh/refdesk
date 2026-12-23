@@ -2,16 +2,22 @@
 
 Plan and rules: `/ARCHITECTURE.md`, `reference/WORKERS.md`. The GTK editor still builds from `main`, not from here.
 
-**Handover (23 Dec 2026, late afternoon).** Pushed at `4497c48`: locking, safe and background saves, Ask AI, long
-waits, 325 tests. Two pieces were being built after that and may be uncommitted in the working tree: separate undo for
-the person and the AI (engine, `host.rs`, MCP text) and the tool layer with box select and snapping (`refdesk-ui`,
-`refdesk-core/src/edit.rs`, `refdesk-engine/src/board/apply.rs`, `ui.rs`). Before anything else: `git status`, run
-`cargo test --locked --workspace`, review, commit.
+**Handover (23 Dec 2026, evening).** Everything is committed and pushed; 352 tests pass on Linux. Done today: locking,
+safe and background saves, PureRef import, Ask AI with long waits, separate undo with "Undo AI", the tool layer with box
+select, snapping and panning. Nobody has used the window on a real desktop yet. First look at the last CI run on GitHub:
+the Windows job had not finished for this commit.
 
-Next, in this order: 1. the "Undo AI" button; 2. resize handles, and copy/paste with the right-click menu (steps 2 and 3
-in `TOOLS.md`, can run in parallel); 3. AppImage and Windows builds, then the owner tries them on a copy of a board with
-a separate `REFDESK_HOME`; 4. the remaining steps in `TOOLS.md`. Don't run `install.sh` on the owner's computer: it
-replaces the GTK Refdesk. Disk space is short: no release builds or large test files; `cargo clean` frees about 9 GB.
+Next, in this order:
+1. Resize handles, and copy/paste with the right-click menu (steps 2 and 3 in `TOOLS.md`; they can run in parallel).
+2. AppImage and Windows builds (`gh workflow run appimage.yml --ref rust-native`, `windows-portable.yml`), then the owner
+   tries them on a copy of a board with a separate `REFDESK_HOME`.
+3. The remaining steps in `TOOLS.md`, most used first.
+
+Small and open: an AI client that silently gives up on `board_watch` can still take the next message unread (idea: hold it
+in `Desk` until that AI's next call). `ui.rs` is large and should be split when tools are added.
+
+Don't run `install.sh` on the owner's computer: it replaces the GTK Refdesk. Disk space is short: no release builds or
+large test files; `cargo clean` frees about 9 GB.
 
 **When this replaces `main`:** only once every feature of the GTK editor on `main` is ported here and
 works, checked by hand on a real desktop. Until then `main` stays the GTK app and this branch is not

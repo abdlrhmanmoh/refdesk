@@ -174,7 +174,7 @@ fn build() -> Value {
             "board_history",
             "Undo or redo",
             false,
-            "Undoes the last change, or redoes it. The last change may be the person's: check with board_read first.",
+            "Undoes or redoes your own last change, never the person's. Items changed since are left and listed.",
             json!({"direction": one_of(&["undo", "redo"]), "revision": revision()}),
             &["direction"]
         ),

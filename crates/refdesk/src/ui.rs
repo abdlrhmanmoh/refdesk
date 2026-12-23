@@ -12,9 +12,9 @@
 //!   one batch as one undo step, and nowhere if another board is opened.
 
 use crate::host::{BoardHost, Desk, Wake, Waking, same_storage};
-use refdesk_core::{Assets, Item, Pt, View};
+use refdesk_core::{Assets, Edit, Item, Pt, View};
 use refdesk_engine::{archive::Storage, assets, board::Board, data_dir};
-use refdesk_ui::{BoardSource, BoardWidget, Surface};
+use refdesk_ui::{BoardSource, BoardWidget, Command, Surface, Tool, commands};
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -65,26 +65,15 @@ impl BoardSource for EngineSource<'_> {
     fn selection(&self) -> &[u64] {
         &self.board.selection
     }
-    fn select(&mut self, id: Option<u64>, toggle: bool) {
-        match id {
-            None => self.board.selection.clear(),
-            Some(id) if toggle => self.board.toggle(id),
-            Some(id) => self.board.select(&[id], false),
-        }
+    fn select(&mut self, ids: &[u64], add: bool) {
+        self.board.select(ids, add);
     }
-    fn begin_drag(&mut self) {
-        self.board.begin();
+    fn toggle(&mut self, id: u64) {
+        self.board.toggle(id);
     }
-    fn drag_items(&mut self, dx: f64, dy: f64) {
-        self.board.move_selected(dx, dy);
-    }
-    fn end_drag(&mut self, commit: bool) {
-        if commit {
-            let result = self.board.commit().map(|_| ());
-            self.note(result);
-        } else {
-            self.board.cancel();
-        }
+    fn apply(&mut self, edit: Edit) {
+        let result = self.board.apply_edit(edit).map(|_| ());
+        self.note(result);
     }
     fn fit(&mut self) {
         let result = self.board.focus(None);
@@ -440,7 +429,7 @@ impl BoardApp {
         let here = same_storage(&board.storage, &adding.storage);
         let wanted = !adding.cancel.load(Ordering::SeqCst);
         // Not into the middle of a drag.
-        if here && wanted && board.is_live() {
+        if here && wanted && (board.is_live() || self.widget.busy()) {
             return;
         }
         drop(board);
@@ -568,6 +557,10 @@ impl BoardApp {
         let shared = self.board.clone();
         let mut board = lock(&shared);
         // What is being dragged is what the person sees.
+        self.widget.finish(&mut EngineSource {
+            board: &mut board,
+            error: &mut self.error,
+        });
         if let Err(e) = board.commit() {
             self.error = Some(format!("{e:#}"));
         }
@@ -639,6 +632,8 @@ impl BoardApp {
         if let Some(adding) = &self.adding {
             adding.cancel.store(true, Ordering::SeqCst);
         }
+        // Its ids are those of the board being left.
+        self.widget.tools.cancel();
         let old = std::mem::replace(&mut *lock(&self.board), *fresh);
         drop_elsewhere(Box::new(old));
         self.refuse.store(false, Ordering::SeqCst);
@@ -871,8 +866,24 @@ impl BoardApp {
                 {
                     self.error = Some(format!("{e:#}"));
                 }
+                if ui
+                    .add_enabled(board.can_undo_ai(), egui::Button::new("Undo AI"))
+                    .on_hover_text("Take back the AI's last change")
+                    .clicked()
+                    && let Err(e) = board.undo_ai()
+                {
+                    self.error = Some(format!("{e:#}"));
+                }
                 if ui.button("Fit").clicked() {
                     let _ = board.focus(None);
+                }
+                for (tool, name, hint) in [(Tool::Select, "Select", "V"), (Tool::Hand, "Hand", "H")]
+                {
+                    let active = self.widget.tools.tool() == tool;
+                    let button = egui::Button::selectable(active, name);
+                    if ui.add(button).on_hover_text(hint).clicked() {
+                        self.widget.tools.set_tool(tool);
+                    }
                 }
                 ui.label(name_of(&board.root));
             });
@@ -908,7 +919,7 @@ impl eframe::App for BoardApp {
         self.notice_lines(ui);
 
         // Also the frame in which Enter or Escape takes the focus from the field.
-        let typing = ui.memory(|m| m.has_focus(ask_field()));
+        let typing = ui.memory(|m| m.has_focus(ask_field()) || m.had_focus_last_frame(ask_field()));
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| {
                 let board = lock(&self.board);
@@ -941,49 +952,21 @@ impl eframe::App for BoardApp {
                 format: state.target_format,
             });
             let mut board = lock(&self.board);
-            {
-                let mut source = EngineSource {
-                    board: &mut board,
-                    error: &mut self.error,
-                };
-                self.widget
-                    .show(ui, &mut source, surface, self.assets.clone());
-            }
-
-            // Keyboard shortcuts (Escape lives in the widget: it cancels drags).
             // Keys typed into the message field are not meant for the board.
             let typing = typing || ui.memory(|m| m.has_focus(ask_field()));
             let leaving = self.leaving.is_some() || self.may_close;
-            let (undo, redo, delete, save, fit) = ui.input(|i| {
-                (
-                    i.key_pressed(egui::Key::Z) && i.modifiers.command && !i.modifiers.shift,
-                    (i.key_pressed(egui::Key::Y) && i.modifiers.command)
-                        || (i.key_pressed(egui::Key::Z)
-                            && i.modifiers.command
-                            && i.modifiers.shift),
-                    i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
-                    i.key_pressed(egui::Key::S) && i.modifiers.command,
-                    i.key_pressed(egui::Key::F),
-                )
-            });
-            let result: anyhow::Result<()> = (|| {
-                if typing || leaving {
-                } else if undo {
-                    board.history(false)?;
-                } else if redo {
-                    board.history(true)?;
-                } else if delete && !board.selection.is_empty() {
-                    board.delete_selected()?;
-                } else if save {
-                    board.request_save()?;
-                } else if fit {
-                    board.focus(None)?;
+            let mut source = EngineSource {
+                board: &mut board,
+                error: &mut self.error,
+            };
+            for command in commands(ui.ctx(), typing || leaving) {
+                if let Some(command) = self.widget.command(&mut source, command) {
+                    let result = shell_command(source.board, command);
+                    source.note(result);
                 }
-                Ok(())
-            })();
-            if let Err(e) = result {
-                self.error = Some(format!("{e:#}"));
             }
+            self.widget
+                .show(ui, &mut source, surface, self.assets.clone());
         });
         let dropped: Vec<PathBuf> = ui.input(|i| {
             i.raw
@@ -997,10 +980,29 @@ impl eframe::App for BoardApp {
         self.poll_adding();
         self.leaving_dialog(ui.ctx());
         // What the person did this frame; a comment of theirs calls an AI.
-        let board = lock(&self.board);
+        let mut board = lock(&self.board);
+        if let Some(left) = board.take_notice() {
+            self.error = Some(left);
+            ui.ctx().request_repaint();
+        }
         self.wake.after_save(&board);
         self.desk.notice(&board);
     }
+}
+
+/// The keyboard commands that act on the engine board.
+fn shell_command(board: &mut Board, command: Command) -> anyhow::Result<()> {
+    match command {
+        Command::Undo => board.history(false)?,
+        Command::Redo => board.history(true)?,
+        Command::Delete if !board.selection.is_empty() => {
+            board.delete_selected()?;
+        }
+        Command::Save => board.request_save()?,
+        Command::Fit => board.focus(None)?,
+        _ => {}
+    }
+    Ok(())
 }
 
 fn ask_field() -> egui::Id {
@@ -1014,6 +1016,7 @@ pub(super) mod tests {
     use egui::{Modifiers, PointerButton, Pos2, pos2, vec2};
     use egui_kittest::{Harness, kittest::Queryable};
     use refdesk_core::Shape;
+    use refdesk_ui::Mark;
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1369,5 +1372,227 @@ pub(super) mod tests {
         let board = lock(&h.state().board);
         let left: Vec<u64> = board.doc.items.iter().map(|i| i.id).collect();
         assert_eq!(left, [2, 3]);
+    }
+
+    fn press_and_move(h: &mut Harness<State>, from: [f64; 2], by: egui::Vec2) -> Pos2 {
+        let at = screen(h, from[0], from[1]);
+        h.hover_at(at);
+        h.run();
+        button(h, at, true, Modifiers::NONE);
+        h.hover_at(at + by);
+        h.run();
+        at + by
+    }
+    fn release(h: &mut Harness<State>, at: Pos2, modifiers: Modifiers) {
+        button(h, at, false, modifiers);
+        h.run();
+    }
+
+    #[test]
+    fn undo_ai_takes_back_the_ai_s_change_and_ctrl_z_only_the_person_s() {
+        let (board, dir) = board();
+        let socket = dir.path().join("live.sock");
+        let mut h = app(board, &socket);
+        let count = |h: &Harness<BoardApp>| lock(&h.state().board).doc.items.len();
+        let op = json!({"op": "note", "x": 0, "y": 400, "text": "from an AI"});
+        refdesk_mcp::call(&socket, "board_edit", json!({"ops": [op]})).unwrap();
+        h.run();
+        assert_eq!(count(&h), 4);
+        h.get_by_label("Undo AI").click();
+        h.run();
+        assert_eq!(count(&h), 3);
+        // Taking it back was the person's doing, so their undo brings it back.
+        h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
+        h.run();
+        assert_eq!(count(&h), 4);
+        // The next one is the person's own first change, not the AI's note.
+        h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
+        h.run();
+        assert_eq!(count(&h), 1);
+    }
+
+    #[test]
+    fn a_box_on_empty_board_selects_and_shift_adds() {
+        let mut h = harness();
+        let view = h.state().board.doc.view;
+        let revision = h.state().board.doc.revision;
+        let end = press_and_move(&mut h, [-350., -200.], vec2(60., 75.));
+        assert_eq!(selection(&h), [1]);
+        assert!(matches!(h.state().widget.marks(), [Mark::Marquee(_)]));
+        release(&mut h, end, Modifiers::NONE);
+        assert!(h.state().widget.marks().is_empty());
+
+        let from = screen(&h, 100., -200.);
+        let to = screen(&h, 0., -50.);
+        h.hover_at(from);
+        button(&mut h, from, true, Modifiers::SHIFT);
+        h.hover_at(to);
+        release(&mut h, to, Modifiers::SHIFT);
+        assert_eq!(selection(&h), [1, 2]);
+        assert_eq!(h.state().board.doc.view.center, view.center, "no pan");
+        assert_eq!(h.state().board.doc.revision, revision);
+    }
+
+    #[test]
+    fn moving_snaps_until_ctrl_is_held_even_at_rest() {
+        let mut h = harness();
+        let revision = h.state().board.doc.revision;
+        // Four units short of the other note's bottom edge: two screen pixels.
+        let end = press_and_move(&mut h, [-250., -50.], vec2(0., 48.));
+        assert!(!h.state().widget.marks().is_empty());
+        assert_eq!(h.state().board.doc.revision, revision, "only a preview");
+        assert!(near(corner(&h, 1), [-300., -100.]));
+        h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+        h.run();
+        assert!(h.state().widget.marks().is_empty());
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run();
+        assert!(!h.state().widget.marks().is_empty());
+        release(&mut h, end, Modifiers::NONE);
+        assert!(near(corner(&h, 1), [-300., 0.]), "{:?}", corner(&h, 1));
+        assert_eq!(h.state().board.doc.revision, revision + 1);
+
+        h.state_mut().board.history(false).unwrap();
+        let end = press_and_move(&mut h, [-250., -50.], vec2(0., 48.));
+        release(&mut h, end, Modifiers::COMMAND);
+        assert!(near(corner(&h, 1), [-300., -4.]), "{:?}", corner(&h, 1));
+    }
+
+    #[test]
+    fn an_edit_during_a_drag_survives_and_the_drag_applies_on_top() {
+        let mut h = harness();
+        let end = press_and_move(&mut h, [-250., -50.], vec2(-60., -100.));
+        h.state_mut()
+            .board
+            .change(|items| {
+                items[0].move_by(0., -500.);
+                items.push(note(9, [300., 300., 100., 100.]));
+                Ok(())
+            })
+            .unwrap();
+        h.run();
+        let revision = h.state().board.doc.revision;
+        release(&mut h, end, Modifiers::NONE);
+        assert!(near(corner(&h, 1), [-420., -800.]), "{:?}", corner(&h, 1));
+        assert!(h.state().board.get(9).is_some());
+        assert_eq!(h.state().board.doc.revision, revision + 1);
+        h.state_mut().board.history(false).unwrap();
+        assert!(near(corner(&h, 1), [-300., -600.]));
+        assert!(h.state().board.get(9).is_some());
+    }
+
+    #[test]
+    fn an_item_deleted_during_a_drag_stays_deleted() {
+        let mut h = harness();
+        let end = press_and_move(&mut h, [-250., -50.], vec2(-60., -100.));
+        h.state_mut()
+            .board
+            .change(|items| {
+                items.remove(0);
+                Ok(())
+            })
+            .unwrap();
+        let revision = h.state().board.doc.revision;
+        release(&mut h, end, Modifiers::NONE);
+        assert!(h.state().board.get(1).is_none());
+        assert_eq!(h.state().board.doc.revision, revision);
+    }
+
+    /// Where a board point is in the whole window.
+    fn placed(h: &Harness<BoardApp>, x: f64, y: f64) -> Pos2 {
+        h.state().widget.rect().center() + vec2(x as f32, y as f32) * 0.5
+    }
+    fn mouse(h: &Harness<BoardApp>, pos: Pos2, pressed: bool) {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+
+    #[test]
+    fn escape_cancels_and_other_keys_wait_for_the_drag() {
+        let (board, dir) = board();
+        let revision = board.doc.revision;
+        let mut h = app(board, &dir.path().join("live.sock"));
+        let from = placed(&h, -250., -50.);
+        h.hover_at(from);
+        mouse(&h, from, true);
+        h.hover_at(from + vec2(50., 50.));
+        h.run();
+        for key in [egui::Key::Delete, egui::Key::H] {
+            h.key_press(key);
+            h.run();
+        }
+        assert_eq!(h.state().widget.tools.tool(), Tool::Select);
+        h.key_press(egui::Key::Escape);
+        h.run();
+        mouse(&h, from + vec2(50., 50.), false);
+        h.run();
+        let board = lock(&h.state().board);
+        assert_eq!(board.doc.items.len(), 3);
+        assert_eq!(board.doc.revision, revision);
+        assert!(board.selection.is_empty());
+    }
+
+    #[test]
+    fn space_and_the_hand_pan_and_ctrl_a_selects_all() {
+        let (board, dir) = board();
+        let revision = board.doc.revision;
+        let mut h = app(board, &dir.path().join("live.sock"));
+        let drag = |h: &mut Harness<BoardApp>| {
+            // On a note, which must not move.
+            let from = placed(h, -250., -50.);
+            h.hover_at(from);
+            h.run();
+            mouse(h, from, true);
+            h.hover_at(from + vec2(40., 0.));
+            mouse(h, from + vec2(40., 0.), false);
+            h.run();
+        };
+        let center = |h: &Harness<BoardApp>| lock(&h.state().board).doc.view.center[0];
+
+        h.key_down(egui::Key::Space);
+        h.run();
+        drag(&mut h);
+        h.key_up(egui::Key::Space);
+        h.run();
+        assert_eq!(center(&h), -80.);
+
+        h.key_press(egui::Key::H);
+        h.run();
+        assert_eq!(h.state().widget.tools.tool(), Tool::Hand);
+        drag(&mut h);
+        assert_eq!(center(&h), -160.);
+        h.get_by_label("Select").click();
+        h.run();
+        assert_eq!(h.state().widget.tools.tool(), Tool::Select);
+        h.get_by_label("Hand").click();
+        h.run();
+        h.key_press(egui::Key::V);
+        h.run();
+        assert_eq!(h.state().widget.tools.tool(), Tool::Select);
+
+        h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        let board = lock(&h.state().board);
+        assert_eq!(board.selection, [1, 2, 3]);
+        assert_eq!(board.doc.revision, revision);
+    }
+
+    #[test]
+    fn leaving_in_the_middle_of_a_drag_keeps_what_is_seen() {
+        let (board, dir) = board();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        let from = placed(&h, -250., -50.);
+        h.hover_at(from);
+        mouse(&h, from, true);
+        h.hover_at(from + vec2(-50., -100.));
+        h.run();
+        h.state_mut().start_leaving(Leaving::Close);
+        assert!(!h.state().widget.busy());
+        let board = lock(&h.state().board);
+        assert_eq!(board.get(1).unwrap().bounds[0], -400.);
     }
 }

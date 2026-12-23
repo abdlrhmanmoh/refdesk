@@ -53,7 +53,7 @@ appears.
   limits and undo, and each can see what the other did. The person decides when the AI is called, and an idle AI costs
   nothing.
 - **Undo is separate.** Ctrl+Z takes back the person's own last change and never the AI's; an AI can only take back its
-  own. (Not built yet: today they share one history.)
+  own. What the other has changed since is left alone and reported. "Undo AI" is the person's.
 - **Refdesk is a board, not an AI app.** No built-in chat, sign-in, API keys or agent, and nothing that only works with
   one AI client. It speaks standard MCP, so people can use whatever they already use.
 - **The document is a shared snapshot.** `Document.items` is an `Arc<Vec<Item>>`. The writer, renderers and MCP workers

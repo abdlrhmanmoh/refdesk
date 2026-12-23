@@ -254,9 +254,16 @@ fn a_view_is_saved_on_close_and_not_when_a_pan_ends() {
 
     w.h.hover_at(pos2(30., 500.));
     w.step();
-    w.h.drag_at(pos2(30., 500.));
+    // The middle button pans; the left one now selects with a box.
+    let middle = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Middle,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    w.h.event(middle(pos2(30., 500.), true));
     w.h.hover_at(pos2(90., 500.));
-    w.h.drop_at(pos2(90., 500.));
+    w.h.event(middle(pos2(90., 500.), false));
     w.step();
     let center = lock(&w.h.state().board).doc.view.center;
     assert_ne!(center, [0., 0.], "it was a pan");

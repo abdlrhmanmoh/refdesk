@@ -7,7 +7,7 @@ use crate::{
     versions::{self, Version, Versions},
 };
 use anyhow::{Context, Result, ensure};
-use patch::Patch;
+use patch::{Marks, Step};
 use refdesk_core::{AssetKind, Item, Pt, View, arrange, bounds, document::Document, valid_color};
 use serde_json::{Value, json};
 use std::{
@@ -18,17 +18,20 @@ use std::{
     time::Instant,
 };
 
+mod apply;
 mod comments;
 mod navigation;
 mod ops;
 mod patch;
 mod saves;
 mod select;
+mod undo;
 
 pub use ops::{By, Op, Reflow};
-pub use select::{Change, Clip, ClipFile, Layer};
+pub use patch::{Left, Why};
+pub use select::{Clip, ClipFile, Layer};
 
-/// Undo steps kept while a board is open.
+/// Undo steps kept for each author while a board is open.
 pub const HISTORY: usize = 100;
 
 pub struct Board {
@@ -43,8 +46,7 @@ pub struct Board {
     pub screen: Pt,
     /// Damaged items that were left out when the board was opened.
     pub lost: usize,
-    undo: Vec<Patch>,
-    redo: Vec<Patch>,
+    histories: undo::Histories,
     /// Items as they were when a change in progress began.
     live: Option<Arc<Vec<Item>>>,
     writer: Option<saves::Writer>,
@@ -121,8 +123,7 @@ impl Board {
             selection: vec![],
             screen: [1100., 740.],
             lost: 0,
-            undo: vec![],
-            redo: vec![],
+            histories: undo::Histories::default(),
             live: None,
             writer: None,
             defer_saves: false,
@@ -226,29 +227,30 @@ impl Board {
     /// Record how the items differ from `before`, or go back to it.
     fn commit_from(&mut self, before: Arc<Vec<Item>>) -> Result<bool> {
         let older = self.version_due(&before).then(|| before.clone());
-        let mut undo = Patch::between(before, &self.doc.items);
-        if undo.is_empty() {
+        let navigation = self.doc.navigation.clone();
+        let (step, marks) = self.histories.between(&before, &mut self.doc);
+        if step.is_empty() {
+            self.doc.items = before;
             return Ok(false);
         }
-        if let Err(e) = self.check(&undo) {
-            undo.apply(&mut self.doc);
+        if let Err(e) = self.check(&step).and_then(|()| self.record(step, marks)) {
+            self.doc.items = before;
+            self.doc.navigation = navigation;
             return Err(e);
         }
-        navigation::prune_groups(&mut self.doc, &mut undo);
-        self.record(undo)?;
         if let Some(items) = older {
             self.keep_version(items);
         }
         Ok(true)
     }
 
-    fn check(&mut self, undo: &Patch) -> Result<()> {
+    fn check(&mut self, step: &Step) -> Result<()> {
         let mut top = 0;
-        for item in undo.touched(&self.doc.items) {
+        for item in step.touched() {
             item.valid()?;
             top = top.max(item.id);
         }
-        if undo.adds_or_removes() {
+        if step.adds_or_removes() {
             let mut seen = HashSet::with_capacity(self.doc.items.len());
             ensure!(
                 self.doc.items.iter().all(|i| i.id > 0 && seen.insert(i.id)),
@@ -259,19 +261,16 @@ impl Board {
         Ok(())
     }
 
-    fn record(&mut self, undo: Patch) -> Result<()> {
+    /// Save a change and give it to whoever is making it. The caller puts the
+    /// board back when this fails.
+    fn record(&mut self, step: Step, marks: Marks) -> Result<()> {
         let format = self.advance();
         if let Err(e) = self.save() {
             self.doc.revision -= 1;
             self.doc.format = format;
-            undo.apply(&mut self.doc);
             return Err(e);
         }
-        self.undo.push(undo);
-        if self.undo.len() > HISTORY {
-            self.undo.remove(0);
-        }
-        self.redo.clear();
+        self.histories.record(step, marks);
         self.prune_selection();
         Ok(())
     }
@@ -284,48 +283,9 @@ impl Board {
         std::mem::replace(&mut self.doc.format, needed.into())
     }
 
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-    /// Undo, or redo. Comments are not part of history.
-    pub fn history(&mut self, redo: bool) -> Result<()> {
-        self.idle_only()?;
-        let older = self
-            .version_due(&self.doc.items)
-            .then(|| self.doc.items.clone());
-        let stack = if redo { &mut self.redo } else { &mut self.undo };
-        let next = stack.pop().context("Nothing to restore")?;
-        let old = next.apply(&mut self.doc);
-        let format = self.advance();
-        if let Err(e) = self.save() {
-            self.doc.revision -= 1;
-            self.doc.format = format;
-            let failed = old.apply(&mut self.doc);
-            if redo {
-                self.redo.push(failed)
-            } else {
-                self.undo.push(failed)
-            }
-            return Err(e);
-        }
-        if redo {
-            self.undo.push(old)
-        } else {
-            self.redo.push(old)
-        }
-        self.prune_selection();
-        if let Some(items) = older {
-            self.keep_version(items);
-        }
-        Ok(())
-    }
-
     /// Files that only undo or redo still refer to.
     pub fn keep_history_assets(&self, keep: &mut HashSet<String>) {
-        for item in self.undo.iter().chain(&self.redo).flat_map(Patch::items) {
+        for item in self.histories.items() {
             keep.extend(item.assets().map(|(_, key)| key.to_owned()));
         }
     }

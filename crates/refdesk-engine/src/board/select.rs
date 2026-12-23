@@ -1,5 +1,5 @@
 //! The selection and what is done to it as a whole: duplicate, stacking order,
-//! copy and paste, and taking back one earlier change.
+//! copy and paste.
 use super::Board;
 use anyhow::{Context, Result, ensure};
 use refdesk_core::{AssetKind, Assets, Item, Pt, bounds, check_rect, inside};
@@ -70,35 +70,6 @@ impl Clip {
                 .map(|(key, data)| ClipFile { key, data })
                 .collect(),
         })
-    }
-}
-
-/// What one edit did, kept so that it can be taken back after later changes.
-#[derive(Clone)]
-pub struct Change {
-    /// Changed and deleted items as they were, with their places.
-    was: Vec<(usize, Item)>,
-    /// Changed and added items as the edit left them.
-    now: HashMap<u64, Item>,
-}
-
-impl Change {
-    /// Compare the items before and after an edit. None when nothing differs.
-    pub fn between(before: &[Item], after: &[Item]) -> Option<Self> {
-        let mut now: HashMap<u64, &Item> = after.iter().map(|i| (i.id, i)).collect();
-        let mut was = Vec::new();
-        let mut changed = HashMap::new();
-        for (n, item) in before.iter().enumerate() {
-            match now.remove(&item.id) {
-                Some(after) if after == item => {}
-                after => {
-                    was.push((n, item.clone()));
-                    changed.extend(after.map(|a| (a.id, a.clone())));
-                }
-            }
-        }
-        changed.extend(now.into_values().map(|a| (a.id, a.clone())));
-        (!was.is_empty() || !changed.is_empty()).then_some(Self { was, now: changed })
     }
 }
 
@@ -400,33 +371,5 @@ impl Board {
             ],
         };
         self.add_copies(std::mem::take(items), offset)
-    }
-
-    /// Undo one earlier change while keeping what happened since. Items changed
-    /// again afterwards are left alone. False when nothing was left to undo.
-    pub fn take_back(&mut self, change: &Change) -> Result<bool> {
-        let was: HashMap<u64, &Item> = change.was.iter().map(|(_, i)| (i.id, i)).collect();
-        self.change(|items| {
-            items.retain_mut(|item| {
-                if change.now.get(&item.id) != Some(item) {
-                    return true;
-                }
-                match was.get(&item.id) {
-                    Some(&before) => {
-                        *item = before.clone();
-                        true
-                    }
-                    None => false,
-                }
-            });
-            // Deleted items return to their old place in the stack.
-            let present: HashSet<u64> = items.iter().map(|i| i.id).collect();
-            for (n, item) in &change.was {
-                if !change.now.contains_key(&item.id) && !present.contains(&item.id) {
-                    items.insert((*n).min(items.len()), item.clone());
-                }
-            }
-            Ok(())
-        })
     }
 }

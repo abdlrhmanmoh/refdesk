@@ -5,12 +5,12 @@
 //! come next; this shell exists to prove core/canvas/ui run in a browser.
 
 use refdesk_core::document::Document;
-use refdesk_core::{AssetKind, Assets, Item, Picture, Pt, Shape, View, bounds};
+use refdesk_core::{AssetKind, Assets, Edit, Item, Picture, Pt, Shape, View, bounds};
 use refdesk_ui::BoardSource;
 #[cfg(target_arch = "wasm32")]
-use refdesk_ui::{BoardWidget, Surface};
+use refdesk_ui::{BoardWidget, Command, Surface, commands};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     io::Cursor,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -38,8 +38,6 @@ struct MemoryBoard {
     doc: Document,
     assets: Arc<MemoryAssets>,
     selection: Vec<u64>,
-    /// Items before the current drag, restored on cancel.
-    drag_snapshot: Option<Arc<Vec<Item>>>,
     counter: u64,
     screen: Pt,
 }
@@ -50,7 +48,6 @@ impl MemoryBoard {
             doc: Document::empty(),
             assets: Arc::new(MemoryAssets::default()),
             selection: vec![],
-            drag_snapshot: None,
             counter: 0,
             screen: [1100., 740.],
         }
@@ -134,37 +131,29 @@ impl BoardSource for MemoryBoard {
     fn selection(&self) -> &[u64] {
         &self.selection
     }
-    fn select(&mut self, id: Option<u64>, toggle: bool) {
-        match id {
-            None => self.selection.clear(),
-            Some(id) if toggle => {
-                if let Some(n) = self.selection.iter().position(|&i| i == id) {
-                    self.selection.remove(n);
-                } else {
-                    self.selection.push(id);
-                }
-            }
-            Some(id) => self.selection = vec![id],
+    fn select(&mut self, ids: &[u64], add: bool) {
+        if !add {
+            self.selection.clear();
         }
-    }
-    fn begin_drag(&mut self) {
-        if self.drag_snapshot.is_none() {
-            self.drag_snapshot = Some(self.doc.items.clone());
-        }
-    }
-    fn drag_items(&mut self, dx: f64, dy: f64) {
-        let selected: HashSet<u64> = self.selection.iter().copied().collect();
-        for item in self.doc.items_mut() {
-            if selected.contains(&item.id) {
-                item.move_by(dx, dy);
+        for &id in ids {
+            if !self.selection.contains(&id) && self.doc.items.iter().any(|i| i.id == id) {
+                self.selection.push(id);
             }
         }
     }
-    fn end_drag(&mut self, commit: bool) {
-        if !commit && let Some(before) = self.drag_snapshot.take() {
-            self.doc.items = before;
+    fn toggle(&mut self, id: u64) {
+        if let Some(n) = self.selection.iter().position(|&i| i == id) {
+            self.selection.remove(n);
+        } else {
+            self.select(&[id], true);
         }
-        self.drag_snapshot = None;
+    }
+    fn apply(&mut self, edit: Edit) {
+        let next = self.doc.next;
+        // Only a crop can fail, and there is none to make here.
+        if let Ok(ids) = edit.apply(self.doc.items_mut(), next) {
+            self.doc.next += ids.len() as u64;
+        }
     }
     fn fit(&mut self) {
         if let Some(region) = self.area() {
@@ -274,6 +263,12 @@ impl eframe::App for WebApp {
                 format: state.target_format,
             });
             let assets: Arc<dyn Assets> = self.board.assets.clone();
+            for command in commands(ui.ctx(), false) {
+                if self.widget.command(&mut self.board, command) == Some(Command::Delete) {
+                    let gone = self.board.selection.clone();
+                    self.board.apply(Edit::Remove(gone));
+                }
+            }
             self.widget.show(ui, &mut self.board, surface, assets);
         });
     }
@@ -319,6 +314,7 @@ fn console_error_panic_hook() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use refdesk_core::Change;
 
     fn png_bytes() -> Vec<u8> {
         let img = image::RgbaImage::from_pixel(4, 3, image::Rgba([255, 0, 0, 255]));
@@ -328,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn dropped_picture_becomes_an_item_and_drag_cancel_reverts() {
+    fn dropped_picture_becomes_an_item_that_edits_apply_to() {
         let mut board = MemoryBoard::new();
         let bytes = png_bytes();
         let id = board.add_image("red.png", bytes.clone()).unwrap();
@@ -340,11 +336,11 @@ mod tests {
         assert_eq!(stored, bytes);
 
         let before = board.doc.items[0].bounds;
-        board.select(Some(id), false);
-        board.begin_drag();
-        board.drag_items(10., 20.);
-        assert_ne!(board.doc.items[0].bounds, before);
-        board.end_drag(false);
-        assert_eq!(board.doc.items[0].bounds, before);
+        board.select(&[id, 99], false);
+        assert_eq!(board.selection, [id]);
+        board.apply(Edit::Change(vec![(id, Change::Move([10., 20.]))]));
+        assert_eq!(board.doc.items[0].bounds[0], before[0] + 10.);
+        board.apply(Edit::Remove(vec![id]));
+        assert!(board.doc.items.is_empty());
     }
 }
