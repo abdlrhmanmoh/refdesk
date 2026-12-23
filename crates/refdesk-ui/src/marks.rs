@@ -12,6 +12,8 @@ pub enum Mark {
     /// A grab point for resizing, at a board point, `size` being its width and
     /// height in screen pixels so that it stays the same size at any zoom.
     Handle { at: Pt, size: [f32; 2] },
+    /// The eraser's brush, `radius` in screen pixels.
+    Ring { at: Pt, radius: f32 },
 }
 
 /// Draw `mark` for a board shown in `area`.
@@ -48,6 +50,13 @@ pub(crate) fn paint(painter: &egui::Painter, area: egui::Rect, view: View, mark:
             let center = at(p);
             let rect = egui::Rect::from_center_size(center, vec2(size[0], size[1]));
             painter.rect_filled(rect, 3., Color32::from_rgb(255, 133, 94));
+        }
+        Mark::Ring { at: p, radius } => {
+            painter.circle_stroke(
+                at(p),
+                radius,
+                Stroke::new(1., Color32::from_white_alpha(200)),
+            );
         }
     }
 }

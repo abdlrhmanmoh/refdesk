@@ -14,7 +14,7 @@ mod select;
 
 use crate::{BoardSource, Mark};
 use refdesk_core::{Edit, Item, Pt, View};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -35,8 +35,8 @@ impl Tool {
         match self {
             Tool::Select => Box::new(select::Select::default()),
             Tool::Hand => Box::new(pan::Pan::default()),
-            Tool::Pen | Tool::Arrow | Tool::Rect => Box::new(draw::Draw),
-            Tool::Eraser => Box::new(erase::Eraser),
+            Tool::Pen | Tool::Arrow | Tool::Rect => Box::new(draw::Draw::default()),
+            Tool::Eraser => Box::new(erase::Eraser::default()),
             Tool::Note => Box::new(note::Note),
             Tool::Picker => Box::new(pick::Picker),
             Tool::Crop => Box::new(crop::Crop),
@@ -88,6 +88,8 @@ pub enum Effect {
 pub struct Preview {
     /// Shown instead of the items with these ids.
     pub moved: HashMap<u64, Item>,
+    /// Items left out, such as what an eraser has swept away.
+    pub removed: HashSet<u64>,
     /// Drawn above the board.
     pub top: Vec<Item>,
     pub marks: Vec<Mark>,

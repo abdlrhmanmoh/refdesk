@@ -41,6 +41,16 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The six inks of the GTK editor.
+const COLORS: [&str; 6] = [
+    refdesk_core::CORAL,
+    refdesk_core::PAPER,
+    "#8ae0b4",
+    "#89bfff",
+    "#c9a4ff",
+    "#f5f5f3",
+];
+
 /// The engine board as the shared widget sees it.
 struct EngineSource<'a> {
     board: &'a mut Board,
@@ -906,12 +916,55 @@ impl BoardApp {
                 if menu.clicked() {
                     edit = Some(menu.rect.left_bottom());
                 }
-                for (tool, name, hint) in [(Tool::Select, "Select", "V"), (Tool::Hand, "Hand", "H")]
-                {
+                for (tool, name, hint) in [
+                    (Tool::Select, "Select", "V"),
+                    (Tool::Hand, "Hand", "H"),
+                    (Tool::Pen, "Pen", "P"),
+                    (Tool::Arrow, "Arrow", "A"),
+                    (Tool::Rect, "Rectangle", "R"),
+                    (Tool::Eraser, "Eraser", "E"),
+                ] {
                     let active = self.widget.tools.tool() == tool;
                     let button = egui::Button::selectable(active, name);
                     if ui.add(button).on_hover_text(hint).clicked() {
                         self.widget.tools.set_tool(tool);
+                    }
+                }
+                let drawing = matches!(
+                    self.widget.tools.tool(),
+                    Tool::Pen | Tool::Arrow | Tool::Rect
+                );
+                if drawing {
+                    ui.separator();
+                    for color in COLORS {
+                        if swatch(ui, color, self.widget.tools.color == color).clicked() {
+                            self.widget.tools.color = color.into();
+                        }
+                    }
+                    let mut picked = egui::Color32::from_hex(&self.widget.tools.color)
+                        .unwrap_or(egui::Color32::WHITE);
+                    if egui::color_picker::color_edit_button_srgba(
+                        ui,
+                        &mut picked,
+                        egui::color_picker::Alpha::Opaque,
+                    )
+                    .changed()
+                    {
+                        self.widget.tools.color =
+                            format!("#{:02x}{:02x}{:02x}", picked.r(), picked.g(), picked.b());
+                    }
+                    let size = self.widget.tools.weight;
+                    if ui
+                        .button(format!("{size} px"))
+                        .on_hover_text("Cycle size")
+                        .clicked()
+                    {
+                        self.widget.tools.weight = match size as i32 {
+                            1 => 3.,
+                            3 => 6.,
+                            6 => 10.,
+                            _ => 1.,
+                        };
                     }
                 }
                 ui.label(name_of(&board.root));
@@ -1077,6 +1130,22 @@ fn shell_command(board: &mut Board, command: Command) -> anyhow::Result<()> {
 
 fn ask_field() -> egui::Id {
     egui::Id::unique("ask_ai")
+}
+
+/// A small square of ink, ringed when it is the one in use.
+fn swatch(ui: &mut egui::Ui, color: &str, chosen: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(16., 16.), egui::Sense::click());
+    let ink = egui::Color32::from_hex(color).unwrap_or(egui::Color32::WHITE);
+    ui.painter().rect_filled(rect, 2., ink);
+    if chosen {
+        ui.painter().rect_stroke(
+            rect.expand(1.),
+            2.,
+            egui::Stroke::new(1., ui.visuals().strong_text_color()),
+            egui::StrokeKind::Outside,
+        );
+    }
+    response
 }
 
 #[cfg(test)]
@@ -2038,5 +2107,48 @@ pub(super) mod tests {
         assert_eq!(board.doc.view.zoom, before.zoom);
         assert_eq!(board.doc.view.center, before.center);
         assert!(board.selection.is_empty());
+    }
+
+    #[test]
+    fn tool_keys_pick_tools() {
+        let (board, dir) = board();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        for (key, tool) in [
+            (egui::Key::P, Tool::Pen),
+            (egui::Key::A, Tool::Arrow),
+            (egui::Key::R, Tool::Rect),
+            (egui::Key::E, Tool::Eraser),
+            (egui::Key::V, Tool::Select),
+            (egui::Key::H, Tool::Hand),
+        ] {
+            h.key_press(key);
+            h.run();
+            assert_eq!(h.state().widget.tools.tool(), tool, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn drawing_with_the_pen_is_one_undo_step() {
+        let (board, dir) = board();
+        let (revision, count) = (board.doc.revision, board.doc.items.len());
+        let mut h = app(board, &dir.path().join("live.sock"));
+        h.key_press(egui::Key::P);
+        h.run();
+        let from = placed(&h, 0., 0.);
+        h.hover_at(from);
+        h.run();
+        mouse(&h, from, true);
+        h.hover_at(from + vec2(40., 30.));
+        h.run();
+        mouse(&h, from + vec2(40., 30.), false);
+        h.run();
+        {
+            let board = lock(&h.state().board);
+            assert_eq!(board.doc.items.len(), count + 1);
+            assert_eq!(board.doc.revision, revision + 1);
+        }
+        h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
+        h.run();
+        assert_eq!(lock(&h.state().board).doc.items.len(), count);
     }
 }

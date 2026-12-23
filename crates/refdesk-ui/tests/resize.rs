@@ -1,156 +1,11 @@
 //! Resize handles, driven through the widget without a GPU.
 
-use egui::{Modifiers, PointerButton, Pos2, pos2, vec2};
-use egui_kittest::Harness;
-use refdesk_core::{AssetKind, Assets, Change, Edit, Item, Picture, Pt, Shape, View};
-use refdesk_ui::{BoardSource, BoardWidget, Mark};
-use std::sync::Arc;
+mod common;
 
-/// Pictures that cannot be read are drawn as plain slabs, which is enough here.
-struct NoFiles;
-impl Assets for NoFiles {
-    fn bytes(&self, _: AssetKind, _: &str) -> anyhow::Result<Vec<u8>> {
-        anyhow::bail!("no files")
-    }
-}
-
-struct Source {
-    items: Arc<Vec<Item>>,
-    view: View,
-    selection: Vec<u64>,
-    /// Every edit the tools applied, in order.
-    applied: Vec<Edit>,
-}
-
-impl BoardSource for Source {
-    fn items(&self) -> &Arc<Vec<Item>> {
-        &self.items
-    }
-    fn view(&self) -> View {
-        self.view
-    }
-    fn set_view(&mut self, view: View) {
-        self.view = view;
-    }
-    fn background(&self) -> Option<String> {
-        Some("#181a1f".into())
-    }
-    fn selection(&self) -> &[u64] {
-        &self.selection
-    }
-    fn select(&mut self, ids: &[u64], _: bool) {
-        self.selection = ids.to_vec();
-    }
-    fn toggle(&mut self, id: u64) {
-        match self.selection.iter().position(|&i| i == id) {
-            Some(n) => {
-                self.selection.remove(n);
-            }
-            None => self.selection.push(id),
-        }
-    }
-    fn apply(&mut self, edit: Edit) {
-        self.applied.push(edit.clone());
-        let mut items = (*self.items).clone();
-        edit.apply(&mut items, 1000).unwrap();
-        self.items = Arc::new(items);
-    }
-    fn fit(&mut self) {}
-    fn focus_item(&mut self, _: u64) {}
-    fn set_screen_size(&mut self, _: Pt) {}
-}
-
-struct State {
-    source: Source,
-    widget: BoardWidget,
-    rect: egui::Rect,
-}
-
-fn harness(items: Vec<Item>, selection: Vec<u64>, zoom: f64) -> Harness<'static, State> {
-    let state = State {
-        source: Source {
-            items: Arc::new(items),
-            view: View {
-                center: [0., 0.],
-                zoom,
-            },
-            selection,
-            applied: vec![],
-        },
-        widget: BoardWidget::new(),
-        rect: egui::Rect::NOTHING,
-    };
-    let mut h = Harness::builder()
-        .with_size(vec2(800., 600.))
-        .build_ui_state(
-            |ui, state: &mut State| {
-                state.rect = ui.available_rect_before_wrap();
-                state
-                    .widget
-                    .show(ui, &mut state.source, None, Arc::new(NoFiles));
-            },
-            state,
-        );
-    h.run();
-    h
-}
-
-fn rect(id: u64, bounds: [f64; 4]) -> Item {
-    Item::new(id, Shape::Rect, bounds, "#ff855e", 2.)
-}
-
-fn image(id: u64, bounds: [f64; 4]) -> Item {
-    let shape = Shape::Image(Picture {
-        asset: "missing.png".into(),
-        ..Picture::default()
-    });
-    Item::new(id, shape, bounds, "#ffffff", 1.)
-}
-
-fn note(id: u64, text: &str, bounds: [f64; 4]) -> Item {
-    let shape = Shape::Note {
-        text: text.into(),
-        min_height: None,
-    };
-    Item::new(id, shape, bounds, "#ffe4a1", 16.)
-}
-
-/// Where a board point is on screen.
-fn screen(h: &Harness<State>, p: Pt) -> Pos2 {
-    let view = h.state().source.view;
-    let c = h.state().rect.center();
-    pos2(
-        c.x + ((p[0] - view.center[0]) * view.zoom) as f32,
-        c.y + ((p[1] - view.center[1]) * view.zoom) as f32,
-    )
-}
-
-fn button(h: &mut Harness<State>, at: Pos2, pressed: bool) {
-    h.event(egui::Event::PointerButton {
-        pos: at,
-        button: PointerButton::Primary,
-        pressed,
-        modifiers: Modifiers::NONE,
-    });
-}
-
-/// Press at `from`, drag by `by` screen pixels and release.
-fn drag(h: &mut Harness<State>, from: Pos2, by: egui::Vec2) {
-    h.hover_at(from);
-    h.run();
-    button(h, from, true);
-    h.hover_at(from + by * 0.5);
-    h.hover_at(from + by);
-    button(h, from + by, false);
-    h.run();
-}
-
-/// The bottom-right handle of the whole selection, on screen.
-fn corner(h: &Harness<State>) -> Pos2 {
-    let [x, y, w, e] = refdesk_core::bounds(h.state().source.items.iter().map(|i| i.outline()))
-        .unwrap_or_default();
-    screen(h, [x + w, y + e]) + vec2(4., 4.)
-}
+use common::*;
+use egui::{Modifiers, vec2};
+use refdesk_core::{Change, Edit, Shape};
+use refdesk_ui::Mark;
 
 #[test]
 fn a_group_scales_from_a_corner_as_one_edit() {
@@ -294,7 +149,7 @@ fn escape_cancels_a_resize() {
 
 #[test]
 fn handles_show_only_for_open_items() {
-    let handles = |h: &Harness<State>| {
+    let handles = |h: &egui_kittest::Harness<State>| {
         h.state()
             .widget
             .marks()
@@ -309,10 +164,49 @@ fn handles_show_only_for_open_items() {
     let mut h = harness(vec![note(1, "a note", [0., 0., 100., 40.])], vec![1], 1.);
     h.run();
     assert_eq!(handles(&h), 6);
-    // Locked items have none, and a dragged handle shows no handles while it moves.
+    // Locked items have none.
     let mut locked = rect(1, [0., 0., 100., 100.]);
     locked.locked = true;
     let mut h = harness(vec![locked], vec![1], 1.);
     h.run();
     assert_eq!(handles(&h), 0);
+}
+
+#[test]
+fn a_picture_scales_from_its_outline_keeping_its_turn() {
+    let mut item = image(1, [0., 0., 100., 50.]);
+    item.rot = 20.;
+    let mut h = harness(vec![item], vec![1], 1.);
+    let [x, y, w, e] = h.state().source.items[0].outline();
+    let at = screen(&h, [x + w, y + e]) + vec2(4., 4.);
+    drag(&mut h, at, vec2(20., 20.));
+    let item = &h.state().source.items[0];
+    assert_eq!(item.rot, 20.);
+    let [nx, ny, ..] = item.outline();
+    assert!((nx - x).abs() < 0.01 && (ny - y).abs() < 0.01, "{nx} {ny}");
+}
+
+#[test]
+fn a_note_scales_along_its_own_axes() {
+    // A turned note's handles are on its turned box, and the opposite corner
+    // stays put as it reflows.
+    let mut item = note(
+        1,
+        "a few words of a note that can wrap",
+        [0., 0., 200., 80.],
+    );
+    item.rot = 30.;
+    let mut h = harness(vec![item], vec![1], 1.);
+    let before = h.state().source.items[0].clone();
+    let anchor = before.corners()[0];
+    let at = screen(&h, before.corners()[2]) + vec2(4., 4.);
+    drag(&mut h, at, vec2(15., 10.));
+    let after = &h.state().source.items[0];
+    assert_eq!(after.rot, 30.);
+    let moved = after.corners()[0];
+    assert!(
+        (moved[0] - anchor[0]).abs() < 0.01 && (moved[1] - anchor[1]).abs() < 0.01,
+        "{moved:?} from {anchor:?}"
+    );
+    assert!(matches!(after.shape, Shape::Note { .. }));
 }

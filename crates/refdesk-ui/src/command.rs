@@ -47,6 +47,10 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
             (Command::Escape, i.key_pressed(Key::Escape)),
             (Command::Tool(Tool::Select), plain && i.key_pressed(Key::V)),
             (Command::Tool(Tool::Hand), plain && i.key_pressed(Key::H)),
+            (Command::Tool(Tool::Pen), plain && i.key_pressed(Key::P)),
+            (Command::Tool(Tool::Arrow), plain && i.key_pressed(Key::A)),
+            (Command::Tool(Tool::Rect), plain && i.key_pressed(Key::R)),
+            (Command::Tool(Tool::Eraser), plain && i.key_pressed(Key::E)),
             (Command::SelectAll, command && i.key_pressed(Key::A)),
             (Command::Undo, command && !shift && i.key_pressed(Key::Z)),
             (

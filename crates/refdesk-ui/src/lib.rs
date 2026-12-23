@@ -54,6 +54,8 @@ struct Paint {
     background: Option<String>,
     grid: bool,
     gray: bool,
+    /// When given, only these items are drawn, as while erasing.
+    solo: Option<HashSet<u64>>,
     /// Items as the gesture under way shows them.
     moved: HashMap<u64, Item>,
     /// Drawn above the board: around the selection, and what a tool draws.
@@ -80,6 +82,7 @@ impl egui_wgpu::CallbackTrait for BoardCallback {
             frame.background = paint.background.as_deref();
             frame.grid = paint.grid;
             frame.gray = paint.gray;
+            frame.solo = paint.solo.as_ref();
             frame.moved = Some(&paint.moved);
             frame.top = &paint.top;
             canvas.prepare(encoder, &frame);
@@ -136,6 +139,7 @@ impl BoardWidget {
                 background: None,
                 grid: false,
                 gray: false,
+                solo: None,
                 moved: HashMap::new(),
                 top: Vec::new(),
             })),
@@ -429,6 +433,14 @@ impl BoardWidget {
             paint.background = source.background();
             paint.grid = self.grid && !self.hidden;
             paint.gray = self.gray;
+            paint.solo = (!preview.removed.is_empty()).then(|| {
+                source
+                    .items()
+                    .iter()
+                    .filter(|i| !preview.removed.contains(&i.id))
+                    .map(|i| i.id)
+                    .collect()
+            });
             paint.moved = preview.moved;
             let Paint { moved, top, .. } = &mut *paint;
             if !self.hidden {
