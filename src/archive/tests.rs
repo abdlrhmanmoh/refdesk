@@ -1,9 +1,11 @@
 use super::*;
 use crate::{board::Op, bridge::handle, project};
+use refdesk_core::PackedBoard;
 use std::{
     thread,
     time::{Duration, Instant},
 };
+use zip::ZipArchive;
 
 const IMAGE: &[u8] = include_bytes!("../../examples/camera.png");
 fn fixture() -> (TempDir, Board) {
@@ -65,15 +67,12 @@ fn tail_update_and_offline_roundtrip() {
     }
     let index = package(&b).index();
     assert_eq!(index.preview_revision, b.doc.revision);
-    assert_eq!(
-        index
-            .read(
-                &format!("images/{}", keys(&b.doc).iter().next().unwrap()),
-                MAX_IMAGE
-            )
-            .unwrap(),
-        IMAGE
-    );
+    let packed = PackedBoard::open(&b.root).unwrap();
+    assert_eq!(&packed.items, b.doc.items.as_ref());
+    assert_eq!(packed.revision, b.doc.revision);
+    let key = keys(&b.doc).into_iter().next().unwrap();
+    assert_eq!(packed.image(&key).unwrap(), IMAGE);
+    assert!(packed.thumb(&key).unwrap().starts_with(b"\x89PNG"));
     assert!(
         index
             .read("preview.png", 8 << 20)

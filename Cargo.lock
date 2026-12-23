@@ -824,13 +824,13 @@ dependencies = [
  "anyhow",
  "base64",
  "cairo-rs",
- "crc32fast",
  "dunce",
  "gdk4-win32-sys",
  "gdk4-x11",
  "gtk4",
  "image",
  "pangocairo",
+ "refdesk-core",
  "rustix",
  "serde",
  "serde_json",
@@ -838,6 +838,19 @@ dependencies = [
  "uds_windows",
  "windows-sys",
  "x11",
+ "zip",
+]
+
+[[package]]
+name = "refdesk-core"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "crc32fast",
+ "image",
+ "serde",
+ "serde_json",
+ "tempfile",
  "zip",
 ]
 

@@ -10,6 +10,7 @@ use anyhow::{Context as _, Result, ensure};
 use cairo::{Format, ImageSurface};
 use gtk::{gdk, glib, prelude::*};
 use image::{DynamicImage, ImageFormat};
+use refdesk_core::{MAX_IMAGE, decode};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -23,31 +24,11 @@ use std::{
     thread,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
 const BUDGET: usize = 256 * 1024 * 1024;
-fn decode(bytes: &[u8]) -> Result<DynamicImage> {
-    ensure!(bytes.len() as u64 <= MAX_BYTES, "image exceeds 64 MB");
-    let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(256 * 1024 * 1024);
-    limits.max_image_width = Some(20000);
-    limits.max_image_height = Some(20000);
-    reader.limits(limits);
-    reader.decode().context("Could not decode image")
-}
-pub fn valid_asset(key: &str) -> bool {
-    key.rsplit_once('.').is_some_and(|(stem, ext)| {
-        !stem.is_empty()
-            && stem
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-            && matches!(ext, "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp")
-    })
-}
 pub fn read(path: &Path) -> Result<Vec<u8>> {
     let info = path.metadata()?;
     ensure!(
-        info.is_file() && info.len() <= MAX_BYTES,
+        info.is_file() && info.len() <= MAX_IMAGE,
         "expected an image file up to 64 MB"
     );
     Ok(fs::read(path)?)

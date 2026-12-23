@@ -1,110 +1,42 @@
-use super::{Board, Document, Patch, View, bounds};
+use super::{Board, Document, Navigation, Patch, View, bounds};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
-use std::{
-    collections::{BTreeMap, HashSet},
-    sync::Arc,
-};
+use refdesk_core::document::{check_view, checked_name, group_path};
+use std::{collections::HashSet, sync::Arc};
 
-#[derive(Default, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Navigation {
-    pub views: BTreeMap<String, View>,
-    /// Only explicit paths are stored. Their ancestors are virtual groups.
-    pub groups: BTreeMap<String, Vec<u64>>,
-}
-
-fn checked_name(raw: &str) -> Result<&str> {
-    let name = raw.trim();
-    ensure!(!name.is_empty(), "Enter a name");
-    ensure!(
-        name.chars().count() <= 160,
-        "Use a name up to 160 characters"
-    );
-    ensure!(
-        !raw.contains(char::is_control),
-        "Control characters in name"
-    );
-    Ok(name)
-}
-
-fn group_path(raw: &str) -> Result<&str> {
-    let name = checked_name(raw)?;
-    ensure!(
-        name.split('/')
-            .all(|part| !part.is_empty() && part.trim() == part),
-        "Use a path like People/Hands, without spaces around /"
-    );
-    Ok(name)
-}
-
-fn check_view(view: View) -> Result<()> {
-    ensure!(
-        view.zoom.is_finite() && view.zoom > 0. && view.center.into_iter().all(f64::is_finite),
-        "Invalid saved view"
-    );
-    Ok(())
-}
-
-impl Navigation {
-    pub(super) fn is_empty(&self) -> bool {
-        self.views.is_empty() && self.groups.is_empty()
+pub(super) fn prune_groups(doc: &mut Document, undo: &mut Patch) {
+    if doc.navigation.groups.is_empty() || undo.insert.is_empty() {
+        return;
     }
-
-    pub(super) fn validate(&self, items: &HashSet<u64>) -> Result<()> {
-        for (name, &view) in &self.views {
-            ensure!(checked_name(name)? == name, "Untrimmed view name");
-            check_view(view)?;
-        }
-        for (path, ids) in &self.groups {
-            ensure!(group_path(path)? == path, "Untrimmed group path");
-            ensure!(!ids.is_empty(), "Empty group: {path}");
-            let mut seen = HashSet::with_capacity(ids.len());
-            for &id in ids {
-                ensure!(items.contains(&id), "Unknown item {id} in group: {path}");
-                ensure!(seen.insert(id), "Duplicate item {id} in group: {path}");
-            }
-        }
-        Ok(())
+    // Compare IDs in the changed span, not item counts: a batch can both
+    // delete and add items, or simply transform or reorder the same IDs.
+    let after = &doc.items[undo.start..undo.start + undo.remove];
+    if undo
+        .insert
+        .iter()
+        .map(|i| i.id)
+        .eq(after.iter().map(|i| i.id))
+    {
+        return;
     }
-}
-
-impl Document {
-    pub(super) fn prune_groups(&mut self, undo: &mut Patch) {
-        if self.navigation.groups.is_empty() || undo.insert.is_empty() {
-            return;
-        }
-        // Compare IDs in the changed span, not item counts: a batch can both
-        // delete and add items, or simply transform or reorder the same IDs.
-        let after = &self.items[undo.start..undo.start + undo.remove];
-        if undo
-            .insert
-            .iter()
-            .map(|i| i.id)
-            .eq(after.iter().map(|i| i.id))
-        {
-            return;
-        }
-        let mut deleted: HashSet<_> = undo.insert.iter().map(|i| i.id).collect();
-        for item in after {
-            deleted.remove(&item.id);
-        }
-        if deleted.is_empty()
-            || !self
-                .navigation
-                .groups
-                .values()
-                .flatten()
-                .any(|id| deleted.contains(id))
-        {
-            return;
-        }
-        undo.navigation = Some(self.navigation.clone());
-        Arc::make_mut(&mut self.navigation).groups.retain(|_, ids| {
-            ids.retain(|id| !deleted.contains(id));
-            !ids.is_empty()
-        });
+    let mut deleted: HashSet<_> = undo.insert.iter().map(|i| i.id).collect();
+    for item in after {
+        deleted.remove(&item.id);
     }
+    if deleted.is_empty()
+        || !doc
+            .navigation
+            .groups
+            .values()
+            .flatten()
+            .any(|id| deleted.contains(id))
+    {
+        return;
+    }
+    undo.navigation = Some(doc.navigation.clone());
+    Arc::make_mut(&mut doc.navigation).groups.retain(|_, ids| {
+        ids.retain(|id| !deleted.contains(id));
+        !ids.is_empty()
+    });
 }
 
 impl Board {

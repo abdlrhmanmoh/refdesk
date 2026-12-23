@@ -6,12 +6,16 @@ use crate::{
     platform::{self, Stamp, stamp},
     render,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
+use refdesk_core::{
+    archive::{FORMAT, Index, MAX_DOC, MIME, TAIL, keys},
+    valid_asset,
+};
 use serde_json::json;
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::{BufReader, Read, Seek, Write},
+    io::{Seek, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -19,21 +23,11 @@ use std::{
     },
 };
 use tempfile::{NamedTempFile, TempDir};
-use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 #[cfg(test)]
 mod tests;
 
-const TAIL: [&str; 4] = [
-    "manifest.json",
-    "board.json",
-    "sketches/paths.json",
-    "preview.png",
-];
-const MIME: &[u8] = b"application/x-refdesk";
-const MAX_IMAGE: u64 = 64 << 20;
-const MAX_DOC: u64 = 128 << 20;
-type Reader = ZipArchive<BufReader<File>>;
 type Writer<'a> = ZipWriter<&'a mut File>;
 
 #[derive(Clone)]
@@ -56,11 +50,11 @@ impl Storage {
         }
     }
     pub fn image(&self, key: &str) -> Result<Vec<u8>> {
-        ensure!(assets::valid_asset(key), "invalid asset name");
+        ensure!(valid_asset(key), "invalid asset name");
         if let Self::Packed(p) = self {
             let s = p.index();
             if s.images.contains(key) {
-                return s.read(&format!("images/{key}"), MAX_IMAGE);
+                return s.image(key);
             }
         }
         let path = self.staging().join("images").join(key);
@@ -73,20 +67,20 @@ impl Storage {
             if let Self::Packed(p) = self {
                 let s = p.index();
                 if s.images.contains(key) {
-                    return s.read(&format!("images/{key}"), MAX_IMAGE);
+                    return s.image(key);
                 }
             }
             Err(error)
         })
     }
     pub fn thumb(&self, key: &str) -> Option<Vec<u8>> {
-        if !assets::valid_asset(key) {
+        if !valid_asset(key) {
             return None;
         }
         if let Self::Packed(p) = self {
             let s = p.index();
             if s.images.contains(key) {
-                return s.read(&format!("thumbnails/{key}.png"), 2 << 20).ok();
+                return s.thumb(key);
             }
         }
         let path = self.staging().join(".previews").join(format!("{key}.png"));
@@ -98,122 +92,6 @@ impl Storage {
     }
 }
 
-fn keys(doc: &Document) -> HashSet<String> {
-    doc.items
-        .iter()
-        .filter_map(|i| match &i.shape {
-            Shape::Image { asset, .. } => Some(asset.clone()),
-            _ => None,
-        })
-        .collect()
-}
-fn member(zip: &mut Reader, name: &str, limit: u64) -> Result<Vec<u8>> {
-    let mut z = zip
-        .by_name(name)
-        .with_context(|| format!("missing {name}"))?;
-    ensure!(
-        z.size() <= limit && z.is_file(),
-        "invalid size or type for {name}"
-    );
-    let mut data = Vec::with_capacity(z.size() as usize);
-    (&mut z).take(limit + 1).read_to_end(&mut data)?;
-    ensure!(
-        data.len() as u64 == z.size() && crc32fast::hash(&data) == z.crc32(),
-        "damaged {name}"
-    );
-    Ok(data)
-}
-struct Index {
-    reader: Mutex<Reader>,
-    stamp: Stamp,
-    images: HashSet<String>,
-    tail: u64,
-    document: Vec<u8>,
-    preview_revision: u64,
-}
-impl Index {
-    fn parse(f: File) -> Result<Self> {
-        let stamp = stamp(&f.metadata()?);
-        let mut zip = ZipArchive::new(BufReader::new(f)).context("Not a readable Refdesk ZIP")?;
-        ensure!(
-            zip.len() >= 5
-                && zip.len() <= 1_000_005
-                && !zip.has_duplicate_names()
-                && zip.offset() == 0,
-            "invalid or duplicate ZIP members"
-        );
-        let first = zip.len() - TAIL.len();
-        let mut images = HashSet::new();
-        let mut tail = 0;
-        let mut end = 0;
-        for i in 0..zip.len() {
-            let f = zip.by_index_data(i)?;
-            let name = f.name()?;
-            ensure!(
-                f.is_file()
-                    && !f.encrypted()
-                    && f.compression() == CompressionMethod::Stored
-                    && f.compressed_size() == f.size(),
-                "only regular, unencrypted Stored members supported"
-            );
-            ensure!(f.header_start() >= end, "invalid member order");
-            end = f
-                .header_start()
-                .checked_add(30 + f.name_raw().len() as u64)
-                .and_then(|n| n.checked_add(f.size()))
-                .context("invalid ZIP offsets")?;
-            ensure!(end <= zip.central_directory_start(), "invalid ZIP extent");
-            if i == 0 {
-                ensure!(name == "mimetype", "missing Refdesk type");
-            } else if i >= first {
-                ensure!(
-                    name == TAIL[i - first] && f.size() <= MAX_DOC,
-                    "unexpected metadata {name}"
-                );
-                if i == first {
-                    tail = f.header_start();
-                }
-            } else if let Some(k) = name.strip_prefix("images/") {
-                ensure!(
-                    assets::valid_asset(k) && f.size() <= MAX_IMAGE,
-                    "unsafe image member"
-                );
-                images.insert(k.to_owned());
-            } else if let Some(k) = name
-                .strip_prefix("thumbnails/")
-                .and_then(|s| s.strip_suffix(".png"))
-            {
-                ensure!(
-                    assets::valid_asset(k) && f.size() <= (2 << 20),
-                    "unsafe thumbnail member"
-                );
-            } else {
-                bail!("unexpected ZIP member {name}")
-            }
-        }
-        ensure!(
-            member(&mut zip, "mimetype", 128)? == MIME,
-            "wrong document type"
-        );
-        let info: serde_json::Value = serde_json::from_slice(&member(&mut zip, TAIL[0], 65536)?)?;
-        ensure!(
-            info["format"] == "refdesk-zip/1",
-            "unsupported Refdesk container version"
-        );
-        let document = member(&mut zip, TAIL[1], MAX_DOC)?;
-        Ok(Self {
-            reader: Mutex::new(zip),
-            stamp,
-            images,
-            tail,
-            document,
-            preview_revision: info["preview_revision"].as_u64().unwrap_or(u64::MAX),
-        })
-    }
-    fn read(&self, name: &str, limit: u64) -> Result<Vec<u8>> {
-        member(&mut self.reader.lock().unwrap(), name, limit)
-    }
-}
 fn put(w: &mut Writer<'_>, name: &str, data: &[u8]) -> Result<()> {
     w.start_file(
         name,
@@ -241,7 +119,7 @@ fn tail(
     preview_revision: u64,
 ) -> Result<()> {
     ensure!(data.len() as u64 <= MAX_DOC, "board.json exceeds 128 MiB");
-    let info = json!({"format":"refdesk-zip/1","document":"board.json","revision":doc.revision,"preview":"preview.png","preview_revision":preview_revision,"images":"images/","thumbnails":"thumbnails/","sketch_index":"sketches/paths.json"});
+    let info = json!({"format":FORMAT,"document":"board.json","revision":doc.revision,"preview":"preview.png","preview_revision":preview_revision,"images":"images/","thumbnails":"thumbnails/","sketch_index":"sketches/paths.json"});
     let paths = doc
         .items
         .iter()
@@ -304,13 +182,8 @@ pub struct Package {
 }
 impl Package {
     pub fn open(path: PathBuf) -> Result<(Storage, Document)> {
-        let index = Index::parse(File::open(&path)?)?;
-        let doc: Document = serde_json::from_slice(&index.document)?;
+        let (index, doc) = Index::open(&path)?;
         let live = keys(&doc);
-        ensure!(
-            live.is_subset(&index.images),
-            "archive missing one or more image members"
-        );
         let dirty = live.len() != index.images.len() || doc.revision != index.preview_revision;
         let stage = tempfile::Builder::new()
             .prefix("refdesk-import-")
@@ -331,7 +204,7 @@ impl Package {
     }
     fn unchanged(&self, old: &Index) -> Result<()> {
         ensure!(
-            stamp(&fs::metadata(&self.path)?) == old.stamp,
+            stamp(&fs::metadata(&self.path)?) == stamp(&old.metadata),
             "Project changed outside Refdesk; use Save As instead"
         );
         Ok(())
