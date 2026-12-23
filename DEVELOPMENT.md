@@ -40,7 +40,7 @@ Build on **Ubuntu 24.04 x86-64** with stable Rust. This sets the glibc baseline 
 
 ```sh
 sudo apt install build-essential desktop-file-utils squashfs-tools curl ca-certificates \
-  python3 xvfb xauth libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 \
+  python3 xvfb xauth weston libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 \
   libwayland-client0 libwayland-egl1
 python3 packaging/appimage/build.py
 (cd target/appimage && sha256sum -c *.sha256)
@@ -49,7 +49,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a python3 packaging/appimage/smoke.py targe
 
 The build downloads a [versioned Type 2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108), checks its SHA-256 and appends the SquashFS payload. It bundles the keyboard, pointer and Wayland libraries the window loads at run time, and what they link against. The host supplies glibc, the GCC and C++ runtimes, Fontconfig, FreeType, the core X11 libraries and graphics drivers. The AppImage does not install file associations or register MCP clients.
 
-The smoke test uses a temporary home and board and checks the CLI, headless stdio MCP and a live window. Use `--headless-only` to skip the window check; omit `APPIMAGE_EXTRACT_AND_RUN=1` to test FUSE.
+The smoke test uses a temporary home and board and checks the CLI, headless stdio MCP and a live window. It tries the window on every display server the environment names; `--both` insists on X11 and Wayland, as the workflow does. Use `--headless-only` to skip the window check; omit `APPIMAGE_EXTRACT_AND_RUN=1` to test FUSE.
 
 **Actions → Linux AppImage → Run workflow** builds a test artifact without a release. Pushing a `v<version>` tag also prepares a **draft** release after the tests pass.
 
@@ -74,7 +74,7 @@ refdesk pack Vehicle-editable Vehicle-v2.refdesk
 
 `build` skips subfolders and fails on any file it can't import. `build`, `pack` and `unpack` don't overwrite.
 
-The window saves after every edit, on the window thread. It does not keep earlier versions yet, although the engine can.
+The window saves after every edit, on a thread of its own, and opens, converts and imports on others (`crates/refdesk/src/ui/jobs.rs`). A `board_edit`, `board_add_image` or `board_history` call in the window answers once its save is on disk; if that failed, the change is still on the board and the answer has `"saved": false`. It does not keep earlier versions yet, although the engine can.
 
 ## Headless CLI
 
@@ -95,7 +95,7 @@ echo '{"ops":[{"op":"note","x":30,"y":40,"text":"Check silhouette"}],"fit":true}
 - **Order:** imports run first, then the batch, then export and inspection. A script's `revision` applies after the imports. Edits are saved once, after all of them worked. A new board needs a `.refdesk` name and at least one `--import` or `--run`.
 - **Inspect and render:** `--read` prints board JSON, and is the default with no options. `--render FILE.png` draws the whole board and won't overwrite a file. `--render -` writes the PNG to stdout; it can't be combined with `--read`. A job run beside an open window sees the last save.
 
-A `.pur` path is converted to a `NAME.refdesk` file beside it, as in the window. Errors that keep the window from opening are also shown in a dialog, which on Linux needs `zenity`; `REFDESK_NO_DIALOG=1` turns it off.
+A `.pur` path is converted to a `NAME.refdesk` file beside it, as in the window. A board that cannot be opened gets a window saying why. If no window can open at all, a system dialog says so (on Linux with `zenity` or `kdialog`). The last such error is kept in `error.log` in the data directory. `REFDESK_NO_DIALOG=1` turns all of this off.
 
 ## Headless MCP
 
@@ -152,7 +152,8 @@ The person decides when an AI is called, so that it does not spend their usage o
 - Each message or comment goes to **one AI only**: the one that started waiting last. If none is waiting it is kept (the window says so) and goes to the first that calls `board_watch` or `board_read`. An AI that goes away while waiting does not take it along.
 - The answer is small text with no picture: `asked`, `message`, `new_comments`, `selection` (first 50 ids), `revision` and `person_changed`: `added`, `changed` and `deleted` items with `id`, `kind` and `bounds`, newest first, 20 in all, then a count in `more`. `another_board_opened` says the person switched boards. `board_read` carries `message`, `new_comments` and `person_changed` too.
 - `person_changed` is what the person did since this AI's last answer from `board_watch` or `board_read` (for a first `board_watch`, since the window opened). It is kept in memory and ends with the window.
-- `seconds` is 1–300, default 50; many clients give up on a tool call after 60 s. A wait that ends empty returns `{"asked":false}`, and the AI is told to end its turn rather than call again. Without a window it returns at once.
+- When the client sends a progress token, as MCP allows, `board_watch` reports progress every 15 s, which keeps many clients from timing out, and waits 1800 s unless `seconds` says less. Without one it waits 50 s by default and 300 s at most. Waiting uses no model tokens; each return does. An empty wait returns `{"asked":false}` and the AI ends its turn. Without a window it returns at once.
+- A new call ends a wait older than 10 s on the same stdio connection, as the client may have given up on it. A client that silently abandons a wait and calls nothing else can lose the next message.
 
 ### Not in the tools yet
 

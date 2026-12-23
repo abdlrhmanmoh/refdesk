@@ -4,7 +4,7 @@ Refdesk is a reference board for artists. It works offline and saves your boards
 
 **You are on the `rust-native` branch**, an unfinished port from GTK to a native Rust window (egui and wgpu). The full GTK editor, with drawing tools, is on [`main`](https://github.com/abdlrhmanmoh/refdesk/tree/main).
 
-- **It can:** open `.refdesk` boards and folder boards, convert PureRef `.pur` boards, show them, pan and zoom, move and delete items, undo and redo, add dropped files (not on Wayland), run without a window, and serve AI assistants over MCP.
+- **It can:** open `.refdesk` boards and folder boards, convert PureRef `.pur` boards, show them, pan and zoom, move and delete items, undo and redo, add dropped files, run without a window, and serve AI assistants over MCP.
 - **It can't yet:** draw, write notes, crop, export or stay on top from the window. See [Not ported yet](#not-ported-yet).
 - **It isn't well tested by hand:** the window has not been checked on a real desktop. Work on copies of your boards. Whether the GTK editor opens boards saved by this build is also unverified.
 
@@ -20,7 +20,7 @@ Start `refdesk`, or `refdesk NAME.refdesk` to open a board. **Open…** picks an
 
 | What you want to do | How |
 | --- | --- |
-| Add files | Drag them onto the window. Folders don't work. |
+| Add files | **Add images…**, or drag them onto the window. Folders don't work. |
 | Zoom / pan | Scroll or pinch / drag empty space, or drag with the middle or right button |
 | Select | Click an item. **Shift+click** adds or removes one. Click empty space to clear the selection. |
 | Move items | Drag one. If it is selected, the whole selection moves. |
@@ -29,15 +29,15 @@ Start `refdesk`, or `refdesk NAME.refdesk` to open a board. **Open…** picks an
 | Undo / redo | **Ctrl+Z** / **Ctrl+Shift+Z** or **Ctrl+Y** (**Cmd** on macOS), or the buttons |
 | Cancel a drag | **Esc** |
 
-**Wayland:** the window library used here doesn't accept dropped files on Wayland. Add pictures [from the command line](#build-a-board-without-opening-a-window) or through MCP instead.
+**Wayland:** Refdesk runs through XWayland so that files can be dropped on it. A few tiling desktops, such as niri, don't pass drops on yet; use **Add images…** there. If the window looks blurry on a scaled display, `REFDESK_WAYLAND=1` uses native Wayland, but without drops.
 
 **Files you can add:** PNG, JPEG, WebP, BMP and GIF (still frame only), up to 64 MB and 20,000 pixels per side. SVG, TIFF and icons are converted to PNG or JPEG. A ZIP of pictures adds each one. Video and 3D model files are stored, but this build doesn't play or render them; it can only show a still already saved in the board.
 
-**PureRef boards:** opening `NAME.pur` converts it into a `NAME.refdesk` file beside it. Linked or unreadable pictures and PureRef drawings are left out; the terminal says how many. Refdesk won't overwrite an existing `NAME.refdesk`; open that instead.
+**PureRef boards:** opening `NAME.pur` converts it into a `NAME.refdesk` file beside it. Linked or unreadable pictures and PureRef drawings are left out, and Refdesk tells you how many. Refdesk won't overwrite an existing `NAME.refdesk`; open that instead.
 
 ## Save and share
 
-Every change is saved as you make it, and **Ctrl+S** saves the current view. You can undo up to 100 changes during a session.
+Every change is saved in the background as you make it. The view is saved with the next change, with **Ctrl+S** and when you close. If a save fails, a red line stays until one works, with **Try again** and **Save a copy…**, and Refdesk asks before it closes. You can undo up to 100 changes during a session.
 
 With no file named, `refdesk` opens a folder board called `shared` in its data folder (`~/.local/share/refdesk` on Linux, `%LOCALAPPDATA%\refdesk` on Windows, `~/Library/Application Support/refdesk` on macOS). It doesn't reopen your last board. A GTK `Workspace.refdesk` in that folder is left alone; use **Open…** to get to it.
 
@@ -168,7 +168,7 @@ These work in the GTK editor on `main`, or are planned for this port, but not in
 - Pen, arrow, rectangle and note tools, and editing notes. MCP can create and edit them.
 - Comments in the window. MCP can create them, but the window doesn't show them.
 - Resizing, cropping, rotating, mirroring, arranging and grayscale. MCP can do these.
-- Box selection, select all, copy and paste, and an **Add images** button.
+- Box selection, select all and copy and paste.
 - New board, **Save as**, export and reopening the last board.
 - Search, saved views and groups. MCP can jump to views and groups already saved in a board.
 - Color sampling, the grid, **Always on top** and the GPU setting.

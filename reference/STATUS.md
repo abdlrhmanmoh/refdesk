@@ -11,7 +11,7 @@ the missing GTK features, then anything the GTK editor never had (video, 3D, fig
 `refdesk-cutout`, `refdesk-pur`, `refdesk-text`, `refdesk-render`, `refdesk-canvas`,
 `refdesk-engine`. `cargo xtask layers` and `cargo xtask wasm` guard the tiers and the
 wasm-safe core list in CI. `refdesk` is no longer a stub: an eframe window (pan, zoom,
-select, drag, fit, undo/redo, delete, drops, Open) over the engine board and canvas,
+select, drag, fit, undo/redo, delete, drops, Open, Add images, background saves) over the engine board and canvas,
 the CLI (`-b` jobs, `pack`/`unpack`/`build`, live `board_*` commands), MCP over stdio
 (`mcp`, `mcp --headless`) and on a private socket from the window, and `.pur` conversion
 on open. The window was not run on a real desktop yet (no Xvfb here); headless paths are
@@ -36,11 +36,10 @@ Window lacks pen/note/comment editing (MCP ops can create notes, strokes, shapes
 The window has no always-on-top, clipboard, export or Save as, and does not keep earlier versions.
 
 **Known problems (from reading the code; window ones not seen on a desktop):**
-- Saves and imports run on the window thread.
-- Drops do not work on Wayland (winit has no file drop there).
+- Drops do not work on native Wayland (winit has no file drop there until 0.31), so the window prefers XWayland.
+- On Windows a console window opens beside the board; Microsoft's `consoleAllocationPolicy=detached` manifest is the plan.
 - `--import`, drops and `build` do not take folders (`build` is flat).
-- The window does not say what a PureRef import left out, or that a damaged board was copied aside.
-- Linux error dialogs need `zenity`.
+- In a folder shared by several users, only the one whose lock file it is can edit a board.
 - `examples/study.py` expects five tools; `examples/stress.py` expects `build` to recurse.
 
 **Then**

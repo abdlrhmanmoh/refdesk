@@ -46,12 +46,16 @@ thumbnails in OPFS.
 
 ## Rules
 
-These are what the code should do. The window does not meet all of them yet: it saves, imports dropped
-files and opens boards on the window thread, and it holds the board mutex that MCP calls also need.
+These are what the code should do. One exception is left: the board named at startup is opened before the window
+appears.
 
 - **The person and the AI are equal partners.** Both work on the same live board, through the same engine operations,
   limits and undo, and each can see what the other did. The person decides when the AI is called, and an idle AI costs
   nothing.
+- **Undo is separate.** Ctrl+Z takes back the person's own last change and never the AI's; an AI can only take back its
+  own. (Not built yet: today they share one history.)
+- **Refdesk is a board, not an AI app.** No built-in chat, sign-in, API keys or agent, and nothing that only works with
+  one AI client. It speaks standard MCP, so people can use whatever they already use.
 - **The document is a shared snapshot.** `Document.items` is an `Arc<Vec<Item>>`. The writer, renderers and MCP workers
   take a clone and never block the window. Compare with `Arc::ptr_eq` before doing per-item work.
 - **The window thread never decodes, encodes, loads a model or touches the disk.** Workers do, with bounded queues and

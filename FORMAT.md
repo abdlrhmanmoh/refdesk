@@ -72,6 +72,8 @@ A program that writes a project first takes an exclusive advisory lock on a sepa
 
 Resolve links and relative paths first, and save to the resolved path. For a packed project that does not exist yet, resolve its folder and take the lock before creating it. The lock covers the whole file: `flock(LOCK_EX | LOCK_NB)` on Linux and macOS, `LockFileEx` with exclusive and fail-immediately flags on Windows (Rust's `File::try_lock`). If it is taken, stop with an error; do not wait. The system releases it when the process ends, however it ends. Leave the file in place: deleting it would let two writers lock two different files.
 
+A save writes a new file beside the old one and then renames it into place. These files are called `.refdesk-save-HASH-RANDOM`, where the hash is that of the name of the file being saved, or `.refdesk-save-poster-RANDOM`. A crash can leave one behind; the next editor removes those of its own board once it holds the lock. The saved file keeps the permissions of the one it replaces.
+
 The window, `mcp --headless` and `-b` with `--import` or `--run` write. `-b` with only `--read` or `--render`, `pack` and `unpack` take no lock and write nothing to the source project. (A `.pur` source is first converted into a new project beside it.) The window also holds `board.lock` in Refdesk's data folder while it can, so that the GTK editor does not take over its live socket.
 
 ## Example
