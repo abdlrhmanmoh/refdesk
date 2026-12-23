@@ -7,8 +7,8 @@ use std::{
     cell::Cell,
     collections::HashSet,
     io::Write,
-    path::Path,
-    sync::{Arc, Mutex, mpsc},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
 };
 
@@ -43,7 +43,38 @@ fn write(
     }
 }
 
+/// Copy a damaged board's original aside, once, because saving drops what
+/// could not be read.
+fn keep_original(source: &Path, rescued: &OnceLock<PathBuf>) -> Result<()> {
+    if rescued.get().is_some() {
+        return Ok(());
+    }
+    let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, ext) = (part(source.file_stem()), part(source.extension()));
+    let copy = platform::clone_beside(source)?;
+    let target = (1..1000)
+        .map(|n| {
+            let count = if n == 1 {
+                String::new()
+            } else {
+                format!(" {n}")
+            };
+            source.with_file_name(format!("{stem} (damaged copy{count}).{ext}"))
+        })
+        .find(|p| !p.exists())
+        .context("too many damaged copies beside the board")?;
+    // On disk before the save that replaces the original.
+    copy.as_file().sync_all()?;
+    platform::persist_new(copy, &target).context("Could not keep a copy of the damaged board")?;
+    let _ = rescued.set(target);
+    Ok(())
+}
+
+/// The original of a damaged board, and where to say what became of it.
+type Rescue = (PathBuf, Arc<OnceLock<PathBuf>>);
+
 struct Save {
+    rescue: Option<Rescue>,
     doc: Document,
     refresh: bool,
     versions: Option<Versions>,
@@ -93,8 +124,12 @@ impl Writer {
                     match work {
                         Work::Save => {
                             let job = slot.lock().unwrap().take().unwrap();
-                            let result =
-                                write(&storage, &job.doc, job.refresh, job.versions.as_ref());
+                            let kept = job
+                                .rescue
+                                .map_or(Ok(()), |(source, to)| keep_original(&source, &to));
+                            let result = kept.and_then(|()| {
+                                write(&storage, &job.doc, job.refresh, job.versions.as_ref())
+                            });
                             error = result.as_ref().err().map(|e| format!("{e:#}"));
                             let _ = reply.send(result.map(|_| job.refresh));
                         }
@@ -166,44 +201,24 @@ impl Board {
         Ok(())
     }
     /// The document to write: without a change that is still in progress.
-    fn snapshot(&self) -> Document {
+    pub fn snapshot(&self) -> Document {
         let mut doc = self.doc.clone();
         if let Some(items) = &self.live {
             doc.items = items.clone();
         }
         doc
     }
-    /// A board opened with damage keeps a copy of the original beside it,
-    /// because saving drops what could not be read.
-    fn keep_damaged_original(&self) -> Result<()> {
+    /// A board opened with damage keeps a copy of the original beside it
+    /// before the first save over it.
+    fn rescue(&self) -> Option<Rescue> {
         if self.lost == 0 || self.rescued.get().is_some() {
-            return Ok(());
+            return None;
         }
         let source = match self.storage {
             Storage::Packed(_) => self.root.clone(),
             Storage::Folder(..) => self.root.join("board.json"),
         };
-        let part =
-            |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
-        let (stem, ext) = (part(source.file_stem()), part(source.extension()));
-        let copy = platform::clone_beside(&source)?;
-        let target = (1..1000)
-            .map(|n| {
-                let count = if n == 1 {
-                    String::new()
-                } else {
-                    format!(" {n}")
-                };
-                source.with_file_name(format!("{stem} (damaged copy{count}).{ext}"))
-            })
-            .find(|p| !p.exists())
-            .context("too many damaged copies beside the board")?;
-        // On disk before the save that replaces the original.
-        copy.as_file().sync_all()?;
-        copy.persist_noclobber(&target)
-            .context("Could not keep a copy of the damaged board")?;
-        let _ = self.rescued.set(target);
-        Ok(())
+        Some((source, self.rescued.clone()))
     }
     /// Where the damaged original went, once the board has been saved over.
     pub fn rescue_copy(&self) -> Option<&Path> {
@@ -211,15 +226,21 @@ impl Board {
     }
     fn submit(&self, refresh: bool) -> Result<()> {
         ensure!(!self.read_only, "This board was opened read-only");
-        self.keep_damaged_original()?;
+        let rescue = self.rescue();
         let doc = self.snapshot();
         match &self.writer {
             Some(writer) => writer.queue(Save {
+                rescue,
                 doc,
                 refresh,
                 versions: self.versions.clone(),
             }),
-            None => write(&self.storage, &doc, refresh, self.versions.as_ref()),
+            None => {
+                if let Some((source, to)) = rescue {
+                    keep_original(&source, &to)?;
+                }
+                write(&self.storage, &doc, refresh, self.versions.as_ref())
+            }
         }
     }
     /// Save items and view. Cheap when nothing changed.

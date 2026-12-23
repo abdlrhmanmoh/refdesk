@@ -48,21 +48,13 @@ fn now() -> u64 {
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut out = platform::temp_beside(path)?;
     out.write_all(bytes)?;
-    out.persist(path)?;
-    Ok(())
+    platform::persist(out, path)
 }
 
 impl Versions {
     /// Each project path has its own list: its name and a hash of the whole path.
     pub fn new(data_dir: &Path, project: &Path) -> Self {
-        // FNV-1a: stable between releases, unlike the standard hasher.
-        let hash = project
-            .as_os_str()
-            .as_encoded_bytes()
-            .iter()
-            .fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
-                (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
-            });
+        let hash = platform::fnv1a(project.as_os_str().as_encoded_bytes());
         let name: String = project
             .file_stem()
             .unwrap_or_default()

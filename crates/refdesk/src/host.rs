@@ -3,6 +3,12 @@
 //! The window, the headless stdio server and the one-shot CLI all run the
 //! same [`handle`] function, so automation never forks the UI code path.
 //!
+//! In the window the board is not held while a picture of it is drawn or while
+//! the files of a call are read, so the person and other AIs go on.
+//!
+//! In the window a `board_edit`, `board_add_image` or `board_history` answers
+//! only once its save is on disk, and says `"saved": false` when that failed.
+//!
 //! In the window there is also a person, and they decide when an AI is woken:
 //! `board_watch` ends for a message or a comment of theirs and for nothing
 //! else, and only one AI gets each. See [`Desk`].
@@ -11,6 +17,7 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use refdesk_core::{BG, Item, Rect, Shape, View, bounds, document::Comment};
 use refdesk_engine::{
+    archive::Storage,
     assets,
     board::{Board, By, Op},
 };
@@ -19,7 +26,11 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -45,13 +56,52 @@ impl Host for BoardHost {
     }
 }
 
+/// Wakes the sleeping window.
+pub struct Wake {
+    call: Box<dyn Fn() + Send + Sync>,
+    /// A wake-up is already waiting behind a save.
+    queued: AtomicBool,
+}
+
+impl Wake {
+    pub fn new(call: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self {
+            call: Box::new(call),
+            queued: AtomicBool::new(false),
+        })
+    }
+
+    pub fn now(&self) {
+        (self.call)();
+    }
+
+    /// Wake the window once what is waiting to be saved has been written, so
+    /// that it hears of a failure. The callback runs on the save thread and
+    /// must not lock the board.
+    pub fn after_save(self: &Arc<Self>, board: &Board) {
+        if board.save_pending() && !self.queued.swap(true, Ordering::SeqCst) {
+            let wake = self.clone();
+            board.after_save(move |_| {
+                wake.queued.store(false, Ordering::SeqCst);
+                wake.now();
+            });
+        }
+    }
+}
+
 /// The window's host: the same calls with a person at the board, followed by a
 /// wake-up when one changed something the window shows. The window sleeps
 /// until then.
 pub struct Waking {
     pub host: BoardHost,
     pub desk: Arc<Desk>,
-    pub wake: Box<dyn Fn() + Send + Sync>,
+    pub wake: Arc<Wake>,
+    /// Set, with the board locked, while the window is closing or opening
+    /// another board: an edit then would be lost.
+    pub leaving: Arc<AtomicBool>,
+    /// Runs once where a call works without the board, for tests to hold it.
+    #[cfg(test)]
+    pub meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Host for Waking {
@@ -60,26 +110,203 @@ impl Host for Waking {
             let seconds = args["seconds"].as_u64().unwrap_or(DEFAULT_WAIT);
             let time = Duration::from_secs(seconds.clamp(1, LONGEST_WAIT));
             let reply = self.desk.watch(&self.host.board, &agent.id, time, stop);
-            (self.wake)();
+            self.wake.now();
             return Ok(reply);
         }
+        let say = |e: anyhow::Error| format!("{e:#}");
+        if tool == "board_view" {
+            let snapshot = self.snapshot(&args).map_err(say)?;
+            self.meanwhile();
+            return view(&snapshot, &args).map_err(say);
+        }
+        let files = self.read_files(tool, &args).map_err(say)?;
+        // A view is not claimed to be saved, so only these wait for the disk.
+        let waits = matches!(tool, "board_edit" | "board_add_image" | "board_history");
+        let changes = waits || tool == "board_focus";
         let before = (self.host.shown(), self.desk.kept());
+        let mut written = None;
         let reply = {
             let mut board = lock(&self.host.board);
+            if changes && self.leaving.load(Ordering::SeqCst) {
+                if let Some(files) = files {
+                    files.discard();
+                }
+                return Err(LEAVING.into());
+            }
             // What differs now is the person's doing; what differs after the call is not.
             self.desk.notice(&board);
-            let reply = handle(&mut board, &self.host.say, &agent.name, tool, &args);
+            let reply = match files {
+                Some(files) => files.apply(&mut board, &self.host.say, &agent.name, &args),
+                None => handle(&mut board, &self.host.say, &agent.name, tool, &args),
+            };
             self.desk.absorb(&board);
+            if waits && reply.is_ok() {
+                let (tx, rx) = mpsc::channel();
+                board.after_save(move |error| {
+                    let _ = tx.send(error);
+                });
+                written = Some(rx);
+            }
+            self.wake.after_save(&board);
             match reply {
                 Ok(reply) if tool == "board_read" => Ok(self.desk.read(&board, &agent.id, reply)),
-                reply => reply.map_err(|e| format!("{e:#}")),
+                reply => reply.map_err(say),
             }
         };
         // A failed call may still have left a message, so compare either way.
         if (self.host.shown(), self.desk.kept()) != before {
-            (self.wake)();
+            self.wake.now();
         }
-        reply
+        // Waited for without the board, so the window and other calls go on.
+        match written.map(|rx| rx.recv()) {
+            Some(Ok(Some(error))) => reply.map(|r| not_saved(r, &error)),
+            Some(Err(_)) => reply.map(|r| not_saved(r, "the save thread stopped")),
+            _ => reply,
+        }
+    }
+}
+
+/// What a call read from files, not yet on the board.
+struct Files {
+    /// The board they were read for.
+    storage: Storage,
+    items: Vec<Item>,
+    /// The batch that puts them there, or `None` for `board_add_image`.
+    ops: Option<Vec<Op>>,
+}
+
+impl Files {
+    fn discard(&self) {
+        assets::discard(&self.storage, &self.items);
+    }
+
+    /// Put them on the board, if it is still the one they were read for and at
+    /// the revision the call asked for.
+    fn apply(
+        self,
+        board: &mut Board,
+        say: &Arc<Mutex<String>>,
+        agent: &str,
+        args: &Value,
+    ) -> Result<Reply> {
+        let done = if same_storage(&board.storage, &self.storage) {
+            check_revision(board, args).and_then(|()| match self.ops {
+                Some(ops) => edit(board, say, agent, args, ops),
+                None => add(board, args, self.items.clone()),
+            })
+        } else {
+            Err(anyhow::anyhow!(
+                "Another board was opened while the files were read, so nothing was added. \
+                 Read the board again."
+            ))
+        };
+        if done.is_err() {
+            assets::discard(&self.storage, &self.items);
+        }
+        done
+    }
+}
+
+/// Whether both are the same opened board, not only the same place on disk.
+pub fn same_storage(a: &Storage, b: &Storage) -> bool {
+    match (a, b) {
+        (Storage::Packed(a), Storage::Packed(b)) => Arc::ptr_eq(a, b),
+        (Storage::Folder(_, a, _), Storage::Folder(_, b, _)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+const LEAVING: &str = "Refdesk is closing or opening another board, so nothing was changed. \
+                       Read the board again before trying again.";
+
+/// The change happened, so this is not an error, which would invite a repeat.
+fn not_saved(mut reply: Reply, error: &str) -> Reply {
+    if let Some(text) = reply.text.first_mut()
+        && let Ok(Value::Object(mut all)) = serde_json::from_str(text)
+    {
+        all.insert("saved".into(), json!(false));
+        *text = Value::Object(all).to_string();
+    }
+    reply.and(format!(
+        "The change is on the board in the window but NOT saved to disk: {error}. \
+         The person can see this. Do not repeat the change."
+    ))
+}
+
+impl Waking {
+    fn meanwhile(&self) {
+        #[cfg(test)]
+        {
+            let held = lock(&self.meanwhile).take();
+            if let Some(held) = held {
+                held();
+            }
+        }
+    }
+
+    /// The board as it is now, to draw while others use the real one. Items are
+    /// shared until someone changes them.
+    fn snapshot(&self, args: &Value) -> Result<Board> {
+        let board = lock(&self.host.board);
+        check_revision(&board, args)?;
+        let mut snapshot = Board::from_document(board.storage.clone(), board.doc.clone());
+        snapshot.screen = board.screen;
+        Ok(snapshot)
+    }
+
+    /// Read the files a call names before the board is taken for it. `None`
+    /// when it names none.
+    fn read_files(&self, tool: &str, args: &Value) -> Result<Option<Files>> {
+        let ops = match tool {
+            "board_add_image" => None,
+            "board_edit" => {
+                let ops = parse_ops(args)?;
+                let reads =
+                    |op: &Op| matches!(op, Op::Image { .. } | Op::Video { .. } | Op::Model { .. });
+                if !ops.iter().any(reads) {
+                    return Ok(None);
+                }
+                Some(ops)
+            }
+            _ => return Ok(None),
+        };
+        let storage = {
+            let board = lock(&self.host.board);
+            check_revision(&board, args)?;
+            board.storage.clone()
+        };
+        self.meanwhile();
+        let Some(ops) = ops else {
+            let items = read_image(&storage, args)?;
+            return Ok(Some(Files {
+                storage,
+                items,
+                ops: None,
+            }));
+        };
+        let mut files = Files {
+            storage,
+            items: Vec::new(),
+            ops: None,
+        };
+        let mut ready = Vec::with_capacity(ops.len());
+        for (n, op) in ops.into_iter().enumerate() {
+            let name = op.name();
+            match op.prepare(&files.storage) {
+                Ok(op) => {
+                    if let Op::Put { item } = &op {
+                        files.items.push((**item).clone());
+                    }
+                    ready.push(op);
+                }
+                Err(e) => {
+                    files.discard();
+                    bail!("Operation {} ({name}): {e:#}", n + 1);
+                }
+            }
+        }
+        files.ops = Some(ready);
+        Ok(Some(files))
     }
 }
 
@@ -546,27 +773,14 @@ pub fn handle(
             Ok(Reply::json(&state))
         }
         "board_view" => view(board, args),
-        "board_edit" => {
-            let ops: Vec<Op> =
-                serde_json::from_value(args["ops"].clone()).context("expected ops")?;
-            ensure!((1..=512).contains(&ops.len()), "expected 1-512 operations");
-            if let Some(text) = args["say"].as_str() {
-                *lock(say) = text.to_string();
-            }
-            let ids = board.edit(ops, By::agent(agent_name))?;
-            if args["fit"] == true {
-                board.focus(None)?;
-            }
-            Ok(Reply::json(
-                &json!({"ids": ids, "revision": board.doc.revision, "bounds": board.area()}),
-            ))
-        }
+        "board_edit" => edit(board, say, agent_name, args, parse_ops(args)?),
         "board_focus" => {
             let targets = ["id", "view", "group", "region"]
                 .into_iter()
                 .filter(|k| args.get(k).is_some())
                 .count();
             ensure!(targets <= 1, "Choose only one of id, view, group or region");
+            let seen = board.doc.view;
             if let Some(id) = args.get("id") {
                 board.focus(Some(id.as_u64().context("expected an item id")?))?;
             } else if let Some(view) = args.get("view") {
@@ -579,7 +793,10 @@ pub fn handle(
             } else {
                 board.focus(None)?;
             }
-            board.save()?;
+            let view = board.doc.view;
+            if view.center != seen.center || view.zoom != seen.zoom {
+                board.save()?;
+            }
             Ok(Reply::json(&json!({
                 "revision": board.doc.revision,
                 "viewport": board.doc.view.region(board.screen),
@@ -600,9 +817,37 @@ pub fn handle(
             *lock(say) = text.to_string();
             Ok(Reply::json(&json!({"said": text})))
         }
-        "board_add_image" => add_image(board, args),
+        "board_add_image" => {
+            let items = read_image(&board.storage, args)?;
+            add(board, args, items.clone()).inspect_err(|_| assets::discard(&board.storage, &items))
+        }
         _ => bail!("Unknown tool: {tool}"),
     }
+}
+
+fn parse_ops(args: &Value) -> Result<Vec<Op>> {
+    let ops: Vec<Op> = serde_json::from_value(args["ops"].clone()).context("expected ops")?;
+    ensure!((1..=512).contains(&ops.len()), "expected 1-512 operations");
+    Ok(ops)
+}
+
+fn edit(
+    board: &mut Board,
+    say: &Arc<Mutex<String>>,
+    agent_name: &str,
+    args: &Value,
+    ops: Vec<Op>,
+) -> Result<Reply> {
+    if let Some(text) = args["say"].as_str() {
+        *lock(say) = text.to_string();
+    }
+    let ids = board.edit(ops, By::agent(agent_name))?;
+    if args["fit"] == true {
+        board.focus(None)?;
+    }
+    Ok(Reply::json(
+        &json!({"ids": ids, "revision": board.doc.revision, "bounds": board.area()}),
+    ))
 }
 
 fn view(board: &Board, args: &Value) -> Result<Reply> {
@@ -664,36 +909,32 @@ fn view(board: &Board, args: &Value) -> Result<Reply> {
     .picture("image/png", png))
 }
 
-fn add_image(board: &mut Board, args: &Value) -> Result<Reply> {
+/// The picture `board_add_image` names, read into `storage`.
+fn read_image(storage: &Storage, args: &Value) -> Result<Vec<Item>> {
     let width = args["width"].as_f64();
-    let at = match (args["x"].as_f64(), args["y"].as_f64()) {
-        (Some(x), Some(y)) => Some([x, y]),
-        _ => None,
-    };
-    let mut items = if let Some(path) = args["path"].as_str() {
-        assets::import(&board.storage, Path::new(path), width)
-            .with_context(|| format!("reading {path}"))?
+    if let Some(path) = args["path"].as_str() {
+        assets::import(storage, Path::new(path), width).with_context(|| format!("reading {path}"))
     } else if let Some(svg) = args["svg"].as_str() {
-        assets::import_bytes(&board.storage, "drawing.svg", svg.as_bytes(), width)?
+        assets::import_bytes(storage, "drawing.svg", svg.as_bytes(), width)
     } else if let Some(data) = args["data"].as_str() {
         let bytes = B64.decode(data).context("expected base64 data")?;
-        let name = sniff_name(&bytes);
-        assets::import_bytes(&board.storage, name, &bytes, width)?
+        assets::import_bytes(storage, sniff_name(&bytes), &bytes, width)
     } else if args.get("url").is_some() {
         bail!("web addresses are not fetched in this build; download the picture first");
     } else {
         bail!("expected one of path, svg or data");
-    };
-    let result = board.add_new(std::mem::take(&mut items), at);
-    match result {
-        Ok(ids) => Ok(Reply::json(
-            &json!({"ids": ids, "revision": board.doc.revision}),
-        )),
-        Err(e) => {
-            assets::discard(&board.storage, items.iter());
-            Err(e)
-        }
     }
+}
+
+fn add(board: &mut Board, args: &Value, items: Vec<Item>) -> Result<Reply> {
+    let at = match (args["x"].as_f64(), args["y"].as_f64()) {
+        (Some(x), Some(y)) => Some([x, y]),
+        _ => None,
+    };
+    let ids = board.add_new(items, at)?;
+    Ok(Reply::json(
+        &json!({"ids": ids, "revision": board.doc.revision}),
+    ))
 }
 
 fn sniff_name(bytes: &[u8]) -> &'static str {
@@ -713,7 +954,7 @@ mod tests {
     use super::*;
     use refdesk_engine::board::By;
     use std::{
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{atomic::AtomicUsize, mpsc},
         thread,
     };
 
@@ -736,9 +977,11 @@ mod tests {
                     say: Arc::default(),
                 },
                 desk,
-                wake: Box::new(move || {
+                wake: Wake::new(move || {
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
+                leaving: Arc::default(),
+                meanwhile: Mutex::default(),
             };
             Self {
                 host,
@@ -1058,5 +1301,155 @@ mod tests {
         let args = json!({"ids": [ids_drawn[2]], "limit": 1});
         let got = w.call("a", "board_read", args);
         assert_eq!(ids(&got["items"]), [ids_drawn[2]]);
+    }
+
+    /// A small picture outside the board, and the number stored inside it.
+    fn picture(w: &Window) -> std::path::PathBuf {
+        let path = w._dir.path().join("in.png");
+        image::RgbaImage::new(8, 6).save(&path).unwrap();
+        path
+    }
+    fn stored(w: &Window) -> usize {
+        std::fs::read_dir(w._dir.path().join("images"))
+            .unwrap()
+            .count()
+    }
+
+    /// Make a call and, while it works without the board, run `meanwhile`.
+    fn during(
+        w: &Window,
+        tool: &str,
+        args: Value,
+        meanwhile: impl FnOnce(),
+    ) -> Result<Reply, String> {
+        let (arrived, there) = mpsc::channel();
+        let (go, wait) = mpsc::channel::<()>();
+        *lock(&w.host.meanwhile) = Some(Box::new(move || {
+            arrived.send(()).unwrap();
+            // Ends by itself, so that a board held here fails the test.
+            let _ = wait.recv_timeout(Duration::from_secs(20));
+        }));
+        let agent = Agent {
+            id: "slow".into(),
+            name: "Slow".into(),
+        };
+        thread::scope(|scope| {
+            let call = scope.spawn(|| w.host.call(&agent, tool, args, &Stop::default()));
+            there.recv_timeout(Duration::from_secs(20)).unwrap();
+            meanwhile();
+            assert!(!call.is_finished(), "the call was still held");
+            go.send(()).unwrap();
+            call.join().unwrap()
+        })
+    }
+
+    #[test]
+    fn a_picture_is_drawn_without_holding_the_board() {
+        let w = Window::open();
+        w.draw(0.);
+        let revision = lock(&w.host.host.board).doc.revision;
+        let reply = during(&w, "board_view", json!({"all": true}), || {
+            assert_eq!(w.call("b", "board_read", json!({}))["total"], 1);
+            w.draw(200.);
+            w.call("b", "board_edit", note_op(400.));
+        })
+        .unwrap();
+        assert_eq!(reply.pictures.len(), 1);
+        let said: Value = serde_json::from_str(&reply.text[0]).unwrap();
+        assert_eq!(said["revision"], revision, "the board that was drawn");
+    }
+
+    #[test]
+    fn files_are_read_without_holding_the_board() {
+        let w = Window::open();
+        let path = picture(&w);
+        let reply = during(&w, "board_add_image", json!({"path": path}), || {
+            assert_eq!(w.call("b", "board_read", json!({}))["total"], 0);
+            w.draw(0.);
+        })
+        .unwrap();
+        let said: Value = serde_json::from_str(&reply.text[0]).unwrap();
+        assert!(said.get("saved").is_none());
+        assert_eq!(w.call("b", "board_read", json!({}))["total"], 2);
+        assert_eq!(stored(&w), 1);
+        // The person's note is theirs, the picture is not.
+        w.ask("");
+        let got = w.quiet("c");
+        assert_eq!(ids(&got["person_changed"]["added"]).len(), 1);
+
+        // A batch with a file is still one step.
+        let ops = json!({"ops": [
+            {"op": "image", "path": path, "x": 5, "y": 6, "width": 40},
+            {"op": "note", "x": 0, "y": 0, "text": "beside it"},
+        ]});
+        during(&w, "board_edit", ops, || {
+            assert_eq!(w.call("b", "board_read", json!({}))["total"], 2);
+        })
+        .unwrap();
+        w.person(|b| {
+            assert_eq!(b.doc.items.len(), 4);
+            assert_eq!(b.doc.items[2].bounds, [5., 6., 40., 30.]);
+            b.history(false).unwrap();
+            assert_eq!(b.doc.items.len(), 2);
+        });
+    }
+
+    #[test]
+    fn what_changed_while_files_were_read_is_respected() {
+        let w = Window::open();
+        let path = picture(&w);
+        let revision = lock(&w.host.host.board).doc.revision;
+        let add = json!({"path": path, "revision": revision});
+        let refused = during(&w, "board_add_image", add, || {
+            w.draw(0.);
+        });
+        assert!(refused.unwrap_err().contains("Board changed"));
+        let ops = json!({"ops": [{"op": "image", "path": path, "x": 0, "y": 0}],
+            "revision": revision + 1});
+        let refused = during(&w, "board_edit", ops, || {
+            w.draw(100.);
+        });
+        assert!(refused.unwrap_err().contains("Board changed"));
+        assert_eq!(stored(&w), 0, "nothing is left behind");
+
+        let refused = during(&w, "board_add_image", json!({"path": path}), || {
+            w.host.leaving.store(true, Ordering::SeqCst);
+        });
+        assert_eq!(refused.unwrap_err(), LEAVING);
+        w.host.leaving.store(false, Ordering::SeqCst);
+        assert_eq!(stored(&w), 0);
+
+        let other = tempfile::tempdir().unwrap();
+        let refused = during(&w, "board_add_image", json!({"path": path}), || {
+            w.person(|b| *b = Board::open(other.path().to_owned()).unwrap());
+        });
+        assert!(refused.unwrap_err().contains("Another board was opened"));
+        assert_eq!(lock(&w.host.host.board).doc.items.len(), 0);
+        assert_eq!(stored(&w), 0);
+    }
+
+    #[test]
+    fn a_batch_that_fails_leaves_no_files() {
+        let w = Window::open();
+        let path = picture(&w);
+        let text = w._dir.path().join("not.png");
+        std::fs::write(&text, "no picture").unwrap();
+        let image = |path: &Path| json!({"op": "image", "path": path, "x": 0, "y": 0});
+        let fails = |ops: Value| {
+            let agent = Agent {
+                id: "a".into(),
+                name: "a".into(),
+            };
+            let args = json!({"ops": ops});
+            let done = w.host.call(&agent, "board_edit", args, &Stop::default());
+            assert_eq!(stored(&w), 0);
+            done.unwrap_err()
+        };
+        // While reading, and while applying.
+        let why = fails(json!([image(&path), image(&text)]));
+        assert!(why.starts_with("Operation 2 (image): "), "{why}");
+        let why = fails(json!([image(&path), {"op": "delete", "id": 99}]));
+        assert!(why.starts_with("Operation 2 (delete): "), "{why}");
+        assert_eq!(lock(&w.host.host.board).doc.items.len(), 0);
     }
 }

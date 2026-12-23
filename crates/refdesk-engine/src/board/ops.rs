@@ -1,6 +1,6 @@
 //! The operations clients and the window apply to a board, a batch at a time.
 use super::Board;
-use crate::assets;
+use crate::{archive::Storage, assets};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use refdesk_core::{
     CORAL, Camera, Item, Light, Look, PAPER, Pt, Rect, Shape, arrange, check_rect, clean_ink,
@@ -272,6 +272,64 @@ impl Reflow for Item {
     }
 }
 
+/// The one item in an `image`, `video` or `model` file, at its place.
+fn read_placed(
+    storage: &Storage,
+    path: &Path,
+    at: Pt,
+    width: Option<f64>,
+    kind: &str,
+) -> Result<Item> {
+    ensure!(path.is_absolute(), "provide an absolute file path");
+    let mut items = assets::import(storage, path, width)?;
+    let fits = items.len() == 1
+        && kind
+            == match items[0].shape {
+                Shape::Image(_) => "image",
+                Shape::Video(_) => "video",
+                Shape::Model(_) => "model",
+                _ => "other",
+            };
+    let placed = if fits {
+        items[0].bounds[0] = at[0];
+        items[0].bounds[1] = at[1];
+        items[0].valid()
+    } else if items.len() == 1 {
+        Err(anyhow!("this file is not a {kind}"))
+    } else {
+        Err(anyhow!("expected one {kind} file"))
+    };
+    if let Err(e) = placed {
+        assets::discard(storage, &items);
+        return Err(e);
+    }
+    Ok(items.remove(0))
+}
+
+impl Op {
+    /// Read the file of an `image`, `video` or `model` op into `storage` and
+    /// return the [`Op::Put`] of the finished item, so that someone who shares
+    /// the board can do this without holding it. Other ops are returned as
+    /// they are.
+    pub fn prepare(self, storage: &Storage) -> Result<Self> {
+        let item = match self {
+            Self::Image { path, x, y, width } => {
+                read_placed(storage, &path, [x, y], width, "image")?
+            }
+            Self::Video { path, x, y, width } => {
+                read_placed(storage, &path, [x, y], width, "video")?
+            }
+            Self::Model { path, x, y, width } => {
+                read_placed(storage, &path, [x, y], width, "model")?
+            }
+            other => return Ok(other),
+        };
+        Ok(Self::Put {
+            item: Box::new(item),
+        })
+    }
+}
+
 impl Board {
     /// Apply ops as one undo step, or none of them. Returns one id per op: the
     /// item or comment it made or changed.
@@ -353,23 +411,9 @@ impl Board {
         kind: &str,
         imported: &mut Vec<Item>,
     ) -> Result<u64> {
-        ensure!(path.is_absolute(), "provide an absolute file path");
-        let items = assets::import(&self.storage, path, width)?;
-        imported.extend(items.iter().cloned());
-        let mut items = items.into_iter();
-        let (Some(mut item), None) = (items.next(), items.next()) else {
-            bail!("expected one {kind} file")
-        };
-        let found = match item.shape {
-            Shape::Image(_) => "image",
-            Shape::Video(_) => "video",
-            Shape::Model(_) => "model",
-            _ => "other",
-        };
-        ensure!(found == kind, "this file is not a {kind}");
+        let mut item = read_placed(&self.storage, path, at, width, kind)?;
+        imported.push(item.clone());
         item.id = self.alloc();
-        item.bounds[0] = at[0];
-        item.bounds[1] = at[1];
         self.push(item)
     }
 

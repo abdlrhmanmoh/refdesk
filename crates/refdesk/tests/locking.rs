@@ -165,6 +165,9 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
             if path.is_dir() {
                 out.push((name, Vec::new()));
                 dirs.push(path);
+            } else if name.ends_with(".lock") {
+                // Windows lets nobody read it while it is held.
+                out.push((name, Vec::new()));
             } else {
                 out.push((name, fs::read(path).unwrap()));
             }

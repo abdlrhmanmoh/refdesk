@@ -7,3 +7,4 @@ Icon=io.refdesk.Refdesk
 MimeType=application/x-refdesk;
 Categories=Graphics;2DGraphics;
 Terminal=false
+StartupWMClass=io.refdesk.Refdesk

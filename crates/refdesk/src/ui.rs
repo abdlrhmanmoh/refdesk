@@ -2,16 +2,34 @@
 //! (`refdesk-ui`), with the engine board adapted to it and the live MCP
 //! server attached. Pen/note/comment editing is not in the window yet;
 //! those items arrive through MCP ops.
+//!
+//! The window thread leaves disk work to others (`jobs` and the engine's save
+//! thread), under these rules:
+//! - A failed save stays on screen until one succeeds.
+//! - A board is left, to close or to open another, only once it is on disk or
+//!   the person says to leave it anyway. AI edits are refused meanwhile.
+//! - Files being added go to the board they were dropped or chosen for, all of
+//!   one batch as one undo step, and nowhere if another board is opened.
 
-use crate::host::{BoardHost, Desk, Waking};
-use crate::open_board;
+use crate::host::{BoardHost, Desk, Wake, Waking, same_storage};
 use refdesk_core::{Assets, Item, Pt, View};
-use refdesk_engine::{assets, board::Board, data_dir};
+use refdesk_engine::{archive::Storage, assets, board::Board, data_dir};
 use refdesk_ui::{BoardSource, BoardWidget, Surface};
 use std::{
+    collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, OnceLock, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
 };
+
+#[cfg(test)]
+mod flows;
+mod jobs;
+
+use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Task, block_on};
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -79,10 +97,8 @@ impl BoardSource for EngineSource<'_> {
     fn set_screen_size(&mut self, size: Pt) {
         self.board.screen = size;
     }
-    fn on_view_settled(&mut self) {
-        let result = self.board.save();
-        self.note(result);
-    }
+    // Nothing is saved when a pan or zoom ends: the view goes with the next
+    // edit, Ctrl+S or closing.
 }
 
 pub struct BoardApp {
@@ -94,35 +110,165 @@ pub struct BoardApp {
     widget: BoardWidget,
     assets: Arc<dyn Assets>,
     error: Option<String>,
-    /// Known from the first frame on; the MCP server wakes the window with it.
+    /// Known from the first frame on; other threads wake the window with it.
     window: Arc<OnceLock<egui::Context>>,
+    wake: Arc<Wake>,
+    /// Tells the MCP server that an edit would now be lost.
+    refuse: Arc<AtomicBool>,
+    pick: Box<dyn FnMut(Pick) -> Picking>,
+    opener: Opener,
+    importer: Importer,
+    /// Why the last save failed, until one succeeds.
+    failed: Option<String>,
+    /// Revision and view as they are on disk since the board was opened.
+    opened_as: (u64, [f64; 3]),
+    /// The last copy asked for: where it is and of which revision, or why not.
+    copy: Option<Result<(PathBuf, u64), String>>,
+    notices: Vec<Notice>,
+    /// A dialog that is up.
+    dialog: Option<(Asked, Task<Vec<PathBuf>>)>,
+    /// The name of the board being opened.
+    opening: Option<(String, Task<Opened>)>,
+    adding: Option<Adding>,
+    /// Files waiting for the ones before them, each batch with its board and
+    /// place.
+    queued: VecDeque<(Vec<PathBuf>, Storage, Pt)>,
+    copying: Option<(u64, Task<Result<PathBuf, String>>)>,
+    leaving: Option<Leaving>,
+    may_close: bool,
+    /// The server's end, for tests to call as several AIs at once.
+    #[cfg(test)]
+    host: Arc<Waking>,
     _server: Option<refdesk_mcp::Server>,
 }
 
+/// What a dialog was opened for.
+enum Asked {
+    Open,
+    Add,
+    /// A copy of the board with these files.
+    Copy(Storage),
+}
+
+/// One line for the person, until they dismiss it.
+#[derive(PartialEq)]
+enum Notice {
+    Text(String),
+    /// Items of this board could not be read.
+    Damaged,
+}
+
+/// Leaving the board on screen, which first has to be on disk.
+enum Leaving {
+    Close,
+    /// For another board, and what converting it left out.
+    Open(Box<Board>, Option<String>),
+}
+
+/// What the person answers while a board is being left or cannot be saved.
+enum Choice {
+    Retry,
+    Copy,
+    Discard,
+    DontAdd,
+    Stay,
+}
+
+fn revision_and_view(board: &Board) -> (u64, [f64; 3]) {
+    let view = board.doc.view;
+    (
+        board.doc.revision,
+        [view.center[0], view.center[1], view.zoom],
+    )
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// What a failed save means for the person.
+fn not_saved(name: &str, error: &str) -> String {
+    let why = if error.contains("Project changed outside Refdesk") {
+        format!("another program changed {name}")
+    } else {
+        format!("Refdesk could not write {name}")
+    };
+    format!(
+        "Not saved: {why}. Your latest changes are only in this window. \
+         “Save a copy…” keeps them in a new file."
+    )
+}
+
+/// What became of a board that was read with damage.
+fn damaged(board: &Board) -> String {
+    let name = name_of(&board.root);
+    let what = match board.lost {
+        1 => format!("1 damaged item in {name} could not be read and is not shown."),
+        n => format!("{n} damaged items in {name} could not be read and are not shown."),
+    };
+    match board.rescue_copy() {
+        Some(copy) => format!("{what} The original is kept at {}.", copy.display()),
+        None => format!(
+            "{what} The file is unchanged so far; before saving over it, Refdesk copies it aside."
+        ),
+    }
+}
+
+/// Dropping a board removes its staged files and waits for its save thread.
+fn drop_elsewhere(board: Box<Board>) {
+    thread::spawn(move || drop(board));
+}
+
+fn discard_elsewhere(storage: Storage, items: Vec<Item>) {
+    if !items.is_empty() {
+        thread::spawn(move || assets::discard(&storage, &items));
+    }
+}
+
 impl BoardApp {
-    pub fn new(board: Board) -> Self {
-        Self::with_socket(board, &data_dir().join("ipc").join("live.sock"))
+    /// `notice` is told to the person, such as what a conversion left out.
+    pub fn with_notice(board: Board, notice: Option<String>) -> Self {
+        let mut app = Self::with_socket(board, &data_dir().join("ipc").join("live.sock"));
+        app.notices.extend(notice.map(Notice::Text));
+        app
     }
 
-    fn with_socket(board: Board, socket: &Path) -> Self {
+    fn with_socket(mut board: Board, socket: &Path) -> Self {
+        let error = board.background_saves().err().map(|e| format!("{e:#}"));
+        let opened_as = revision_and_view(&board);
+        let notices = if board.lost > 0 {
+            vec![Notice::Damaged]
+        } else {
+            Vec::new()
+        };
         let assets: Arc<dyn Assets> = Arc::new(board.storage.clone());
         let say = Arc::new(Mutex::new(String::new()));
         let desk = Arc::new(Desk::new(&board));
         let shared = Arc::new(Mutex::new(board));
         let window = Arc::new(OnceLock::<egui::Context>::new());
         let ctx = window.clone();
+        let wake = Wake::new(move || {
+            if let Some(ctx) = ctx.get() {
+                ctx.request_repaint();
+            }
+        });
+        let refuse = Arc::new(AtomicBool::new(false));
         let host = Arc::new(Waking {
             host: BoardHost {
                 board: shared.clone(),
                 say: say.clone(),
             },
             desk: desk.clone(),
-            wake: Box::new(move || {
-                if let Some(ctx) = ctx.get() {
-                    ctx.request_repaint();
-                }
-            }),
+            wake: wake.clone(),
+            leaving: refuse.clone(),
+            #[cfg(test)]
+            meanwhile: Mutex::default(),
         });
+        #[cfg(test)]
+        let tests_host = host.clone();
         let mut server = refdesk_mcp::Server::new(host);
         if let Err(e) = server.listen_socket(socket) {
             eprintln!("MCP socket: {e:#}");
@@ -134,8 +280,26 @@ impl BoardApp {
             ask: String::new(),
             widget: BoardWidget::new(),
             assets,
-            error: None,
+            error,
             window,
+            wake,
+            refuse,
+            pick: Box::new(jobs::system_dialog),
+            opener: Arc::new(crate::open_board_reporting),
+            importer: Arc::new(|storage, path| assets::import(storage, path, None)),
+            failed: None,
+            opened_as,
+            copy: None,
+            notices,
+            dialog: None,
+            opening: None,
+            adding: None,
+            queued: VecDeque::new(),
+            copying: None,
+            leaving: None,
+            may_close: false,
+            #[cfg(test)]
+            host: tests_host,
             _server: Some(server),
         }
     }
@@ -159,36 +323,538 @@ impl BoardApp {
                 .on_hover_text("An AI gets it the next time it looks. Ask yours to look.");
         }
     }
+}
 
-    fn reopen(&mut self, path: PathBuf) {
-        // This window already holds the lock of its own board.
-        if refdesk_engine::platform::canonical(&path).is_ok_and(|p| p == lock(&self.board).root) {
-            self.error = None;
+/// Opening boards and adding files.
+impl BoardApp {
+    /// Put up a dialog, one at a time.
+    fn ask_for(&mut self, asked: Asked, pick: Pick) {
+        if self.dialog.is_none() {
+            let picking = (self.pick)(pick);
+            self.dialog = Some((asked, Task::start(&self.wake, || block_on(picking))));
+        }
+    }
+
+    fn poll_dialog(&mut self) {
+        let Some(files) = self.dialog.as_ref().and_then(|(_, task)| task.poll()) else {
+            return;
+        };
+        let Some((asked, _)) = self.dialog.take() else {
+            return;
+        };
+        let files = files.unwrap_or_default();
+        let Some(first) = files.first().cloned() else {
+            return;
+        };
+        match asked {
+            Asked::Open => self.open(first),
+            Asked::Add => self.add(files),
+            Asked::Copy(storage) => self.write_copy(storage, first),
+        }
+    }
+
+    fn open(&mut self, path: PathBuf) {
+        if self.opening.is_some() || self.leaving.is_some() {
             return;
         }
-        match open_board(&path) {
-            Ok(fresh) => {
-                self.assets = Arc::new(fresh.storage.clone());
-                *lock(&self.board) = fresh;
-                self.error = None;
+        self.error = None;
+        let name = name_of(&path);
+        let current = lock(&self.board).root.clone();
+        let opener = self.opener.clone();
+        self.opening = Some((
+            name,
+            Task::start(&self.wake, move || jobs::open(&path, &current, &opener)),
+        ));
+    }
+
+    fn poll_opening(&mut self) {
+        let Some(opened) = self.opening.as_ref().and_then(|(_, task)| task.poll()) else {
+            return;
+        };
+        let Some((name, _)) = self.opening.take() else {
+            return;
+        };
+        match opened {
+            Some(Opened::Already) => {}
+            Some(Opened::Ready(board, left)) => self.start_leaving(Leaving::Open(board, left)),
+            Some(Opened::Failed(why)) => self.notices.push(Notice::Text(why)),
+            None => self
+                .notices
+                .push(Notice::Text(format!("Opening {name} failed unexpectedly."))),
+        }
+    }
+
+    /// Read `paths` for the board on screen, after any being read already.
+    fn add(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() || matches!(self.leaving, Some(Leaving::Close)) || self.may_close {
+            return;
+        }
+        let board = lock(&self.board);
+        let (storage, at) = (board.storage.clone(), board.doc.view.center);
+        drop(board);
+        self.queued.push_back((paths, storage, at));
+        self.add_next();
+        // The line that says so is drawn above where this was asked.
+        self.wake.now();
+    }
+
+    fn add_next(&mut self) {
+        while self.adding.is_none() {
+            let Some((paths, storage, at)) = self.queued.pop_front() else {
+                return;
+            };
+            if same_storage(&lock(&self.board).storage, &storage) {
+                let importer = self.importer.clone();
+                self.adding = Some(Adding::start(&self.wake, importer, storage, paths, at));
+            } else {
+                self.other_board(paths.len());
             }
-            Err(e) => self.error = Some(format!("{e:#}")),
+        }
+    }
+
+    fn other_board(&mut self, files: usize) {
+        let what = match files {
+            1 => "1 file was".into(),
+            n => format!("{n} files were"),
+        };
+        self.notices.push(Notice::Text(format!(
+            "{what} not added: another board was opened before they were ready."
+        )));
+    }
+
+    /// Put what has been read on the board, as one undo step.
+    fn poll_adding(&mut self) {
+        let Some(adding) = &mut self.adding else {
+            return;
+        };
+        if adding.ready.is_none() {
+            let Some(done) = adding.task.poll() else {
+                return;
+            };
+            adding.ready = Some(done.unwrap_or_else(|| Added {
+                items: Vec::new(),
+                failed: vec!["the files (reading them failed unexpectedly)".into()],
+            }));
+        }
+        let board = lock(&self.board);
+        let here = same_storage(&board.storage, &adding.storage);
+        let wanted = !adding.cancel.load(Ordering::SeqCst);
+        // Not into the middle of a drag.
+        if here && wanted && board.is_live() {
+            return;
+        }
+        drop(board);
+        let Some(mut adding) = self.adding.take() else {
+            return;
+        };
+        let Some(added) = adding.ready.take() else {
+            return;
+        };
+        if !here {
+            discard_elsewhere(adding.storage, added.items);
+            self.other_board(adding.total);
+        } else if !wanted {
+            discard_elsewhere(adding.storage, added.items);
+        } else {
+            self.put_on_board(added, adding.at);
+        }
+        self.add_next();
+        self.wake.now();
+    }
+
+    fn put_on_board(&mut self, added: Added, at: Pt) {
+        let mut problem = !added.failed.is_empty();
+        if problem {
+            let list = added.failed.join("; ");
+            self.notices
+                .push(Notice::Text(format!("Not added: {list}")));
+        }
+        if !added.items.is_empty() {
+            let mut board = lock(&self.board);
+            if let Err(e) = board.add_new(added.items, Some(at)) {
+                problem = true;
+                self.notices
+                    .push(Notice::Text(format!("The files were not added: {e:#}")));
+            }
+            self.wake.after_save(&board);
+        }
+        // A window that was closing stays, so that this can be read.
+        if problem && matches!(self.leaving, Some(Leaving::Close)) {
+            self.stay();
+        }
+    }
+
+    fn dont_add(&mut self) {
+        self.queued.clear();
+        if let Some(adding) = &self.adding {
+            adding.cancel.store(true, Ordering::SeqCst);
         }
     }
 }
 
-impl eframe::App for BoardApp {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        // Before the board is read, so no edit falls between the two unseen.
-        self.window.get_or_init(|| ui.ctx().clone());
+/// Saving, saving a copy and leaving a board.
+impl BoardApp {
+    /// Take in what the save thread has finished.
+    fn poll_saves(&mut self, ctx: &egui::Context) {
+        let board = lock(&self.board);
+        let mut newly = false;
+        while let Some(result) = board.poll_save() {
+            newly = result.is_err() && self.failed.is_none();
+            self.failed = result.err().map(|e| format!("{e:#}"));
+        }
+        // Someone who closed a minimized window has to see why it stays.
+        if newly && self.leaving.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
+    fn unsaved(&self, board: &Board) -> bool {
+        self.failed.is_some() || board.save_pending() || revision_and_view(board) != self.opened_as
+    }
+
+    /// Ask for the board to be written, also the preview; used again to retry.
+    fn save_now(&mut self, board: &Board) {
+        if let Err(e) = board.request_save() {
+            self.failed = Some(format!("{e:#}"));
+        }
+        self.wake.after_save(board);
+    }
+
+    fn save_a_copy(&mut self) {
+        if self.copying.is_some() {
+            return;
+        }
+        let board = lock(&self.board);
+        let stem = board.root.file_stem().unwrap_or_default();
+        let pick = Pick::Copy {
+            folder: board.root.parent().unwrap_or(&board.root).to_owned(),
+            name: format!("{} copy.refdesk", stem.to_string_lossy()),
+        };
+        let storage = board.storage.clone();
+        drop(board);
+        self.ask_for(Asked::Copy(storage), pick);
+    }
+
+    fn write_copy(&mut self, storage: Storage, path: PathBuf) {
+        let board = lock(&self.board);
+        if same_storage(&board.storage, &storage) {
+            let (revision, doc) = (board.doc.revision, board.snapshot());
+            drop(board);
+            self.copy = None;
+            self.copying = Some((
+                revision,
+                Task::start(&self.wake, move || jobs::save_copy(storage, doc, path)),
+            ));
+        }
+    }
+
+    fn poll_copy(&mut self) {
+        let Some((revision, task)) = &self.copying else {
+            return;
+        };
+        let (revision, Some(done)) = (*revision, task.poll()) else {
+            return;
+        };
+        self.copy = Some(match done {
+            Some(result) => result.map(|path| (path, revision)),
+            None => Err("Saving the copy failed unexpectedly.".into()),
+        });
+        self.copying = None;
+    }
+
+    /// Stop AI edits and save what is not on disk yet.
+    fn start_leaving(&mut self, leaving: Leaving) {
+        let shared = self.board.clone();
+        let mut board = lock(&shared);
+        // What is being dragged is what the person sees.
+        if let Err(e) = board.commit() {
+            self.error = Some(format!("{e:#}"));
+        }
+        self.refuse.store(true, Ordering::SeqCst);
+        if self.unsaved(&board) {
+            self.save_now(&board);
+        }
+        self.leaving = Some(leaving);
+    }
+
+    fn stay(&mut self) {
+        if let Some(Leaving::Open(board, _)) = self.leaving.take() {
+            drop_elsewhere(board);
+        }
+        self.refuse.store(false, Ordering::SeqCst);
+    }
+
+    /// Everything that leaving has to wait for is done.
+    fn ready(&self) -> bool {
+        // Files already on the way belong to a board that is closed with them,
+        // and not to one that is being swapped for another.
+        let adding = self.adding.is_some() || !self.queued.is_empty();
+        self.failed.is_none()
+            && self.copying.is_none()
+            && !(adding && matches!(self.leaving, Some(Leaving::Close)))
+            && !lock(&self.board).save_pending()
+    }
+
+    fn close_requested(&mut self, ctx: &egui::Context) {
+        if self.may_close || !ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        if !matches!(self.leaving, Some(Leaving::Close)) {
+            self.opening = None;
+            self.stay();
+            self.start_leaving(Leaving::Close);
+        }
+        if self.ready() {
+            self.may_close = true;
+            self.leaving = None;
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+    }
+
+    fn leave(&mut self, ctx: &egui::Context) {
+        match self.leaving.take() {
+            Some(Leaving::Close) => {
+                self.may_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Some(Leaving::Open(board, left)) => self.show(ctx, board, left),
+            None => {}
+        }
+    }
+
+    /// Replace the board on screen.
+    fn show(&mut self, ctx: &egui::Context, fresh: Box<Board>, left: Option<String>) {
+        self.assets = Arc::new(fresh.storage.clone());
+        self.opened_as = revision_and_view(&fresh);
+        self.notices.clear();
+        if fresh.lost > 0 {
+            self.notices.push(Notice::Damaged);
+        }
+        self.notices.extend(left.map(Notice::Text));
+        self.failed = None;
+        self.copy = None;
+        self.error = None;
+        if let Some(adding) = &self.adding {
+            adding.cancel.store(true, Ordering::SeqCst);
+        }
+        let old = std::mem::replace(&mut *lock(&self.board), *fresh);
+        drop_elsewhere(Box::new(old));
+        self.refuse.store(false, Ordering::SeqCst);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+            "Refdesk — {}",
+            name_of(&lock(&self.board).root)
+        )));
+        ctx.request_repaint();
+    }
+
+    /// What happened to the last copy that was asked for.
+    fn copy_status(&self, ui: &mut egui::Ui, revision: u64) {
+        if self.copying.is_some() {
+            ui.label("Saving a copy…");
+        }
+        match &self.copy {
+            Some(Ok((path, of))) if *of == revision => {
+                ui.label(format!(
+                    "A copy with these changes is at {}",
+                    path.display()
+                ));
+            }
+            Some(Err(why)) => {
+                ui.colored_label(egui::Color32::LIGHT_RED, why);
+            }
+            _ => {}
+        }
+    }
+
+    /// The failed save, with what can be done about it.
+    fn failure_panel(&mut self, ui: &mut egui::Ui) {
+        let Some(error) = &self.failed else {
+            return;
+        };
+        if self.leaving.is_some() {
+            return;
+        }
+        let board = lock(&self.board);
+        let (name, saving) = (name_of(&board.root), board.save_pending());
+        let revision = board.doc.revision;
+        drop(board);
+        let mut choice = None;
+        egui::Panel::top("not_saved").show(ui, |ui| {
+            ui.colored_label(egui::Color32::LIGHT_RED, not_saved(&name, error));
+            ui.weak(error);
+            self.copy_status(ui, revision);
+            ui.horizontal(|ui| {
+                let again = egui::Button::new("Try again");
+                if ui.add_enabled(!saving, again).clicked() {
+                    choice = Some(Choice::Retry);
+                }
+                let copy = egui::Button::new("Save a copy…");
+                if ui.add_enabled(self.dialog.is_none(), copy).clicked() {
+                    choice = Some(Choice::Copy);
+                }
+            });
+        });
+        if let Some(choice) = choice {
+            self.choose(ui.ctx(), choice);
+        }
+    }
+
+    fn notice_lines(&mut self, ui: &mut egui::Ui) {
+        if self.notices.is_empty() {
+            return;
+        }
+        let damage = self
+            .notices
+            .contains(&Notice::Damaged)
+            .then(|| damaged(&lock(&self.board)));
+        let mut dismissed = None;
+        egui::Panel::top("notices").show(ui, |ui| {
+            for (n, notice) in self.notices.iter().enumerate() {
+                let text = match notice {
+                    Notice::Text(text) => text,
+                    Notice::Damaged => damage.as_deref().unwrap_or_default(),
+                };
+                ui.horizontal(|ui| {
+                    if ui.small_button("Dismiss").clicked() {
+                        dismissed = Some(n);
+                    }
+                    ui.add(egui::Label::new(text).wrap());
+                });
+            }
+        });
+        if let Some(n) = dismissed {
+            self.notices.remove(n);
+        }
+    }
+
+    /// Over the board while it is being left.
+    fn leaving_dialog(&mut self, ctx: &egui::Context) {
+        let Some(leaving) = &self.leaving else {
+            return;
+        };
+        let (discard, stay, wait) = match leaving {
+            Leaving::Close => (
+                "Close without saving",
+                "Keep the window open",
+                "before closing".to_owned(),
+            ),
+            Leaving::Open(board, _) => (
+                "Open without saving",
+                "Stay on this board",
+                format!("before opening {}", name_of(&board.root)),
+            ),
+        };
+        let board = lock(&self.board);
+        let (name, saving) = (name_of(&board.root), board.save_pending());
+        let revision = board.doc.revision;
+        drop(board);
+        let mut choice = None;
+        egui::Modal::new(egui::Id::unique("leaving")).show(ctx, |ui| {
+            ui.set_max_width(460.);
+            match &self.failed {
+                Some(error) if !saving => {
+                    ui.colored_label(egui::Color32::LIGHT_RED, not_saved(&name, error));
+                    ui.weak(error);
+                    self.copy_status(ui, revision);
+                    // A copy that is being written has to finish first.
+                    ui.add_enabled_ui(self.copying.is_none(), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button("Try again").clicked() {
+                                choice = Some(Choice::Retry);
+                            }
+                            let copy = egui::Button::new("Save a copy…");
+                            if ui.add_enabled(self.dialog.is_none(), copy).clicked() {
+                                choice = Some(Choice::Copy);
+                            }
+                            if ui.button(discard).clicked() {
+                                choice = Some(Choice::Discard);
+                            }
+                            if ui.button(stay).clicked() {
+                                choice = Some(Choice::Stay);
+                            }
+                        });
+                    });
+                }
+                _ => {
+                    match &self.adding {
+                        Some(adding) if matches!(leaving, Leaving::Close) => {
+                            ui.label(format!("{} {wait}…", adding.progress()));
+                            if ui.button("Don’t add them").clicked() {
+                                choice = Some(Choice::DontAdd);
+                            }
+                        }
+                        _ => {
+                            ui.label(format!("Saving {wait}…"));
+                        }
+                    }
+                    self.copy_status(ui, revision);
+                    if ui.button(stay).clicked() {
+                        choice = Some(Choice::Stay);
+                    }
+                }
+            }
+        });
+        if let Some(choice) = choice {
+            self.choose(ctx, choice);
+        }
+    }
+
+    fn choose(&mut self, ctx: &egui::Context, choice: Choice) {
+        match choice {
+            Choice::Retry => {
+                let shared = self.board.clone();
+                self.save_now(&lock(&shared));
+            }
+            Choice::Copy => self.save_a_copy(),
+            Choice::Discard => {
+                self.failed = None;
+                self.leave(ctx);
+            }
+            Choice::DontAdd => self.dont_add(),
+            Choice::Stay => self.stay(),
+        }
+        ctx.request_repaint();
+    }
+
+    /// The work in progress, in a few words.
+    fn busy(&self, ui: &mut egui::Ui) {
+        let mut busy = Vec::new();
+        if let Some((name, _)) = &self.opening {
+            busy.push(format!("Opening {name}…"));
+        }
+        if let Some(adding) = &self.adding {
+            let more: usize = self.queued.iter().map(|q| q.0.len()).sum();
+            busy.push(match more {
+                0 => format!("{}…", adding.progress()),
+                n => format!("{}, then {n} more…", adding.progress()),
+            });
+        }
+        if self.copying.is_some() {
+            busy.push("Saving a copy…".into());
+        }
+        for line in busy {
+            ui.separator();
+            ui.label(line);
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        let mut pick = None;
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
-                if ui.button("Open…").clicked()
-                    && let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Boards", &["refdesk", "pur"])
-                        .pick_file()
+                let free = self.dialog.is_none() && self.leaving.is_none();
+                let open = egui::Button::new("Open…");
+                if ui
+                    .add_enabled(free && self.opening.is_none(), open)
+                    .clicked()
                 {
-                    self.reopen(path);
+                    pick = Some((Asked::Open, Pick::Board));
+                }
+                let add = egui::Button::new("Add images…");
+                if ui.add_enabled(free, add).clicked() {
+                    pick = Some((Asked::Add, Pick::Files));
                 }
                 let mut board = lock(&self.board);
                 if ui
@@ -207,17 +873,39 @@ impl eframe::App for BoardApp {
                 }
                 if ui.button("Fit").clicked() {
                     let _ = board.focus(None);
-                    let _ = board.save();
                 }
-                ui.label(
-                    board
-                        .root
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default(),
-                );
+                ui.label(name_of(&board.root));
             });
         });
+        if let Some((asked, pick)) = pick {
+            self.ask_for(asked, pick);
+        }
+    }
+}
+
+impl eframe::App for BoardApp {
+    /// Also runs while the window is minimized, when it can still be closed.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        // Before the board is read, so no edit falls between the two unseen.
+        self.window.get_or_init(|| ctx.clone());
+        self.poll_saves(ctx);
+        self.poll_dialog();
+        self.poll_opening();
+        self.poll_adding();
+        self.poll_copy();
+        self.close_requested(ctx);
+        if self.leaving.is_some() && self.ready() {
+            self.leave(ctx);
+        }
+        let board = lock(&self.board);
+        self.wake.after_save(&board);
+        self.desk.notice(&board);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.toolbar(ui);
+        self.failure_panel(ui);
+        self.notice_lines(ui);
 
         // Also the frame in which Enter or Escape takes the focus from the field.
         let typing = ui.memory(|m| m.has_focus(ask_field()));
@@ -231,6 +919,7 @@ impl eframe::App for BoardApp {
                     board.doc.view.zoom * 100.
                 ));
                 drop(board);
+                self.busy(ui);
                 ui.separator();
                 self.ask_ai(ui);
                 let said = lock(&self.say).clone();
@@ -264,6 +953,7 @@ impl eframe::App for BoardApp {
             // Keyboard shortcuts (Escape lives in the widget: it cancels drags).
             // Keys typed into the message field are not meant for the board.
             let typing = typing || ui.memory(|m| m.has_focus(ask_field()));
+            let leaving = self.leaving.is_some() || self.may_close;
             let (undo, redo, delete, save, fit) = ui.input(|i| {
                 (
                     i.key_pressed(egui::Key::Z) && i.modifiers.command && !i.modifiers.shift,
@@ -277,7 +967,7 @@ impl eframe::App for BoardApp {
                 )
             });
             let result: anyhow::Result<()> = (|| {
-                if typing {
+                if typing || leaving {
                 } else if undo {
                     board.history(false)?;
                 } else if redo {
@@ -285,7 +975,7 @@ impl eframe::App for BoardApp {
                 } else if delete && !board.selection.is_empty() {
                     board.delete_selected()?;
                 } else if save {
-                    board.save()?;
+                    board.request_save()?;
                 } else if fit {
                     board.focus(None)?;
                 }
@@ -294,29 +984,22 @@ impl eframe::App for BoardApp {
             if let Err(e) = result {
                 self.error = Some(format!("{e:#}"));
             }
-
-            // Import dropped files at the view centre.
-            let dropped: Vec<PathBuf> = ui.input(|i| {
-                i.raw
-                    .dropped_files
-                    .iter()
-                    .filter_map(|f| {
-                        (!f.path().as_os_str().is_empty()).then(|| f.path().to_path_buf())
-                    })
-                    .collect()
-            });
-            for path in dropped {
-                let at = board.doc.view.center;
-                if let Err(e) = assets::import(&board.storage, &path, None)
-                    .and_then(|items| board.add_new(items, Some(at)))
-                {
-                    self.error = Some(format!("{e:#}"));
-                    break;
-                }
-            }
         });
+        let dropped: Vec<PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| (!f.path().as_os_str().is_empty()).then(|| f.path().to_path_buf()))
+                .collect()
+        });
+        self.add(dropped);
+        // A batch that waited for a drag to end.
+        self.poll_adding();
+        self.leaving_dialog(ui.ctx());
         // What the person did this frame; a comment of theirs calls an AI.
-        self.desk.notice(&lock(&self.board));
+        let board = lock(&self.board);
+        self.wake.after_save(&board);
+        self.desk.notice(&board);
     }
 }
 
@@ -325,7 +1008,7 @@ fn ask_field() -> egui::Id {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use egui::accesskit::Role;
     use egui::{Modifiers, PointerButton, Pos2, pos2, vec2};
@@ -349,7 +1032,7 @@ mod tests {
         Item::new(id, shape, bounds, "#ffe4a1", 16.)
     }
     /// Two notes overlapping at the right of the first, and a level line.
-    fn board() -> (Board, tempfile::TempDir) {
+    pub(super) fn board() -> (Board, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let mut board = Board::open(dir.path().to_owned()).unwrap();
         let line = Shape::Stroke {
@@ -527,7 +1210,7 @@ mod tests {
     }
 
     /// The whole window, with its server on a socket of its own.
-    fn app(board: Board, socket: &Path) -> Harness<'static, BoardApp> {
+    pub(super) fn app(board: Board, socket: &Path) -> Harness<'static, BoardApp> {
         let mut h = Harness::builder().build_eframe(|_| BoardApp::with_socket(board, socket));
         h.run();
         h
@@ -544,6 +1227,10 @@ mod tests {
             count.fetch_add(1, Ordering::SeqCst);
         });
         let mut repaints = |tool: &str, args| {
+            // Let a save in progress land, with its wake-up, before drawing.
+            let (tx, rx) = std::sync::mpsc::channel();
+            lock(&h.state().board).after_save(move |_| tx.send(()).unwrap());
+            rx.recv().unwrap();
             // Draw what is pending: egui reports only the first of several requests.
             h.run();
             asked.store(0, Ordering::SeqCst);
@@ -568,8 +1255,12 @@ mod tests {
     fn choosing_the_open_board_again_keeps_it_and_its_undo() {
         let (board, dir) = board();
         let mut h = app(board, &dir.path().join("live.sock"));
-        h.state_mut().reopen(dir.path().to_owned());
+        h.state_mut().open(dir.path().to_owned());
+        while h.state().opening.is_some() {
+            h.step();
+        }
         assert_eq!(h.state().error, None);
+        assert!(h.state().notices.is_empty() && h.state().leaving.is_none());
         assert!(lock(&h.state().board).can_undo());
     }
 

@@ -11,11 +11,10 @@ use patch::Patch;
 use refdesk_core::{AssetKind, Item, Pt, View, arrange, bounds, document::Document, valid_color};
 use serde_json::{Value, json};
 use std::{
-    cell::OnceCell,
     collections::HashSet,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Instant,
 };
 
@@ -53,7 +52,7 @@ pub struct Board {
     versions: Option<Versions>,
     kept: Option<Instant>,
     /// Where the damaged original was copied before the first save over it.
-    rescued: OnceCell<PathBuf>,
+    rescued: Arc<OnceLock<PathBuf>>,
     /// Held by editors of a board on disk, and by their save thread.
     lock: Option<Lock>,
     read_only: bool,
@@ -129,7 +128,7 @@ impl Board {
             defer_saves: false,
             versions: None,
             kept: None,
-            rescued: OnceCell::new(),
+            rescued: Arc::default(),
             lock: None,
             read_only: false,
         }

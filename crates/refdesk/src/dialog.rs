@@ -1,11 +1,13 @@
-//! Telling someone who started Refdesk from an icon why no window appeared.
+//! Telling someone who started Refdesk from an icon why there is no board.
 //! Choosing the words is separate from showing them; only the window shows them.
 //!
-//! On Linux rfd shows message dialogs with `zenity`. Without it, or without a
-//! display it can reach, `show` returns at once.
+//! Why a board cannot be opened is shown in our own window (`failed`). The
+//! system's dialog is for when that window cannot appear either. On Linux it
+//! needs `zenity` or `kdialog`; without both, or without a display they can
+//! reach, `show` returns at once.
 
 use crate::convert::Refused;
-use std::{ffi::OsString, io, path::Path};
+use std::{ffi::OsString, fs, io, path::Path};
 
 /// For a board that could not be opened.
 pub fn open_message(path: &Path, error: &anyhow::Error) -> String {
@@ -101,9 +103,27 @@ pub fn window_message(error: &eframe::Error) -> String {
     format!("{sentence}\n\nDetails: {error}")
 }
 
-/// Whether there is a person who could see a dialog. `REFDESK_NO_DIALOG` is for
-/// tests and scripts, above all where no variable says there is no display.
-fn wanted(var: impl Fn(&str) -> Option<OsString>) -> bool {
+/// What kept the window from appearing, for a terminal and for `error.log` in
+/// `data_dir`, which keeps the last such failure. A script that turned dialogs
+/// off reads stderr and gets no file.
+pub fn report(data_dir: &Path, message: &str, error: &anyhow::Error) {
+    eprintln!("Error: {error:?}");
+    if std::env::var_os("REFDESK_NO_DIALOG").is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    // Best effort: the folder may be what is broken.
+    let _ = fs::create_dir_all(data_dir).and_then(|()| {
+        fs::write(
+            data_dir.join("error.log"),
+            format!("{message}\n\n{error:?}\n"),
+        )
+    });
+}
+
+/// Whether there is a person who could see a window or dialog.
+/// `REFDESK_NO_DIALOG` is for tests and scripts, above all where no variable
+/// says there is no display.
+pub fn wanted(var: impl Fn(&str) -> Option<OsString>) -> bool {
     let set = |name| var(name).is_some_and(|v| !v.is_empty());
     let unix = cfg!(all(unix, not(target_os = "macos")));
     !set("REFDESK_NO_DIALOG")
@@ -113,12 +133,41 @@ fn wanted(var: impl Fn(&str) -> Option<OsString>) -> bool {
 /// Show an error until it is dismissed. Never call this outside the window.
 pub fn show(message: &str) {
     if wanted(|name| std::env::var_os(name)) {
-        rfd::MessageDialog::new()
-            .set_level(rfd::MessageLevel::Error)
-            .set_title("Refdesk")
-            .set_description(message)
-            .show();
+        native(message);
     }
+}
+
+/// Run here and not through rfd, which knows only `zenity` for messages and
+/// does not say when it is missing. KDE brings `kdialog` instead.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn native(message: &str) {
+    let zenity = [
+        "--no-markup",
+        "--error",
+        "--title",
+        "Refdesk",
+        "--text",
+        message,
+    ];
+    let kdialog = ["--title", "Refdesk", "--error", message];
+    for (program, args) in [("zenity", &zenity[..]), ("kdialog", &kdialog[..])] {
+        if std::process::Command::new(program)
+            .args(args)
+            .status()
+            .is_ok()
+        {
+            return;
+        }
+    }
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn native(message: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Refdesk")
+        .set_description(message)
+        .show();
 }
 
 #[cfg(test)]

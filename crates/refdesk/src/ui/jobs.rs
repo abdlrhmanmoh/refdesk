@@ -1,0 +1,262 @@
+//! What the window must not do itself. Dialogs and file work run on threads of
+//! their own, which wake the window when they are done.
+
+use crate::{convert::LeftOut, dialog, host::Wake};
+use anyhow::Result;
+use refdesk_core::{Item, Pt, document::Document};
+use refdesk_engine::{archive, archive::Storage, assets, board::Board, platform};
+use std::{
+    future::Future,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    pin::{Pin, pin},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
+    task::{Context, Poll, Waker},
+    thread,
+};
+
+/// The answer of a thread that is at work.
+pub struct Task<T>(mpsc::Receiver<T>);
+
+impl<T: Send + 'static> Task<T> {
+    pub fn start(wake: &Arc<Wake>, work: impl FnOnce() -> T + Send + 'static) -> Self {
+        /// Also wakes the window when the work panicked.
+        struct Done(Arc<Wake>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.now();
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let done = Done(wake.clone());
+        thread::spawn(move || {
+            let _done = done;
+            // Nobody is left to tell when the window has given up on it.
+            let _ = tx.send(work());
+        });
+        Self(rx)
+    }
+
+    /// `None` while still at work, `Some(None)` when the thread died.
+    pub fn poll(&self) -> Option<Option<T>> {
+        match self.0.try_recv() {
+            Ok(done) => Some(Some(done)),
+            Err(mpsc::TryRecvError::Disconnected) => Some(None),
+            Err(mpsc::TryRecvError::Empty) => None,
+        }
+    }
+}
+
+/// The files a dialog ends with; none when the person cancels it.
+pub type Picking = Pin<Box<dyn Future<Output = Vec<PathBuf>> + Send>>;
+
+/// What to ask the person for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pick {
+    /// A board to open.
+    Board,
+    /// Files to add to the board.
+    Files,
+    /// Where to save a copy.
+    Copy { folder: PathBuf, name: String },
+}
+
+/// The system's dialog. It is made here, on the window's thread, as some
+/// systems require, and waited for elsewhere.
+pub fn system_dialog(pick: Pick) -> Picking {
+    assert!(!cfg!(test), "tests must not open dialogs");
+    match pick {
+        Pick::Board => {
+            let dialog = rfd::AsyncFileDialog::new()
+                .add_filter("Boards", &["refdesk", "pur"])
+                .pick_file();
+            Box::pin(async move {
+                dialog
+                    .await
+                    .map(|f| f.path().to_owned())
+                    .into_iter()
+                    .collect()
+            })
+        }
+        Pick::Files => {
+            let dialog = rfd::AsyncFileDialog::new()
+                .add_filter(
+                    "Pictures",
+                    &[
+                        "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "tif", "tiff", "ico",
+                        "zip",
+                    ],
+                )
+                .add_filter("All files", &["*"])
+                .pick_files();
+            Box::pin(async move {
+                let files = dialog.await.unwrap_or_default();
+                files.iter().map(|f| f.path().to_owned()).collect()
+            })
+        }
+        Pick::Copy { folder, name } => {
+            let dialog = rfd::AsyncFileDialog::new()
+                .add_filter("Refdesk board", &["refdesk"])
+                .set_directory(folder)
+                .set_file_name(name)
+                .save_file();
+            Box::pin(async move {
+                dialog
+                    .await
+                    .map(|f| f.path().to_owned())
+                    .into_iter()
+                    .collect()
+            })
+        }
+    }
+}
+
+/// Wait for a future on this thread, which has nothing else to do.
+pub fn block_on<F: Future>(future: F) -> F::Output {
+    struct Unpark(thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let mut future = pin!(future);
+    let waker = Waker::from(Arc::new(Unpark(thread::current())));
+    let mut context = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(done) = future.as_mut().poll(&mut context) {
+            return done;
+        }
+        thread::park();
+    }
+}
+
+/// How a board is opened; tests put a gate in front.
+pub type Opener = Arc<dyn Fn(&Path) -> Result<(Board, LeftOut)> + Send + Sync>;
+/// How one file is read into a board's storage; tests put a gate in front.
+pub type Importer = Arc<dyn Fn(&Storage, &Path) -> Result<Vec<Item>> + Send + Sync>;
+
+pub enum Opened {
+    /// The board chosen is the one on screen.
+    Already,
+    /// The board, saving in the background, and what a conversion left out.
+    Ready(Box<Board>, Option<String>),
+    /// What to tell the person.
+    Failed(String),
+}
+
+/// Open or convert the board at `path`; `current` is the one on screen, whose
+/// lock this window already holds.
+pub fn open(path: &Path, current: &Path, opener: &Opener) -> Opened {
+    if platform::canonical(path).is_ok_and(|p| p == current) {
+        return Opened::Already;
+    }
+    let opened = opener(path).and_then(|(mut board, left)| {
+        board.background_saves()?;
+        Ok((board, left.sentence()))
+    });
+    match opened {
+        Ok((board, left)) => Opened::Ready(Box::new(board), left),
+        Err(e) => Opened::Failed(dialog::open_message(path, &e)),
+    }
+}
+
+/// What a batch of files came to.
+pub struct Added {
+    pub items: Vec<Item>,
+    /// File names, each with why it could not be added.
+    pub failed: Vec<String>,
+}
+
+/// Files being read for one board, away from the window.
+pub struct Adding {
+    pub total: usize,
+    pub done: Arc<AtomicUsize>,
+    /// Set when the items are no longer wanted.
+    pub cancel: Arc<AtomicBool>,
+    pub storage: Storage,
+    /// Where on the board they go.
+    pub at: Pt,
+    pub task: Task<Added>,
+    /// Read, and waiting for a drag to end.
+    pub ready: Option<Added>,
+}
+
+impl Adding {
+    pub fn start(
+        wake: &Arc<Wake>,
+        importer: Importer,
+        storage: Storage,
+        paths: Vec<PathBuf>,
+        at: Pt,
+    ) -> Self {
+        let total = paths.len();
+        let done = Arc::new(AtomicUsize::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (count, unwanted, files) = (done.clone(), cancel.clone(), storage.clone());
+        let progress = wake.clone();
+        let task = Task::start(wake, move || {
+            let mut added = Added {
+                items: Vec::new(),
+                failed: Vec::new(),
+            };
+            for path in &paths {
+                if unwanted.load(Ordering::SeqCst) {
+                    break;
+                }
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                let name = name.to_string_lossy();
+                // Files are untrusted; a decoder that panics costs one file.
+                match catch_unwind(AssertUnwindSafe(|| importer(&files, path))) {
+                    Ok(Ok(items)) => added.items.extend(items),
+                    Ok(Err(e)) => added.failed.push(format!("{name} ({e:#})")),
+                    Err(_) => added.failed.push(format!("{name} (it could not be read)")),
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+                progress.now();
+            }
+            if unwanted.load(Ordering::SeqCst) {
+                assets::discard(&files, &added.items);
+                added.items.clear();
+            }
+            added
+        });
+        Self {
+            total,
+            done,
+            cancel,
+            storage,
+            at,
+            task,
+            ready: None,
+        }
+    }
+
+    /// Such as "Adding 3 of 12".
+    pub fn progress(&self) -> String {
+        let at = (self.done.load(Ordering::SeqCst) + 1).min(self.total);
+        format!("Adding {at} of {}", self.total)
+    }
+}
+
+/// Write the board as it was to a new `.refdesk` file and return its path.
+pub fn save_copy(storage: Storage, doc: Document, mut path: PathBuf) -> Result<PathBuf, String> {
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("refdesk"))
+    {
+        path.as_mut_os_string().push(".refdesk");
+    }
+    let shown = path.display();
+    if path.try_exists().is_ok_and(|there| there) {
+        return Err(format!(
+            "{shown} already exists. Refdesk never overwrites a file: choose another name."
+        ));
+    }
+    archive::create(&path, &Board::from_document(storage, doc))
+        .map_err(|e| format!("Could not save a copy to {shown}: {e:#}"))?;
+    Ok(path)
+}

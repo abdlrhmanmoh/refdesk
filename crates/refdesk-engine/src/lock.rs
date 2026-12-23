@@ -70,10 +70,14 @@ pub fn project(path: &Path) -> Result<Lock> {
     let cannot = || format!("Cannot open project lock {}", sidecar.display());
     let file = open(&sidecar).with_context(cannot)?;
     match file.try_lock() {
-        Ok(()) => Ok(Lock {
-            target,
-            _file: Arc::new(file),
-        }),
+        Ok(()) => {
+            // Nobody else is saving this board now.
+            platform::remove_leftovers(&target);
+            Ok(Lock {
+                target,
+                _file: Arc::new(file),
+            })
+        }
         Err(TryLockError::WouldBlock) => Err(anyhow!(
             "Project is already open or locked: {}. Close the Refdesk window or MCP session that has it first.",
             target.display()

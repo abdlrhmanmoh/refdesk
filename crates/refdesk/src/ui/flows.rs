@@ -1,0 +1,662 @@
+//! What the window does while disk work is under way, and when it fails. Work
+//! is held back by gates and waited for by its result, never by the clock.
+
+use super::tests::{app, board};
+use super::*;
+use egui::{ViewportCommand, ViewportEvent, ViewportId, pos2};
+use egui_kittest::{Harness, kittest::Queryable};
+use refdesk_core::Shape;
+use refdesk_mcp::{Agent, Host, Stop};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    sync::{atomic::AtomicUsize, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+type Window = Harness<'static, BoardApp>;
+
+/// Long enough that only a hang gets there.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+struct Open {
+    h: Window,
+    dir: tempfile::TempDir,
+    /// Every command the window has sent.
+    sent: Vec<ViewportCommand>,
+}
+
+impl Open {
+    fn new() -> Self {
+        let (board, dir) = board();
+        Self::of(board, dir)
+    }
+
+    fn of(board: Board, dir: tempfile::TempDir) -> Self {
+        let socket = dir.path().join("live.sock");
+        Self {
+            h: app(board, &socket),
+            dir,
+            sent: Vec::new(),
+        }
+    }
+
+    fn step(&mut self) {
+        self.h.step();
+        let root = &self.h.output().viewport_output[&ViewportId::ROOT];
+        self.sent.extend(root.commands.iter().cloned());
+    }
+
+    /// Run frames until `done`.
+    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let limit = Instant::now() + PATIENCE;
+        loop {
+            self.step();
+            if done(self) {
+                return;
+            }
+            assert!(Instant::now() < limit, "never happened: {what}");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn shows(&self, part: &str) -> bool {
+        self.h.query_all_by_label_contains(part).next().is_some()
+    }
+
+    fn click(&mut self, label: &str) {
+        // A window that has just appeared is still finding its place.
+        self.h.run();
+        self.h.get_by_label(label).click();
+        self.step();
+        self.step();
+    }
+
+    fn press(&mut self, key: egui::Key) {
+        self.h.key_press(key);
+        self.step();
+    }
+
+    /// Delete item `id` as the person does.
+    fn delete(&mut self, id: u64) {
+        lock(&self.h.state().board).selection = vec![id];
+        self.press(egui::Key::Delete);
+    }
+
+    fn ask_to_close(&mut self) {
+        let root = self.h.input_mut().viewports.get_mut(&ViewportId::ROOT);
+        root.unwrap().events.push(ViewportEvent::Close);
+        self.sent.clear();
+        self.step();
+    }
+
+    fn told_to_close(&self) -> bool {
+        self.sent.contains(&ViewportCommand::Close)
+    }
+
+    fn held_open(&self) -> bool {
+        self.sent.contains(&ViewportCommand::CancelClose)
+    }
+
+    /// Items in `board.json` on disk.
+    fn on_disk(&self) -> usize {
+        items_in(&self.dir.path().join("board.json"))
+    }
+
+    fn settled(&mut self) {
+        self.until("the save", |w| !lock(&w.h.state().board).save_pending());
+    }
+
+    /// Hold the save thread until the sender is used.
+    fn stall_saves(&self) -> mpsc::Sender<()> {
+        let (go, wait) = mpsc::channel::<()>();
+        lock(&self.h.state().board).after_save(move |_| {
+            let _ = wait.recv_timeout(PATIENCE);
+        });
+        go
+    }
+
+    /// Another program replaces `board.json`; the returned call puts ours back.
+    fn change_outside(&self) -> impl FnOnce() + use<> {
+        let file = self.dir.path().join("board.json");
+        let kept = self.dir.path().join("kept.json");
+        fs::rename(&file, &kept).unwrap();
+        fs::write(&file, b"someone else's").unwrap();
+        move || fs::rename(kept, file).unwrap()
+    }
+
+    /// The next dialog answers with `path`.
+    fn choose_file(&mut self, path: PathBuf) {
+        self.h.state_mut().pick = Box::new(move |_| {
+            let path = path.clone();
+            Box::pin(async move { vec![path] })
+        });
+    }
+}
+
+fn items_in(file: &Path) -> usize {
+    let doc: Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    doc["items"].as_array().unwrap().len()
+}
+
+#[test]
+fn frames_run_while_a_save_is_held_and_the_edit_reaches_disk_after() {
+    let mut w = Open::new();
+    let go = w.stall_saves();
+    w.delete(1);
+    for _ in 0..5 {
+        w.step();
+    }
+    w.delete(2);
+    assert_eq!(lock(&w.h.state().board).doc.items.len(), 1);
+    assert_eq!(w.on_disk(), 3);
+    go.send(()).unwrap();
+    w.settled();
+    assert_eq!(w.on_disk(), 1);
+    assert_eq!(w.h.state().failed, None);
+}
+
+#[test]
+fn a_failed_save_stays_until_one_succeeds() {
+    let mut w = Open::new();
+    let put_back = w.change_outside();
+    w.delete(1);
+    w.until("the failure", |w| w.shows("Not saved:"));
+    assert!(w.shows("another program changed"));
+    // Still there after trying again, which fails the same way.
+    w.click("Try again");
+    w.settled();
+    w.step();
+    assert!(w.shows("Not saved:"));
+    // An edit goes on being made and does not hide it.
+    w.delete(2);
+    w.settled();
+    w.step();
+    assert!(w.shows("Not saved:"));
+
+    // The copy has everything and replaces nothing.
+    let taken = w.dir.path().join("taken.refdesk");
+    fs::write(&taken, b"mine").unwrap();
+    w.choose_file(taken.clone());
+    w.click("Save a copy…");
+    w.until("the refusal", |w| w.shows("already exists"));
+    assert_eq!(fs::read(&taken).unwrap(), b"mine");
+    let copy = w.dir.path().join("rescued");
+    w.choose_file(copy.clone());
+    w.click("Save a copy…");
+    w.until("the copy", |w| w.shows("A copy with these changes is at"));
+    let copy = copy.with_extension("refdesk");
+    assert_eq!(Board::open_read_only(&copy).unwrap().doc.items.len(), 1);
+    assert!(w.shows("Not saved:"), "the board itself is still not saved");
+
+    put_back();
+    w.click("Try again");
+    w.until("the success", |w| !w.shows("Not saved:"));
+    assert_eq!(w.on_disk(), 1);
+}
+
+#[test]
+fn closing_waits_for_the_save() {
+    let mut w = Open::new();
+    let go = w.stall_saves();
+    w.delete(1);
+    w.ask_to_close();
+    assert!(w.held_open() && !w.told_to_close());
+    for _ in 0..5 {
+        w.step();
+    }
+    assert!(w.shows("Saving before closing"));
+    // Asking again does not get round it.
+    w.ask_to_close();
+    assert!(w.held_open() && !w.told_to_close());
+    go.send(()).unwrap();
+    w.until("the close", Open::told_to_close);
+    assert_eq!(w.on_disk(), 2);
+}
+
+#[test]
+fn closing_stops_on_a_failed_save() {
+    let mut w = Open::new();
+    let _ = w.change_outside();
+    w.delete(1);
+    w.ask_to_close();
+    assert!(w.held_open());
+    w.until("the question", |w| w.shows("Not saved:"));
+    assert!(!w.told_to_close());
+    w.click("Keep the window open");
+    w.h.run();
+    assert!(!w.shows("Close without saving"));
+    assert!(w.shows("Not saved:"), "the panel is still there");
+
+    w.ask_to_close();
+    w.settled();
+    w.step();
+    assert!(!w.told_to_close());
+    w.click("Close without saving");
+    assert!(w.told_to_close());
+    // And the window obeys its own request.
+    w.ask_to_close();
+    assert!(!w.held_open());
+}
+
+#[test]
+fn a_view_is_saved_on_close_and_not_when_a_pan_ends() {
+    let mut w = Open::new();
+    let file = w.dir.path().join("board.json");
+    let before = fs::read(&file).unwrap();
+    // Nothing done: nothing to wait for and nothing to write.
+    w.ask_to_close();
+    assert!(!w.held_open());
+    assert_eq!(fs::read(&file).unwrap(), before);
+    w.h.state_mut().may_close = false;
+    w.h.state().refuse.store(false, Ordering::SeqCst);
+
+    w.h.hover_at(pos2(30., 500.));
+    w.step();
+    w.h.drag_at(pos2(30., 500.));
+    w.h.hover_at(pos2(90., 500.));
+    w.h.drop_at(pos2(90., 500.));
+    w.step();
+    let center = lock(&w.h.state().board).doc.view.center;
+    assert_ne!(center, [0., 0.], "it was a pan");
+    assert!(!lock(&w.h.state().board).save_pending());
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    w.ask_to_close();
+    w.until("the close", Open::told_to_close);
+    let doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(doc["view"]["center"], json!(center));
+}
+
+/// A tool call by an AI of its own, on a thread of its own. An AI makes one
+/// call at a time, so calls that must overlap come from different ones.
+fn call(w: &Open, tool: &'static str, args: Value) -> mpsc::Receiver<Vec<String>> {
+    static AGENTS: AtomicUsize = AtomicUsize::new(0);
+    let id = format!("ai {}", AGENTS.fetch_add(1, Ordering::SeqCst));
+    let agent = Agent {
+        name: id.clone(),
+        id,
+    };
+    let host = w.h.state().host.clone();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let reply = match host.call(&agent, tool, args, &Stop::default()) {
+            Ok(reply) => reply.text,
+            Err(e) => vec![format!("error: {e}")],
+        };
+        let _ = tx.send(reply);
+    });
+    rx
+}
+
+fn answer(rx: &mpsc::Receiver<Vec<String>>) -> Vec<String> {
+    rx.recv_timeout(PATIENCE).expect("no answer")
+}
+
+fn count(w: &Open) -> u64 {
+    let read = answer(&call(w, "board_read", json!({"limit": 0})));
+    serde_json::from_str::<Value>(&read[0]).unwrap()["total"]
+        .as_u64()
+        .unwrap()
+}
+
+fn note_op() -> Value {
+    json!({"ops": [{"op": "note", "x": 0, "y": 0, "text": "from an AI"}]})
+}
+
+#[test]
+fn an_edit_over_mcp_answers_once_it_is_on_disk() {
+    let mut w = Open::new();
+    let go = w.stall_saves();
+    let edit = call(&w, "board_edit", note_op());
+    // The edit is on the board and reads go on while its save is held.
+    let limit = Instant::now() + PATIENCE;
+    while count(&w) != 4 {
+        assert!(Instant::now() < limit);
+        w.step();
+    }
+    assert_eq!(edit.try_recv(), Err(mpsc::TryRecvError::Empty));
+    assert_eq!(w.on_disk(), 3);
+    go.send(()).unwrap();
+    let reply = answer(&edit);
+    assert!(!reply[0].contains("saved"), "{reply:?}");
+    assert_eq!(w.on_disk(), 4);
+
+    let _ = w.change_outside();
+    let reply = answer(&call(&w, "board_edit", note_op()));
+    let first: Value = serde_json::from_str(&reply[0]).unwrap();
+    assert_eq!(first["saved"], false, "{reply:?}");
+    assert!(first["revision"].is_u64());
+    assert!(reply[1].contains("NOT saved"), "{reply:?}");
+    w.until("the person hears", |w| w.shows("Not saved:"));
+
+    // While the window is leaving, an edit would be lost.
+    w.ask_to_close();
+    w.settled();
+    let reply = answer(&call(&w, "board_edit", note_op()));
+    assert!(reply[0].contains("nothing was changed"), "{reply:?}");
+    assert_eq!(count(&w), 5);
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Err("read from its path".into())
+    }
+}
+
+/// Lets one held call through for each `send`, and all when dropped.
+fn gate() -> (mpsc::Sender<()>, impl Fn() + Send + Sync + 'static) {
+    let (go, wait) = mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    (go, move || {
+        let _ = lock(&wait).recv_timeout(PATIENCE);
+    })
+}
+
+impl Open {
+    /// Small pictures, and for a name ending in `.txt` something that is none.
+    fn files(&self, names: &[&str]) -> Vec<PathBuf> {
+        let write = |name: &&str| {
+            let path = self.dir.path().join(name);
+            if name.ends_with(".txt") {
+                fs::write(&path, "no picture").unwrap();
+            } else {
+                image::RgbaImage::new(8, 6).save(&path).unwrap();
+            }
+            path
+        };
+        names.iter().map(write).collect()
+    }
+
+    fn drop_files(&mut self, files: Vec<PathBuf>) {
+        let dropped = &mut self.h.input_mut().dropped_files;
+        for file in files {
+            dropped.push(Arc::new(Dropped(file)));
+        }
+        self.step();
+    }
+
+    fn hold_imports(&mut self) -> mpsc::Sender<()> {
+        let (go, held) = gate();
+        self.h.state_mut().importer = Arc::new(move |storage, path| {
+            held();
+            assets::import(storage, path, None)
+        });
+        go
+    }
+
+    fn items(&self) -> usize {
+        lock(&self.h.state().board).doc.items.len()
+    }
+
+    fn root(&self) -> PathBuf {
+        lock(&self.h.state().board).root.clone()
+    }
+
+    fn idle(&mut self) {
+        self.until("the files", |w| {
+            let app = w.h.state();
+            app.adding.is_none() && app.queued.is_empty()
+        });
+        self.settled();
+    }
+
+    /// Stored pictures of the first board.
+    fn stored(&self) -> usize {
+        fs::read_dir(self.dir.path().join("images"))
+            .unwrap()
+            .count()
+    }
+}
+
+/// An empty folder board to switch to.
+fn other() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    Board::open(dir.path().to_owned()).unwrap().save().unwrap();
+    dir
+}
+
+#[test]
+fn a_batch_is_read_away_from_the_window_and_added_as_one_step() {
+    let mut w = Open::new();
+    let go = w.hold_imports();
+    let files = w.files(&["a.png", "bad.txt", "c.png"]);
+    w.drop_files(files);
+    for _ in 0..5 {
+        w.step();
+    }
+    assert!(w.shows("Adding 1 of 3…"));
+    assert_eq!(w.items(), 3);
+    // Reads of the board go on meanwhile.
+    assert_eq!(count(&w), 3);
+    go.send(()).unwrap();
+    w.until("progress", |w| w.shows("Adding 2 of 3…"));
+    // A second batch waits its turn.
+    let more = w.files(&["d.png"]);
+    w.drop_files(more);
+    w.step();
+    assert!(w.shows("then 1 more…"));
+    drop(go);
+    w.idle();
+    assert_eq!(w.items(), 6);
+    assert_eq!(w.on_disk(), 6);
+    assert!(w.shows("Not added: bad.txt (Refdesk cannot open this kind of file)"));
+    let undo = |w: &mut Open| {
+        lock(&w.h.state().board).history(false).unwrap();
+        w.items()
+    };
+    assert_eq!(undo(&mut w), 5, "the second batch");
+    assert_eq!(undo(&mut w), 3, "the whole first batch at once");
+    w.click("Dismiss");
+    w.h.run();
+    assert!(!w.shows("Not added"));
+}
+
+#[test]
+fn another_board_takes_nothing_that_was_meant_for_this_one() {
+    let mut w = Open::new();
+    let next = other();
+    let go = w.hold_imports();
+    let first = w.files(&["a.png", "b.png"]);
+    w.drop_files(first);
+    let second = w.files(&["c.png"]);
+    w.drop_files(second);
+    go.send(()).unwrap();
+    w.until("the first file", |w| w.shows("Adding 2 of 2"));
+    assert_eq!(w.stored(), 1, "staged");
+
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the other board", |w| {
+        w.root().ends_with(next.path().file_name().unwrap())
+    });
+    drop(go);
+    w.idle();
+    assert_eq!(w.items(), 0);
+    assert_eq!(w.stored(), 0, "staged files are gone");
+    assert_eq!(w.on_disk(), 3);
+    w.step();
+    assert!(w.shows("2 files were not added: another board was opened"));
+    assert!(w.shows("1 file was not added: another board was opened"));
+}
+
+#[test]
+fn a_batch_waits_for_a_drag_to_end() {
+    let mut w = Open::new();
+    let go = w.hold_imports();
+    let files = w.files(&["a.png"]);
+    w.drop_files(files);
+    lock(&w.h.state().board).begin();
+    drop(go);
+    w.until("the file to be read", |w| {
+        w.h.state()
+            .adding
+            .as_ref()
+            .is_some_and(|a| a.ready.is_some())
+    });
+    w.step();
+    assert_eq!(w.items(), 3);
+    lock(&w.h.state().board).cancel();
+    w.idle();
+    assert_eq!(w.items(), 4);
+}
+
+#[test]
+fn add_images_takes_what_the_dialog_gives() {
+    let mut w = Open::new();
+    let file = w.files(&["a.png"]).remove(0);
+    w.choose_file(file);
+    w.click("Add images…");
+    w.until("the picture", |w| w.items() == 4);
+}
+
+#[test]
+fn closing_waits_for_files_on_the_way_or_leaves_them_out() {
+    let mut w = Open::new();
+    let go = w.hold_imports();
+    let files = w.files(&["a.png"]);
+    w.drop_files(files);
+    w.ask_to_close();
+    assert!(w.held_open());
+    w.step();
+    assert!(w.shows("Adding 1 of 1 before closing…"));
+    drop(go);
+    w.until("the close", Open::told_to_close);
+    assert_eq!(w.on_disk(), 4);
+
+    let mut w = Open::new();
+    let go = w.hold_imports();
+    let files = w.files(&["a.png"]);
+    w.drop_files(files);
+    w.ask_to_close();
+    w.click("Don’t add them");
+    drop(go);
+    w.until("the close", Open::told_to_close);
+    assert_eq!((w.items(), w.stored()), (3, 0));
+}
+
+#[test]
+fn a_window_that_could_not_add_something_while_closing_stays() {
+    let mut w = Open::new();
+    let go = w.hold_imports();
+    let files = w.files(&["bad.txt"]);
+    w.drop_files(files);
+    w.ask_to_close();
+    drop(go);
+    w.idle();
+    w.step();
+    assert!(!w.told_to_close());
+    assert!(w.shows("Not added: bad.txt"));
+    assert!(!w.shows("before closing"));
+}
+
+#[test]
+fn opening_happens_away_from_the_window() {
+    let mut w = Open::new();
+    let next = other();
+    let (go, held) = gate();
+    w.h.state_mut().opener = Arc::new(move |path| {
+        held();
+        let (board, mut left) = crate::open_board_reporting(path)?;
+        left.drawings = 2;
+        Ok((board, left))
+    });
+    w.choose_file(next.path().to_owned());
+    w.click("Open…");
+    w.until("the dialog", |w| w.h.state().opening.is_some());
+    w.step();
+    assert!(w.shows("Opening "));
+    w.delete(1);
+    assert_eq!(w.items(), 2, "the board on screen still works");
+    // Not a second one meanwhile.
+    w.h.state_mut().open(w.dir.path().join("elsewhere"));
+    drop(go);
+    w.until("the other board", |w| w.items() == 0);
+    assert_eq!(w.on_disk(), 2, "the board left behind is on disk");
+    w.step();
+    assert!(w.shows("Left out of the PureRef board: 2 drawings"));
+    // It saves in the background like the first.
+    let go = w.stall_saves();
+    let reply = call(&w, "board_edit", note_op());
+    w.until("the edit", |w| w.items() == 1);
+    assert_eq!(items_in(&next.path().join("board.json")), 0);
+    drop(go);
+    answer(&reply);
+    assert_eq!(items_in(&next.path().join("board.json")), 1);
+}
+
+#[test]
+fn a_board_that_cannot_be_opened_says_why() {
+    let mut w = Open::new();
+    let bad = w.dir.path().join("bad.refdesk");
+    fs::write(&bad, "not a board").unwrap();
+    w.h.state_mut().open(bad);
+    w.until("the answer", |w| w.shows("bad.refdesk is damaged"));
+    assert_eq!(w.items(), 3);
+}
+
+#[test]
+fn a_board_that_cannot_be_saved_is_not_left_without_asking() {
+    let mut w = Open::new();
+    let next = other();
+    let _ = w.change_outside();
+    w.delete(1);
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the question", |w| w.shows("Open without saving"));
+    assert_eq!(w.items(), 2);
+    w.click("Stay on this board");
+    w.h.run();
+    assert!(!w.shows("Open without saving"));
+    assert_eq!(w.items(), 2);
+
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the question", |w| {
+        w.h.state().leaving.is_some() && !lock(&w.h.state().board).save_pending()
+    });
+    w.click("Open without saving");
+    assert_eq!(w.items(), 0);
+    w.h.run();
+    assert!(!w.shows("Not saved:"));
+}
+
+#[test]
+fn a_damaged_board_says_where_the_original_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("board.json");
+    drop(board_in(dir.path()));
+    let mut doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let items = doc["items"].as_array_mut().unwrap();
+    items.push(json!({"id": 9, "kind": "hologram"}));
+    fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let original = fs::read(&file).unwrap();
+
+    let mut w = Open::of(Board::open(dir.path().to_owned()).unwrap(), dir);
+    assert!(w.shows("1 damaged item in "));
+    assert!(w.shows("The file is unchanged so far"));
+    w.delete(1);
+    w.until("the copy", |w| w.shows("The original is kept at "));
+    let copy = w.dir.path().join("board (damaged copy).json");
+    assert_eq!(fs::read(copy).unwrap(), original);
+}
+
+fn board_in(dir: &Path) -> Board {
+    let mut board = Board::open(dir.to_owned()).unwrap();
+    let note = Shape::Note {
+        text: "a".into(),
+        min_height: None,
+    };
+    let note = Item::new(1, note, [0., 0., 100., 50.], "#ffe4a1", 16.);
+    board
+        .change(|items| {
+            items.push(note);
+            Ok(())
+        })
+        .unwrap();
+    board
+}

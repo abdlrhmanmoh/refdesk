@@ -171,8 +171,7 @@ impl Storage {
         fs::create_dir_all(path.parent().context("invalid staging path")?)?;
         let mut out = platform::temp_beside(&path)?;
         out.write_all(png)?;
-        out.persist(path)?;
-        Ok(())
+        platform::persist(out, &path)
     }
 
     fn staged_poster(&self, id: u64) -> Option<Vec<u8>> {
@@ -379,7 +378,7 @@ pub fn create(path: &Path, src: &Board) -> Result<()> {
         doc.revision,
     )?;
     Index::parse(out.reopen()?)?;
-    out.persist_noclobber(path)?;
+    platform::persist_new(out, path)?;
     platform::sync_parent(path);
     Ok(())
 }
@@ -436,8 +435,6 @@ impl Package {
         Ok(())
     }
     fn publish(&self, old: &Arc<Index>, out: NamedTempFile) -> Result<bool> {
-        out.as_file()
-            .set_permissions(fs::metadata(&self.path)?.permissions())?;
         let next = Index::parse(out.reopen()?)?;
         let mut current = self.current.lock().unwrap();
         if !Arc::ptr_eq(old, &current) {

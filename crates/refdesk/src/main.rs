@@ -1,5 +1,6 @@
 mod convert;
 mod dialog;
+mod failed;
 mod host;
 mod ui;
 
@@ -9,6 +10,7 @@ use refdesk_core::Assets;
 use refdesk_engine::{archive, assets, board::Board, data_dir, lock};
 use serde_json::{Value, json};
 use std::{
+    ffi::OsString,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -201,20 +203,71 @@ fn holds_pur(path: &Path) -> Result<bool> {
     Ok(refdesk_pur::is_pur(&header))
 }
 
-/// The window. What keeps it from appearing is also said in a dialog, for
-/// someone who started it from an icon and sees no terminal.
+/// The window. What keeps the board out of it is also said on stderr, in
+/// `error.log` and on screen, for someone who started it from an icon and sees
+/// no terminal.
 fn run_window(path: Option<PathBuf>) -> Result<()> {
-    if let Err((message, error)) = window(path) {
-        // Printed first: the dialog stays until it is dismissed.
-        eprintln!("Error: {error:?}");
-        dialog::show(&message);
-        std::process::exit(1);
+    let env = |name: &str| std::env::var_os(name);
+    let x11 = prefer_x11(env, x11_answers);
+    match board_window(path) {
+        Ok((make, title)) => {
+            if let Err(e) = native_window(title, x11, make) {
+                let message = dialog::window_message(&e);
+                // Printed first: the dialog stays until it is dismissed.
+                dialog::report(&data_dir(), &message, &anyhow::anyhow!("{e}"));
+                if x11 {
+                    eprintln!("REFDESK_WAYLAND=1 tries native Wayland instead of X11.");
+                }
+                dialog::show(&message);
+                std::process::exit(1);
+            }
+        }
+        Err((message, error)) => {
+            dialog::report(&data_dir(), &message, &error);
+            if !(dialog::wanted(env) && explain(x11, &message)) {
+                std::process::exit(1);
+            }
+        }
     }
     Ok(())
 }
 
-/// Returns what to tell the person along with the error.
-fn window(path: Option<PathBuf>) -> Result<(), (String, anyhow::Error)> {
+/// Our own window for why the board cannot be opened. True when another board
+/// was opened from it.
+fn explain(x11: bool, message: &str) -> bool {
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let done = opened.clone();
+    let pick = || {
+        rfd::FileDialog::new()
+            .add_filter("Boards", &["refdesk", "pur"])
+            .pick_file()
+    };
+    let open = move |path: &Path| match board_window(Some(path.to_owned())) {
+        Ok((make, title)) => {
+            done.set(true);
+            Ok((make(), title))
+        }
+        Err((message, error)) => {
+            dialog::report(&data_dir(), &message, &error);
+            Err(message)
+        }
+    };
+    let app = failed::Failed::new(message.to_owned(), pick, open);
+    if let Err(e) = native_window("Refdesk".into(), x11, Box::new(|| Box::new(app))) {
+        // No window of ours either: the system's dialog is what is left.
+        eprintln!("Error: {e}");
+        dialog::show(message);
+    }
+    opened.get()
+}
+
+/// Makes a window's content. Called once the window is there, as the board
+/// window takes over the live socket.
+type MakeApp = Box<dyn FnOnce() -> Box<dyn eframe::App>>;
+
+/// The window of the board at `path`, or of the shared board, with its title.
+/// An error comes with what to tell the person.
+fn board_window(path: Option<PathBuf>) -> Result<(MakeApp, String), (String, anyhow::Error)> {
     let path = match path {
         Some(p) => p,
         None => {
@@ -227,28 +280,99 @@ fn window(path: Option<PathBuf>) -> Result<(), (String, anyhow::Error)> {
             shared
         }
     };
-    // ponytail: what a conversion left out is only on stderr until the window
-    // takes a notice (`LeftOut::sentence`).
-    let (board, _left_out) =
+    let (board, left_out) =
         open_board_reporting(&path).map_err(|e| (dialog::open_message(&path, &e), e))?;
-    // Held while the window, and so its socket, is there.
-    let _window = lock::window(&data_dir());
     let title = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "Refdesk".into());
+    // Kept until the process ends: as long as the window and its socket.
+    std::mem::forget(lock::window(&data_dir()));
+    let make: MakeApp =
+        Box::new(move || Box::new(ui::BoardApp::with_notice(board, left_out.sentence())));
+    Ok((make, format!("Refdesk — {title}")))
+}
+
+/// The desktop entry's name: Wayland takes the icon and window rules from it,
+/// and on X11 it is the window class.
+const APP_ID: &str = "io.refdesk.Refdesk";
+const ICON: &[u8] = include_bytes!("../../../assets/io.refdesk.Refdesk.png");
+
+fn native_window(title: String, x11: bool, make: MakeApp) -> Result<(), eframe::Error> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_app_id(APP_ID)
+        .with_inner_size([1280., 800.])
+        // Small enough to sit beside a painting program.
+        .with_min_inner_size([360., 240.]);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(ICON) {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(format!("Refdesk — {title}"))
-            .with_inner_size([1280., 800.]),
+        viewport,
+        event_loop_builder: force_x11(x11),
         ..Default::default()
     };
-    eframe::run_native(
-        "Refdesk",
-        options,
-        Box::new(move |_cc| Ok(Box::new(ui::BoardApp::new(board)))),
-    )
-    .map_err(|e| (dialog::window_message(&e), anyhow::anyhow!("{e}")))
+    eframe::run_native("Refdesk", options, Box::new(move |_cc| Ok(make())))
+}
+
+/// Whether to take X11 (XWayland) although winit would take Wayland, where it
+/// cannot receive dropped files. `REFDESK_WAYLAND=1` keeps native Wayland.
+fn prefer_x11(var: impl Fn(&str) -> Option<OsString>, x11_answers: impl FnOnce() -> bool) -> bool {
+    let set = |name| var(name).is_some_and(|v| !v.is_empty());
+    // With only one of the two there, winit takes that one by itself.
+    (set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET"))
+        && set("DISPLAY")
+        && !set("REFDESK_WAYLAND")
+        && x11_answers()
+}
+
+/// Whether winit's X11 backend can start. It has to be found out beforehand:
+/// the event loop cannot be made a second time after a failure.
+#[cfg(target_os = "linux")]
+fn x11_answers() -> bool {
+    use x11_dl::{xcursor::Xcursor, xinput2::XInput2, xlib::Xlib, xlib_xcb::Xlib_xcb};
+    let Ok(xlib) = Xlib::open() else {
+        return false;
+    };
+    // SAFETY: the calls Xlib documents, on the display they return. winit does
+    // the same later and needs threads to be set up first.
+    let connected = unsafe {
+        (xlib.XInitThreads)();
+        let display = (xlib.XOpenDisplay)(std::ptr::null());
+        if !display.is_null() {
+            (xlib.XCloseDisplay)(display);
+        }
+        !display.is_null()
+    };
+    // The rest of what winit loads for X11; it panics without the last one.
+    connected
+        && Xcursor::open().is_ok()
+        && Xlib_xcb::open().is_ok()
+        && XInput2::open().is_ok()
+        && xkbcommon_dl::x11::xkbcommon_x11_option().is_some()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x11_answers() -> bool {
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn force_x11(x11: bool) -> Option<eframe::EventLoopBuilderHook> {
+    use winit::platform::x11::EventLoopBuilderExtX11;
+    x11.then(|| {
+        Box::new(
+            |builder: &mut winit::event_loop::EventLoopBuilder<eframe::UserEvent>| {
+                builder.with_x11();
+            },
+        ) as eframe::EventLoopBuilderHook
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn force_x11(_: bool) -> Option<eframe::EventLoopBuilderHook> {
+    None
 }
 
 fn unpack(src: &Path, dst: &Path) -> Result<()> {
@@ -450,6 +574,33 @@ mod tests {
             .unwrap()
             .parse()
             .unwrap()
+    }
+
+    #[test]
+    fn x11_is_taken_on_wayland_only_when_it_answers_and_nobody_says_no() {
+        let with = |names: &[&str], answers: bool| {
+            let var = |name: &str| names.contains(&name).then(|| "1".into());
+            prefer_x11(var, || answers)
+        };
+        for wayland in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"] {
+            assert!(with(&[wayland, "DISPLAY"], true));
+            // A DISPLAY that no server answers leaves winit on Wayland.
+            assert!(!with(&[wayland, "DISPLAY"], false));
+            assert!(!with(&[wayland, "DISPLAY", "REFDESK_WAYLAND"], true));
+        }
+        // Nothing to decide, and no server to ask.
+        let empty = |name: &str| (name != "DISPLAY").then(OsString::new);
+        assert!(!prefer_x11(empty, || panic!("asked")));
+        for one in [&["DISPLAY"][..], &["WAYLAND_DISPLAY"], &[]] {
+            let var = |name: &str| one.contains(&name).then(|| "1".into());
+            assert!(!prefer_x11(var, || panic!("asked")));
+        }
+    }
+
+    #[test]
+    fn the_window_icon_decodes() {
+        let icon = eframe::icon_data::from_png_bytes(ICON).unwrap();
+        assert_eq!([icon.width, icon.height], [128, 128]);
     }
 
     #[test]
