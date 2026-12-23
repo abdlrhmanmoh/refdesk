@@ -3,7 +3,8 @@
 //! what the board menu has too.
 
 use super::icons::{Icon, IconButton, swatch};
-use super::{Asked, BoardApp, Pick, lock, name_of, pin};
+use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin};
+use egui::accesskit::{HasPopup, Role};
 use egui::{Align, Color32, Layout, RichText, Ui};
 use refdesk_core::Shape;
 use refdesk_engine::{board::Board, platform};
@@ -117,6 +118,7 @@ impl BoardApp {
         let mut press = None;
         let width = ui.available_width();
         egui::Panel::top("toolbar").show(ui, |ui| {
+            part(ui, Role::Toolbar, "Tools");
             // As high as the pictures, so that all is on one line.
             ui.spacing_mut().interact_size.y = 28.;
             ui.horizontal(|ui| {
@@ -144,7 +146,8 @@ impl BoardApp {
                         true => egui::Button::new("Add images…"),
                         false => egui::Button::new("+"),
                     };
-                    if ui.add_enabled(free, add).on_hover_text(hint).clicked() {
+                    let add = ui.add_enabled(free, add).accessible_name("Add images…");
+                    if add.on_hover_text(hint).clicked() {
                         press = Some(Press::Command(Command::AddImages));
                     }
                     if width >= 620. {
@@ -273,8 +276,12 @@ impl BoardApp {
             ui.painter().line(points.to_vec(), (1.5, ink));
         }
         // The board's name does not say that there is a menu.
-        ui.ctx()
-            .accesskit_node_builder(menu.response.id, |node| node.set_label("Board menu"));
+        ui.ctx().accesskit_node_builder(menu.response.id, |node| {
+            node.set_label("Board menu");
+            node.set_description(name);
+            node.set_has_popup(HasPopup::Menu);
+            node.set_expanded(menu.inner.is_some());
+        });
     }
 
     fn press(&mut self, ctx: &egui::Context, press: Option<Press>) {
@@ -334,6 +341,7 @@ impl BoardApp {
         let mut press = None;
         let width = ui.available_width();
         egui::Panel::bottom("status").show(ui, |ui| {
+            part(ui, Role::Status, "Status");
             let said = lock(&self.say).clone();
             if let Some(error) = &self.error {
                 ui.colored_label(Color32::LIGHT_RED, error);
@@ -486,6 +494,7 @@ impl BoardApp {
             _ => size,
         };
         let button = ui.button(format!("{shown} px"));
+        let button = button.accessible_name(format!("Size: {shown} px"));
         if button.on_hover_text("Cycle size").clicked() {
             tools.weight = match size as i32 {
                 1 => 3.,
@@ -561,11 +570,15 @@ impl BoardApp {
         let Some(help) = self.help else {
             return;
         };
-        let shown = egui::Modal::new(egui::Id::unique("help")).show(ctx, |ui| {
+        let name = match help {
+            Help::Shortcuts => "Keyboard shortcuts",
+            Help::OnTop => "Always on top",
+        };
+        let shown = dialog("help", name).show(ctx, |ui| {
             let mut close = false;
             match help {
                 Help::Shortcuts => {
-                    ui.heading("Keyboard shortcuts");
+                    ui.heading(name);
                     ui.add_space(8.);
                     let height = ui.ctx().content_rect().height() - 140.;
                     egui::ScrollArea::vertical()
@@ -585,7 +598,7 @@ impl BoardApp {
                 }
                 Help::OnTop => {
                     ui.set_max_width(380.);
-                    ui.heading("Always on top");
+                    ui.heading(name);
                     ui.add_space(8.);
                     ui.label(pin::help());
                 }
@@ -613,6 +626,14 @@ impl BoardApp {
             _ => return None,
         })
     }
+}
+
+/// Tell screen readers what a part of the window is.
+fn part(ui: &Ui, role: Role, name: &str) {
+    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+        node.set_role(role);
+        node.set_label(name);
+    });
 }
 
 fn count(items: usize) -> String {
@@ -649,7 +670,7 @@ pub(super) struct OnTop {
 mod tests {
     use super::super::tests::{SETTLES, board};
     use super::*;
-    use egui::{Key, Modifiers, accesskit::Role, vec2};
+    use egui::{Key, Modifiers, vec2};
     use egui_kittest::{Harness, kittest::NodeT, kittest::Queryable};
 
     type Window = Harness<'static, BoardApp>;

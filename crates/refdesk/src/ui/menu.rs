@@ -83,6 +83,8 @@ impl BoardApp {
         let shown = egui::Area::new(egui::Id::unique("item_menu"))
             .fixed_pos(at)
             .order(egui::Order::Foreground)
+            .role(egui::accesskit::Role::Menu)
+            .accessible_name("Edit the selection")
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(200.);
@@ -100,6 +102,7 @@ impl BoardApp {
                         for (how, label, tip) in strip {
                             if ui
                                 .add_enabled(several, egui::Button::new(label))
+                                .accessible_name(tip)
                                 .on_hover_text(tip)
                                 .clicked()
                             {

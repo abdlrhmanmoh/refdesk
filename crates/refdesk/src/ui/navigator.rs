@@ -5,7 +5,7 @@
 //! The list follows the board, which an AI can change meanwhile. The choice is
 //! an identity, never a row number: what was chosen is acted on, or nothing is.
 
-use super::{BoardApp, EngineSource, lock};
+use super::{BoardApp, EngineSource, dialog, lock};
 use anyhow::{Result, ensure};
 use egui::{Id, Key, Modifiers, vec2};
 use refdesk_core::{Item, Shape, View, document::Navigation};
@@ -487,8 +487,7 @@ impl BoardApp {
             board.selection.len()
         };
         let mut action = None;
-        let shown = egui::Modal::new(Id::unique("navigator"))
-            .show(ctx, |ui| action = navigator.ui(ui, selected));
+        let shown = dialog("navigator", "Find").show(ctx, |ui| action = navigator.ui(ui, selected));
         if shown.should_close() {
             self.navigator = None;
             ctx.request_repaint();

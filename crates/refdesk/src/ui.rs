@@ -36,6 +36,8 @@ mod flows;
 mod icons;
 mod jobs;
 mod menu;
+#[cfg(test)]
+mod names;
 mod navigator;
 #[cfg(test)]
 mod notes;
@@ -371,6 +373,8 @@ impl BoardApp {
                 .char_limit(1000)
                 .desired_width(260.),
         );
+        // The hint is gone once something is typed.
+        let field = field.accessible_name("Message to the AI");
         let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if ui.button("Ask AI").clicked() || entered {
             self.desk.ask(&lock(&self.board), &self.ask);
@@ -857,13 +861,15 @@ impl BoardApp {
         let Some(leaving) = &self.leaving else {
             return;
         };
-        let (discard, stay, wait) = match leaving {
+        let (title, discard, stay, wait) = match leaving {
             Leaving::Close => (
+                "Closing",
                 "Close without saving",
                 "Keep the window open",
                 "before closing".to_owned(),
             ),
             Leaving::Open(board, _) => (
+                "Opening another board",
                 "Open without saving",
                 "Stay on this board",
                 format!("before opening {}", name_of(&board.root)),
@@ -878,7 +884,7 @@ impl BoardApp {
         let revision = board.doc.revision;
         drop(board);
         let mut choice = None;
-        egui::Modal::new(egui::Id::unique("leaving")).show(ctx, |ui| {
+        dialog("leaving", title).show(ctx, |ui| {
             ui.set_max_width(460.);
             match &self.failed {
                 Some(error) if !saving => {
@@ -1141,6 +1147,12 @@ fn shell_command(board: &mut Board, command: Command) -> anyhow::Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// A dialog over the window, with a name for screen readers.
+fn dialog(id: &'static str, name: &str) -> egui::Modal {
+    let id = egui::Id::unique(id);
+    egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(name))
 }
 
 fn ask_field() -> egui::Id {

@@ -566,6 +566,7 @@ impl BoardWidget {
             ));
         }
         let response = ui.allocate_response(rect.size(), egui::Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Board"));
 
         // As in GTK, the wheel does not zoom while a note is typed.
         if let Some(pos) = response.hover_pos()

@@ -177,3 +177,5 @@ The tool list names only what this build does; every word of it is paid for by e
 ## How the board is drawn
 
 The window uses `refdesk-canvas` (GPU, through wgpu). It decodes pictures on worker threads and streams them into textures within a 512 MiB budget. Exports, headless jobs, MCP pictures and stored previews use `refdesk-render` (CPU). The canvas draws notes as pictures made by `refdesk-render`. The two paths are meant to look the same; see the rules in [ARCHITECTURE.md](ARCHITECTURE.md#rules).
+
+The controls are told to screen readers through AccessKit, which does nothing until one asks. `crates/refdesk/src/ui/names.rs` checks that they have names. The items on the board are not named yet.
