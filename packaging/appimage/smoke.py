@@ -207,6 +207,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix='refdesk-') as root, chdir(root):
         home = Path(root, 'home')
         home.mkdir()
+        # The window lets nobody in until the person has said so.
+        settings = home / 'refdesk/settings.json'
+        settings.parent.mkdir()
+        settings.write_text('{"ai": true}')
         os.environ.update(HOME=str(home), REFDESK_HOME=str(home / 'refdesk'), TMPDIR=root)
         for name in ('XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME',
                      'REFDESK_NO_DIALOG'):

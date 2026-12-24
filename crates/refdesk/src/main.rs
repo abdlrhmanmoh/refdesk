@@ -5,6 +5,7 @@ mod failed;
 mod gate;
 mod host;
 mod left_out;
+mod settings;
 mod ui;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -36,7 +37,11 @@ fn main() -> Result<()> {
                 let socket = live_socket();
                 let stdin = io::BufReader::new(io::stdin());
                 let mut stdout = io::stdout();
-                refdesk_mcp::forward(&socket, None, stdin, &mut stdout).map_err(anyhow::Error::from)
+                let off = || {
+                    let on = settings::ai(&data_dir()) == Some(true);
+                    (!on).then(|| settings::AI_OFF.to_owned())
+                };
+                refdesk_mcp::forward(&socket, &off, stdin, &mut stdout).map_err(anyhow::Error::from)
             }
             Some("--headless") => headless_mcp(args),
             _ => bail!(MCP_USAGE),
@@ -94,7 +99,16 @@ refdesk board_history JSON      Undo or redo"
                 Some(s) => serde_json::from_str(&s)?,
                 None => json!({}),
             };
-            let reply = refdesk_mcp::call(&live_socket(), name, params)?;
+            let reply = refdesk_mcp::call(&live_socket(), name, params).map_err(|e| {
+                // They come in by the same door as the AIs.
+                match settings::ai(&data_dir()) {
+                    Some(true) => e,
+                    _ => e.context(
+                        "Commands for the open window need AI assistants switched on, under \
+                         Settings in the menu with the board's name",
+                    ),
+                }
+            })?;
             // Like the GTK CLI: a view answers with raw PNG bytes on stdout.
             if let Some(pic) = reply.pictures.first() {
                 io::stdout().lock().write_all(&pic.bytes)?;
@@ -134,6 +148,11 @@ fn headless_mcp(mut args: impl Iterator<Item = String>) -> Result<()> {
     };
     let stdin = io::BufReader::new(io::stdin());
     let mut stdout = io::stdout();
+    // To start this at all is a choice, so only a no counts here.
+    let host = host::Switched {
+        host,
+        off: || settings::ai(&data_dir()) == Some(false),
+    };
     let served = refdesk_mcp::serve(&host, stdin, &mut stdout);
     // Every edit already saved itself; this refreshes the stored preview.
     let board = board.lock().unwrap_or_else(|e| e.into_inner());

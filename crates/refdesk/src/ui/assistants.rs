@@ -2,10 +2,12 @@
 //! for one, and the dialog to connect one, keep them out or take back what they
 //! may read. Not a chat: an AI answers in its own app.
 
+use super::comments::Comments;
 use super::icons::{dot, lamp};
 use super::toolbar::Help;
 use super::{BoardApp, Notice, lock};
 use crate::company::{Doing, News, plainly, who, whom};
+use crate::settings;
 use egui::{Color32, Pos2, RichText, Ui, vec2};
 use refdesk_core::{CORAL, Pt};
 use refdesk_engine::platform;
@@ -173,9 +175,76 @@ impl BoardApp {
         }
     }
 
+    /// Whether AI assistants are switched on. Without them nothing in the window
+    /// speaks of any.
+    pub(super) fn ai(&self) -> bool {
+        self.server.is_some()
+    }
+
+    /// Open or close the only door for AIs.
+    pub(super) fn switch_ai(&mut self, on: bool) {
+        if on == self.ai() {
+            return;
+        }
+        self.company.switch(on);
+        if on {
+            let mut server = refdesk_mcp::Server::new(self.host.clone());
+            if let Err(e) = server.listen_socket(&self.socket) {
+                eprintln!("MCP socket: {e:#}");
+            }
+            self.server = Some(server);
+        } else {
+            // Nobody waits any more, so that the server ends at once.
+            self.desk.dismiss();
+            self.gate.forget();
+            self.company.forget();
+            self.ask = Ask::default();
+            self.comments = Comments::default();
+            self.server = None;
+        }
+    }
+
+    /// The one switch for all of it, which is remembered.
+    pub(super) fn ai_switch(&mut self, ui: &mut Ui) {
+        let mut on = self.ai();
+        let text = "Let AI assistants see and change my boards";
+        if ui.checkbox(&mut on, text).changed() {
+            self.switch_ai(on);
+            // The dialog about them goes with them.
+            self.help = Some(Help::Settings);
+            if let Some(home) = &self.files.home
+                && let Err(e) = settings::set_ai(home, on)
+            {
+                self.error = Some(format!("{e:#}"));
+            }
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// What the dialog with the settings shows.
+    pub(super) fn settings(&mut self, ui: &mut Ui) {
+        ui.set_width(400_f32.min(ui.ctx().content_rect().width() - 60.));
+        title(ui, "AI assistants");
+        self.ai_switch(ui);
+        if self.ai() {
+            ui.label(
+                "An AI app on this computer can look at your open board, draw on it and ask you \
+                 questions, once you have connected it.",
+            );
+            if ui.button("Connect an AI…").clicked() {
+                self.help = Some(Help::Assistants);
+            }
+        } else {
+            ui.label(
+                "Off. Refdesk needs no AI for anything. No AI can reach your boards through it, and \
+                 nothing in this window will mention one.",
+            );
+        }
+    }
+
     /// Whether there is an AI to write to.
     pub(super) fn can_ask(&self) -> bool {
-        !self.company.paused() && !self.company.ais().is_empty()
+        self.ai() && !self.company.ais().is_empty()
     }
 
     /// Open the box for a message with its corner `at` a point of the window.
@@ -388,7 +457,6 @@ impl BoardApp {
     pub(super) fn assistants(&mut self, ui: &mut Ui) {
         ui.set_width(460_f32.min(ui.ctx().content_rect().width() - 60.));
         let ais = self.company.ais();
-        let paused = self.company.paused();
         if ais.is_empty() {
             ui.label("No AI has looked at this board yet.");
         }
@@ -407,18 +475,7 @@ impl BoardApp {
         if !ais.is_empty() {
             ui.weak("To work together live, tell your AI: “work with me live on the board”.");
         }
-        let mut on = !paused;
-        ui.add_space(4.);
-        if ui
-            .checkbox(&mut on, "Let AIs see and change this board")
-            .changed()
-        {
-            self.company.pause(!on);
-            if !on {
-                self.desk.dismiss();
-                self.gate.end_questions();
-            }
-        }
+        self.ai_switch(ui);
 
         let said = self.company.said();
         if !said.is_empty() {
@@ -690,17 +747,32 @@ mod tests {
         assert_eq!((after.center, after.zoom), (before.center, before.zoom));
     }
 
+    const SWITCH: &str = "Let AI assistants see and change my boards";
+
     #[test]
-    fn the_person_can_keep_every_ai_out() {
+    fn one_switch_ends_everything_about_ais() {
         let mut w = Window::new();
-        let watch = w.send("Codex", "board_watch", json!({"seconds": 20}));
-        w.until("listening", |w| w.shows("Codex is listening"));
-        w.click("Codex is listening");
-        w.click("AI assistants");
-        assert!(w.shows("waiting for your message"));
-        w.click("Let AIs see and change this board");
+        let home = tempfile::tempdir().unwrap();
+        w.h.state_mut().files.home = Some(home.path().to_owned());
+        let socket = w.dir.path().join("live.sock");
+        let pin = json!({"ops": [{"op": "comment", "id": 1, "text": "Deeper?"}]});
+        w.call("Codex", "board_edit", pin).unwrap();
+        w.call("Codex", "board_say", json!({"text": "Look here."}))
+            .unwrap();
+        lock(&w.h.state().board).selection.clear();
+        w.h.state().desk.ask(&lock(&w.h.state().board), "", None);
+        let watch = w.send("Pi", "board_watch", json!({"seconds": 20}));
+        watch.join().unwrap().unwrap();
+        let watch = w.send("Pi", "board_watch", json!({"seconds": 20}));
+        w.until("listening", |w| w.shows("Pi is listening"));
+        assert!(w.shows("Comment, Codex") && w.shows("Codex: Look here."));
+
+        w.click("Board menu");
+        w.h.get_by_label_contains("Settings…").click();
+        w.h.run();
+        w.click(SWITCH);
         assert!(watch.join().unwrap().unwrap().text[0].contains("stopped"));
-        assert!(w.shows("AI access is off"));
+        assert_eq!(settings::ai(home.path()), Some(false));
         let revision = lock(&w.h.state().board).doc.revision;
         for (tool, args) in [
             ("board_edit", note(0)),
@@ -709,11 +781,73 @@ mod tests {
             ("board_add_image", json!({"path": "/etc/hosts"})),
         ] {
             let why = w.call("Codex", tool, args).unwrap_err();
-            assert!(why.contains("switched off AI access"), "{tool}: {why}");
+            assert!(why.contains("switched off"), "{tool}: {why}");
         }
         assert_eq!(lock(&w.h.state().board).doc.revision, revision);
-        w.click("Let AIs see and change this board");
+        // Nobody even gets in.
+        assert!(refdesk_mcp::call(&socket, "board_read", json!({})).is_err());
+        assert!(!socket.exists());
+        w.click("Close");
+        for word in ["Codex", "Pi", "Comment", "AI"] {
+            assert!(!w.shows(word), "{word}");
+        }
+        w.h.key_press(Key::Slash);
+        w.h.run();
+        assert!(!w.h.state().ask.is_open() && w.h.state().help.is_none());
+        w.click("Board menu");
+        assert!(!w.shows("AI assistants"));
+        w.h.get_by_label_contains("Settings…").click();
+        w.h.run();
+        assert!(w.shows("Refdesk needs no AI"));
+
+        w.click(SWITCH);
+        assert_eq!(settings::ai(home.path()), Some(true));
+        w.click("Connect an AI…");
+        assert!(w.shows("No AI has looked") && w.shows("Copy message for your AI"));
+        w.click("Close");
+        refdesk_mcp::call(&socket, "board_read", json!({})).unwrap();
+        w.h.run();
+        assert!(w.shows("Comment, Codex"), "it was kept");
+    }
+
+    /// AI is something to choose, so a new window has nothing of it.
+    #[test]
+    fn a_window_begins_without_any_ai() {
+        let (board, dir) = board();
+        let socket = dir.path().join("live.sock");
+        let at = socket.clone();
+        let mut h = Harness::builder()
+            .with_size(vec2(1280., 760.))
+            .build_eframe(|_| BoardApp::build(board, at, false));
+        h.run();
+        assert!(!socket.exists());
+        assert!(h.query_all_by_label_contains("AI").next().is_none());
+        h.key_press_modifiers(Modifiers::SHIFT, Key::Questionmark);
+        h.run();
+        assert!(h.query_all_by_label_contains("AI").next().is_none());
+        h.key_press(Key::Escape);
+        h.run();
+        for menu in ["Board menu", "Edit"] {
+            h.get_by_label(menu).click();
+            h.run();
+            assert!(
+                h.query_all_by_label_contains("AI").next().is_none(),
+                "{menu}"
+            );
+            h.key_press(Key::Escape);
+            h.run();
+        }
+    }
+
+    #[test]
+    fn what_an_ai_did_can_be_undone_after_switching_them_off() {
+        let mut w = Window::new();
         w.call("Codex", "board_edit", note(0)).unwrap();
+        w.h.state_mut().switch_ai(false);
+        w.h.run();
+        w.click("Undo AI");
+        assert_eq!(lock(&w.h.state().board).doc.items.len(), 3);
+        assert!(!w.shows("AI"));
     }
 
     #[test]

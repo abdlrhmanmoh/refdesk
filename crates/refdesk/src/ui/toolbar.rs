@@ -33,7 +33,7 @@ const TOOLS: [(Tool, &str, &str); 8] = [
     (Tool::Picker, "Color picker", "I"),
 ];
 
-const SHORTCUTS: [(&str, &str); 23] = [
+const SHORTCUTS: [(&str, &str); 22] = [
     ("Select / pan", "V / H"),
     ("Pen / arrow / rectangle / note", "P / A / R / N"),
     ("Eraser / color picker", "E / I"),
@@ -54,7 +54,6 @@ const SHORTCUTS: [(&str, &str); 23] = [
     ("Return to previous view", "Alt Left"),
     ("Find, save views and sets", "Ctrl F"),
     ("Finish note", "Ctrl Enter or click out"),
-    ("Write to the AI, here", "/"),
     ("Hide controls / cancel", "Tab / Esc"),
     ("This list", "?"),
 ];
@@ -65,6 +64,7 @@ pub(super) enum Help {
     Shortcuts,
     OnTop,
     Assistants,
+    Settings,
 }
 
 /// What a button or menu entry asks for, done once the bars are drawn.
@@ -75,6 +75,7 @@ enum Press {
     Help,
     OnTop,
     Assistants,
+    Settings,
     /// The selection's menu, below this point.
     Edit(egui::Pos2),
 }
@@ -216,6 +217,7 @@ impl BoardApp {
             0..=24 => format!("{name}      "),
             _ => format!("{}…      ", name.chars().take(23).collect::<String>()),
         };
+        let assistants = self.ai();
         let free = self.dialog.is_none() && self.leaving.is_none();
         let other = free && self.opening.is_none();
         let menu = ui.menu_button(RichText::new(shown).strong(), |ui| {
@@ -255,7 +257,10 @@ impl BoardApp {
             ] {
                 entry(ui, on, name, keys, Press::Command(command));
             }
-            entry(ui, ai, "Undo the AI's last change", "", Press::UndoAi);
+            // Also with AIs switched off, as that may be just why.
+            if assistants || ai {
+                entry(ui, ai, "Undo the AI's last change", "", Press::UndoAi);
+            }
             entry(ui, true, "Find…", "Ctrl F", Press::Find);
             ui.separator();
             // Read once each time the menu opens, as the desktop can change it.
@@ -269,7 +274,10 @@ impl BoardApp {
                 None => "How to…",
             };
             entry(ui, true, "Always on top", state, Press::OnTop);
-            entry(ui, true, "AI assistants…", "", Press::Assistants);
+            if assistants {
+                entry(ui, true, "AI assistants…", "", Press::Assistants);
+            }
+            entry(ui, true, "Settings…", "", Press::Settings);
             entry(ui, true, "Keyboard shortcuts", "?", Press::Help);
         });
         if menu.inner.is_none() {
@@ -309,6 +317,7 @@ impl BoardApp {
             Some(Press::Find) => self.find(),
             Some(Press::Help) => self.help = Some(Help::Shortcuts),
             Some(Press::Assistants) => self.help = Some(Help::Assistants),
+            Some(Press::Settings) => self.help = Some(Help::Settings),
             Some(Press::OnTop) => match self.on_top.seen.take().flatten() {
                 Some(on) => {
                     use egui::viewport::WindowLevel;
@@ -471,7 +480,7 @@ impl BoardApp {
         }
         self.busy(ui);
         // The board menu has it too.
-        if width >= 420. {
+        if width >= 420. && self.ai() {
             self.who_is_there(ui, compact);
         }
         if find {
@@ -584,6 +593,7 @@ impl BoardApp {
             Help::Shortcuts => "Keyboard shortcuts",
             Help::OnTop => "Always on top",
             Help::Assistants => "AI assistants",
+            Help::Settings => "Settings",
         };
         let shown = dialog("help", name).show(ctx, |ui| {
             let mut close = false;
@@ -596,7 +606,8 @@ impl BoardApp {
                             .num_columns(2)
                             .spacing([32., 6.])
                             .show(ui, |ui| {
-                                for (name, keys) in SHORTCUTS {
+                                let ai = self.ai().then_some(("Write to the AI, here", "/"));
+                                for (name, keys) in SHORTCUTS.into_iter().chain(ai) {
                                     ui.label(name);
                                     ui.weak(platform::keys(keys));
                                     ui.end_row();
@@ -608,6 +619,10 @@ impl BoardApp {
                     ui.heading(name);
                     ui.add_space(8.);
                     scrolled(ui, |ui| self.assistants(ui));
+                }
+                Help::Settings => {
+                    ui.heading(name);
+                    self.settings(ui);
                 }
                 Help::OnTop => {
                     ui.set_max_width(380.);

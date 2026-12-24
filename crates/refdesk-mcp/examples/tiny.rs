@@ -49,7 +49,12 @@ fn main() -> anyhow::Result<()> {
             io::stdin().read_to_end(&mut Vec::new())?;
         }
         ["stdio"] => serve(&Tiny, io::stdin().lock(), io::stdout())?,
-        ["forward", socket] => forward(Path::new(socket), None, io::stdin().lock(), io::stdout())?,
+        ["forward", socket] => forward(
+            Path::new(socket),
+            &|| None,
+            io::stdin().lock(),
+            io::stdout(),
+        )?,
         ["bench"] => bench()?,
         _ => anyhow::bail!("tiny serve SOCKET | stdio | forward SOCKET | bench"),
     }

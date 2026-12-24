@@ -15,8 +15,9 @@
 //! `board_watch` ends for a message or a comment of theirs and for nothing
 //! else, and only one AI gets each. See [`Desk`].
 
-use crate::company::{self, Company, News, PAUSED};
+use crate::company::{self, Company, News};
 use crate::gate::{Allowed, Gate, LEAVING};
+use crate::settings::AI_OFF;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use refdesk_core::{BG, Extra, Item, Pt, Rect, Shape, View, bounds, document::Comment};
@@ -65,6 +66,21 @@ impl Host for BoardHost {
                 run(&mut board, &self.company, agent, tool, &args, files)
             });
         done.map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// A host that answers nothing while the person has AI assistants switched off.
+pub struct Switched<H, F> {
+    pub host: H,
+    pub off: F,
+}
+
+impl<H: Host, F: Fn() -> bool + Send + Sync> Host for Switched<H, F> {
+    fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
+        match (self.off)() {
+            true => Err(AI_OFF.into()),
+            false => self.host.call(agent, tool, args, stop),
+        }
     }
 }
 
@@ -120,8 +136,8 @@ pub struct Waking {
 impl Host for Waking {
     fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
         let company = &self.host.company;
-        if company.paused() {
-            return Err(PAUSED.into());
+        if company.is_off() {
+            return Err(AI_OFF.into());
         }
         // The window shows who is there, so it hears when that changes.
         let visit = company.enter(agent, tool == "board_watch");
@@ -152,12 +168,12 @@ impl Host for Waking {
             let (storage, round) = (board.storage.clone(), self.gate.round());
             // Looked at after the round: switched off before it, this sees that, and
             // afterwards the round is over.
-            ensure!(!self.host.company.paused(), PAUSED);
+            ensure!(!self.host.company.is_off(), AI_OFF);
             drop(board);
             self.gate.admit(agent, &storage, &paths, round, stop)
         };
-        ask().map_err(|e| match self.host.company.paused() {
-            true => PAUSED.into(),
+        ask().map_err(|e| match self.host.company.is_off() {
+            true => AI_OFF.into(),
             false => format!("{e:#}"),
         })
     }
@@ -169,7 +185,7 @@ impl Waking {
         if tool == "board_watch" {
             let seconds = args["seconds"].as_u64().unwrap_or(DEFAULT_WAIT);
             let time = Duration::from_secs(seconds.clamp(1, LONGEST_WAIT));
-            let paused = || company.paused();
+            let paused = || company.is_off();
             let reply = self
                 .desk
                 .watch(&self.host.board, &agent.id, time, stop, &paused);
@@ -199,11 +215,11 @@ impl Waking {
                 }
                 return Err(LEAVING.into());
             }
-            if self.host.company.paused() {
+            if self.host.company.is_off() {
                 if let Some(files) = files {
                     files.discard();
                 }
-                return Err(PAUSED.into());
+                return Err(AI_OFF.into());
             }
             // What differs now is the person's doing; what differs after the call is not.
             self.desk.notice(&board);
@@ -585,9 +601,16 @@ impl Desk {
         lock(&self.0).took.take()
     }
 
-    /// End every wait, because the person keeps the AIs out.
+    /// End every wait, because the person keeps the AIs out. What they had yet to
+    /// hear is for nobody now.
     pub fn dismiss(&self) {
-        lock(&self.0).waiting.iter().for_each(|w| w.stop.set());
+        let mut state = lock(&self.0);
+        state.pending = Call::default();
+        state.took = None;
+        for waiter in &mut state.waiting {
+            waiter.call = Call::default();
+            waiter.stop.set();
+        }
     }
 
     /// Take the board as it is after an AI's call: none of that was the person.
@@ -1329,10 +1352,10 @@ mod tests {
         let (board, desk) = (&w.host.host.board, &w.host.desk);
         let company = &w.host.host.company;
         // As late as it gets: the call has been let in, and now it is off.
-        company.pause(true);
+        company.switch(false);
         desk.dismiss();
         let long = Duration::from_secs(60);
-        let paused = || company.paused();
+        let paused = || company.is_off();
         let reply = desk.watch(board, "a", long, &Stop::default(), &paused);
         assert!(reply.text[0].contains("stopped"), "{reply:?}");
 
@@ -1345,7 +1368,7 @@ mod tests {
         let why = w
             .host
             .ask(&agent, "board_add_image", &args, &Stop::default());
-        assert_eq!(why.unwrap_err(), PAUSED);
+        assert_eq!(why.unwrap_err(), AI_OFF);
         assert!(w.host.gate.question().is_none());
     }
 

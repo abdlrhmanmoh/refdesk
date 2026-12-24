@@ -15,9 +15,6 @@ const MESSAGES: usize = 20;
 /// How long after a call an AI still counts as working: it thinks in between.
 const WORKING: Duration = Duration::from_secs(15);
 
-pub const PAUSED: &str = "The person has switched off AI access in the Refdesk window, so nothing was read or \
-                          changed. Do not try again until they tell you that it is on.";
-
 /// Who that is, as a person would say it.
 pub fn who(agent: &str) -> &str {
     match agent {
@@ -120,7 +117,7 @@ struct State {
     /// How many of the last of `said` the person has not put away.
     unread: usize,
     news: Vec<News>,
-    paused: bool,
+    off: bool,
     /// Goes up with every call.
     calls: u64,
 }
@@ -189,7 +186,6 @@ impl Company {
         let listener = listening.max_by_key(|a| a.waits());
         let working = state.ais.iter().rev().find(|a| a.doing() == Doing::Working);
         let text = match (listener, working) {
-            _ if state.paused => "AI access is off".into(),
             (Some(ai), _) if count == 1 => format!("{} is listening", who(&ai.name)),
             (Some(_), _) => format!("{count} AIs are listening"),
             (None, Some(ai)) => format!("{} is working", who(&ai.name)),
@@ -198,7 +194,7 @@ impl Company {
         };
         Summary {
             text,
-            listener: listener.filter(|_| !state.paused).map(|a| a.name.clone()),
+            listener: listener.map(|a| a.name.clone()),
             working: listener.is_none() && working.is_some(),
         }
     }
@@ -258,13 +254,18 @@ impl Company {
         std::mem::take(&mut self.state().news)
     }
 
-    /// The person keeps every AI out, or lets them in again.
-    pub fn pause(&self, on: bool) {
-        self.state().paused = on;
+    /// The person keeps every AI out, or lets them in again. Those that were here
+    /// are strangers then.
+    pub fn switch(&self, on: bool) {
+        let mut state = self.state();
+        state.off = !on;
+        if !on {
+            state.ais.clear();
+        }
     }
 
-    pub fn paused(&self) -> bool {
-        self.state().paused
+    pub fn is_off(&self) -> bool {
+        self.state().off
     }
 
     /// What was said and done was about the board before.

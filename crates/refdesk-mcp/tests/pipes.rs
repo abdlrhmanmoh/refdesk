@@ -10,12 +10,9 @@ use std::{
     io::{BufRead, BufReader, PipeWriter, Write, pipe},
     os::unix::{fs::PermissionsExt, net::UnixStream},
     path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::Arc,
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// One end of a running stdio server or forwarder.
@@ -48,7 +45,7 @@ impl Client {
         Self::start(move |input, output| serve(&*host, input, output).unwrap())
     }
     fn forwarder(socket: PathBuf) -> Self {
-        Self::start(move |input, output| forward(&socket, None, input, output).unwrap())
+        Self::start(move |input, output| forward(&socket, &|| None, input, output).unwrap())
     }
     fn say(&mut self, message: &Value) {
         writeln!(self.to.as_mut().unwrap(), "{message}").unwrap();
@@ -348,33 +345,13 @@ fn forwarding_reaches_the_window_and_finds_it_again() {
 }
 
 #[test]
-fn forwarding_can_open_the_window_once() {
+fn a_closed_window_can_have_a_reason() {
     let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("ipc/live.sock");
-    let opened = Arc::new(AtomicUsize::new(0));
-    let (count, path) = (opened.clone(), socket.clone());
+    let socket = dir.path().join("none.sock");
     let mut c = Client::start(move |input, output| {
-        let open = || {
-            count.fetch_add(1, Ordering::SeqCst);
-            let path = path.clone();
-            // The window takes a moment to start listening.
-            thread::spawn(move || {
-                thread::sleep(Duration::from_millis(300));
-                let mut server = Server::new(Arc::new(Fake::default()));
-                server.listen_socket(&path).unwrap();
-                thread::sleep(Duration::from_secs(5));
-            });
-        };
-        forward(&path, Some(&open), input, output).unwrap()
+        forward(&socket, &|| Some("switched off".into()), input, output).unwrap()
     });
-    let started = Instant::now();
-    c.say(&tool(1, "board_watch", json!({"seconds": 1})));
-    c.say(&tool(2, "board_read", json!({})));
-    let mut got = [c.hear(), c.hear()];
-    got.sort_by_key(|r| r["id"].as_u64());
-    assert_eq!(text(&got[0]), "nothing");
-    assert_eq!(text(&got[1]), "did board_read");
-    assert!(started.elapsed() < Duration::from_secs(4));
-    assert_eq!(opened.load(Ordering::SeqCst), 1);
-    c.close();
+    let reply = c.ask(&tool(1, "board_read", json!({})));
+    assert_eq!(text(&reply), "switched off");
+    assert_eq!(reply["result"]["isError"], true);
 }

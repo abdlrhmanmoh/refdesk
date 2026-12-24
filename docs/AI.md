@@ -2,7 +2,9 @@
 
 [Back to the start](../README.md) · [Tool details](DEVELOPMENT.md#bridge)
 
-Most people don't need this: **Connect an AI** at the bottom of the Refdesk window copies a message that lets your AI set itself up, and the exact commands below with the right path already in them.
+AI assistants are switched off until you switch them on: click the board's name at the top left, choose **Settings…** and tick **Let AI assistants see and change my boards**.
+
+Most people don't need the rest of this page. **Connect an AI…**, just below that box, copies a message that lets your AI set itself up, and the exact commands below with the right path already in them.
 
 Refdesk speaks MCP (Model Context Protocol). An AI app starts `refdesk mcp`, which passes its calls on to the open window. Keep the window open.
 
@@ -66,10 +68,10 @@ Then tell me in simple words whether I need to restart or reload you, and what I
 
 ## Without a window
 
-An AI can also work on a board file by itself. Set the arguments to `["mcp", "--headless", "/home/YOU/Study.refdesk"]`. The server opens the board, or creates it, and saves every edit. It reads files only from the board's folder; add `"--allow", "FOLDER"` for each other folder. Stop it before you open that board in the window. Undo ends with the session.
+An AI can also work on a board file by itself. Set the arguments to `["mcp", "--headless", "/home/YOU/Study.refdesk"]`. The server opens the board, or creates it, and saves every edit. It reads files only from the board's folder; add `"--allow", "FOLDER"` for each other folder. Stop it before you open that board in the window. Undo ends with the session. This works without the window ever having been set up, but not if you switched AI assistants off in the settings.
 
 ## If it doesn't work
 
 - **“Refdesk is not open”:** open the window, then ask again. The AI can't open it for you, on purpose: closing the window is how you end its access.
-- **“AI access is off”:** open **AI assistants…** in the menu with the board's name and tick **Let AIs see and change this board**.
+- **“The person has AI assistants switched off”:** tick the box under **Settings…** in the menu with the board's name.
 - **It worked before an update:** restart or reload the AI app. It may still run the old Refdesk.

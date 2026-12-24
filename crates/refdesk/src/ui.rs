@@ -15,6 +15,7 @@ use crate::company::Company;
 use crate::gate::Gate;
 use crate::host::{BoardHost, Desk, Wake, Waking, same_storage};
 use crate::left_out;
+use crate::settings;
 use refdesk_core::{Assets, Edit, Item, Pt, View};
 use refdesk_engine::{archive::Storage, assets, board::Board, data_dir};
 use refdesk_ui::{BoardSource, BoardWidget, Command, Surface, Tool, commands};
@@ -187,10 +188,11 @@ pub struct BoardApp {
     loading_since: Option<f64>,
     leaving: Option<Leaving>,
     may_close: bool,
-    /// The server's end, for tests to call as several AIs at once.
-    #[cfg(test)]
+    /// The end of the board that the AIs call.
     host: Arc<Waking>,
-    _server: Option<refdesk_mcp::Server>,
+    socket: PathBuf,
+    /// Only while AI assistants are switched on.
+    server: Option<refdesk_mcp::Server>,
 }
 
 /// What a dialog was opened for.
@@ -312,13 +314,20 @@ impl BoardApp {
     /// `notices` are told to the person, such as what a conversion left out.
     pub fn with_notice(board: Board, notices: Vec<String>) -> Self {
         let home = data_dir();
-        let mut app = Self::with_socket(board, &home.join("ipc").join("live.sock"));
+        let ai = settings::ai(&home) == Some(true);
+        let mut app = Self::build(board, home.join("ipc").join("live.sock"), ai);
         app.note_boards_in(home);
         app.notices.extend(notices.into_iter().map(Notice::Text));
         app
     }
 
-    fn with_socket(mut board: Board, socket: &Path) -> Self {
+    /// With AI assistants switched on, as most tests want it.
+    #[cfg(test)]
+    fn with_socket(board: Board, socket: &Path) -> Self {
+        Self::build(board, socket.to_owned(), true)
+    }
+
+    fn build(mut board: Board, socket: PathBuf, ai: bool) -> Self {
         let error = board.background_saves().err().map(|e| format!("{e:#}"));
         let opened_as = revision_and_view(&board);
         let notices = Notice::about(&board);
@@ -348,13 +357,7 @@ impl BoardApp {
             #[cfg(test)]
             meanwhile: Mutex::default(),
         });
-        #[cfg(test)]
-        let tests_host = host.clone();
-        let mut server = refdesk_mcp::Server::new(host);
-        if let Err(e) = server.listen_socket(socket) {
-            eprintln!("MCP socket: {e:#}");
-        }
-        Self {
+        let mut app = Self {
             board: shared,
             company,
             desk,
@@ -399,10 +402,12 @@ impl BoardApp {
             loading_since: None,
             leaving: None,
             may_close: false,
-            #[cfg(test)]
-            host: tests_host,
-            _server: Some(server),
-        }
+            host,
+            socket,
+            server: None,
+        };
+        app.switch_ai(ai);
+        app
     }
 }
 
@@ -1090,7 +1095,9 @@ impl eframe::App for BoardApp {
         let typing = typing || in_field(ui, false);
         if !typing && !self.leaving() && !self.widget.busy() {
             self.help_key(ui.ctx());
-            self.ask_key(ui.ctx());
+            if self.ai() {
+                self.ask_key(ui.ctx());
+            }
         }
         for command in commands(ui.ctx(), typing || self.leaving()) {
             self.command(command);
@@ -1141,7 +1148,9 @@ impl eframe::App for BoardApp {
             || self.widget.editing()
             || self.leaving.is_some()
             || self.widget.tools.tool() == Tool::Crop;
-        self.comments(ui.ctx(), quiet);
+        if self.ai() {
+            self.comments(ui.ctx(), quiet);
+        }
         self.ask_box(ui.ctx());
         self.navigator_dialog(ui.ctx());
         self.help_dialog(ui.ctx());

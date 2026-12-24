@@ -105,6 +105,10 @@ def smoke(app, work, env, meanwhile=None):
     assert png.startswith(b'\x89PNG\r\n\x1a\n') and png != (work / 'before.png').read_bytes()
     print('Import, headless MCP drawing, packed saves and PNG render passed', flush=True)
 
+    # The window lets nobody in until the person has said so.
+    home = Path(env['REFDESK_HOME'])
+    home.mkdir(exist_ok=True)
+    (home / 'settings.json').write_text('{"ai": true}')
     with sp.Popen([app, BOARD], **options, stdin=sp.DEVNULL) as gui:
         try:
             deadline = time.monotonic() + TIMEOUT

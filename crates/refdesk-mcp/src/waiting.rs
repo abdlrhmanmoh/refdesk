@@ -217,7 +217,8 @@ fn forwarding() -> (Arc<Board>, Client, Server, tempfile::TempDir) {
     let board = Arc::new(Board::default());
     let mut server = Server::new(board.clone());
     server.listen_socket(&socket).unwrap();
-    let client = Client::start(move |input, output| forward(&socket, None, input, output).unwrap());
+    let client =
+        Client::start(move |input, output| forward(&socket, &|| None, input, output).unwrap());
     (board, client, server, dir)
 }
 

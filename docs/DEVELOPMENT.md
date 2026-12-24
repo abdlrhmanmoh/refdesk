@@ -177,6 +177,8 @@ In this mode `refdesk mcp` passes calls to the open window through a Unix socket
 
 ## Bridge
 
+The commands here need AI assistants switched on in the window: they come in by the same socket.
+
 `refdesk mcp` speaks newline-framed JSON-RPC MCP over stdio. Both modes have these eight tools: `board_read`, `board_view`, `board_edit`, `board_watch`, `board_say`, `board_add_image`, `board_focus` and `board_history`. From a shell, the same names act on the **open window**, with a JSON argument or `-` for stdin:
 
 ```sh
@@ -201,7 +203,7 @@ Coordinates grow right and down.
 
 ### What the person sees
 
-`crates/refdesk/src/company.rs` keeps who called, whether it is waiting in `board_watch` or working, and what it said; `ui/assistants.rs` and `ui/comments.rs` show it. An AI counts as working until 15 s after its last call. The dialog **AI assistants…** in the board menu can keep every AI out: all calls then fail and say why, waits end, and it holds until it is switched on again or the window closes.
+`crates/refdesk/src/company.rs` keeps who called, whether it is waiting in `board_watch` or working, and what it said; `ui/assistants.rs` and `ui/comments.rs` show it. An AI counts as working until 15 s after its last call. **AI is off until the person switches it on** under **Settings…**, which writes `"ai": true` to `settings.json` in the data directory. While it is off the window has no socket and shows nothing about AIs, not even comments on the board, which stay in the file. Switching it off ends all waits and questions and forgets what was allowed. `refdesk mcp` then tells the AI why, and so do the `refdesk board_*` commands, which use the same socket. `mcp --headless` only refuses after a clear no: starting it is a choice already.
 
 `refdesk mcp` does not open the window when a call finds none, on purpose: closing the window is how a person ends access.
 

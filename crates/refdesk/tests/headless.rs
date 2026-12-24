@@ -230,6 +230,45 @@ fn reading_a_board_lists_all_of_it() {
     assert_eq!(items[449]["points"][2], json!([452.0, 12.0]));
 }
 
+/// `refdesk mcp` and the commands for the window say how to switch AIs on, and
+/// a no in the settings also holds for a server without a window.
+#[test]
+fn an_ai_is_told_when_the_person_does_not_want_any() {
+    let dir = tempdir().unwrap();
+    let said = |args: &[&str]| -> String {
+        let mut child = refdesk(&dir)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let read = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "board_read", "arguments": {}}});
+        writeln!(child.stdin.take().unwrap(), "{read}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let choose = |text: &str| fs::write(home.join("settings.json"), text).unwrap();
+    let alone = ["mcp", "--headless", BOARD];
+    // Nothing chosen: off in the window, and a server someone started works.
+    assert!(said(&["mcp"]).contains("under Settings"));
+    assert!(said(&alone).contains("revision"));
+    let out = run(&dir, &["board_read"]);
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        !out.status.success() && error.contains("switched on, under Settings"),
+        "{error}"
+    );
+    choose(r#"{"ai": false}"#);
+    assert!(said(&["mcp"]).contains("under Settings"));
+    assert!(said(&alone).contains("switched off"));
+    choose(r#"{"ai": true}"#);
+    assert!(said(&["mcp"]).contains("Refdesk is not open"));
+    assert!(said(&alone).contains("revision"));
+}
+
 /// One tool call to a headless server started with `args`: its answer, or why not.
 fn one_call(dir: &TempDir, args: &[&str], tool: &str, arguments: Value) -> Result<Value, String> {
     let mut child = refdesk(dir)

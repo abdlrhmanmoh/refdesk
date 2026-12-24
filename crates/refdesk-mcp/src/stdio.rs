@@ -13,8 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// How long a window that was just asked to open may take.
-const OPENING: Duration = Duration::from_secs(25);
 /// A board_watch this old when another call comes was not sent together with it.
 pub(crate) const SETTLED: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 10_000 });
 
@@ -32,15 +30,14 @@ pub fn serve(host: &dyn Host, input: impl BufRead, output: impl Write + Send) ->
 }
 
 /// `refdesk mcp`: passes tool calls on to the window listening on `socket`, and answers everything else itself, so
-/// that AI apps connect while the window is closed. `open` may start the window when a call finds none.
+/// that AI apps connect while the window is closed. `closed` may know a better reason than that the window is not open.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn forward(
     socket: &Path,
-    open: Option<&(dyn Fn() + Sync)>,
+    closed: &(dyn Fn() -> Option<String> + Sync),
     input: impl BufRead,
     output: impl Write + Send,
 ) -> io::Result<()> {
-    let opened: Mutex<Option<Instant>> = Mutex::new(None);
     lines(
         input,
         output,
@@ -48,27 +45,11 @@ pub fn forward(
         true,
         &|agent, tool, args, stop| {
             let request = client::request(agent, tool, args, stop.is_told());
-            let exchange = || client::exchange(socket, &request, client::patience(tool), stop);
-            let mut done = exchange();
-            if let (Err(client::Failure::Closed), Some(open)) = (&done, open) {
-                {
-                    // Several calls may find it closed at once; one window is enough.
-                    let mut last = lock(&opened);
-                    if last.is_none_or(|t| t.elapsed() > 2 * OPENING) {
-                        open();
-                        *last = Some(Instant::now());
-                    }
-                }
-                let until = Instant::now() + OPENING;
-                while matches!(done, Err(client::Failure::Closed))
-                    && Instant::now() < until
-                    && !stop.is_set()
-                {
-                    thread::sleep(Duration::from_millis(100));
-                    done = exchange();
-                }
-            }
-            done.unwrap_or_else(|e| protocol::failed(e.advice()))
+            let done = client::exchange(socket, &request, client::patience(tool), stop);
+            done.unwrap_or_else(|e| {
+                let better = matches!(e, client::Failure::Closed).then(closed);
+                protocol::failed(better.flatten().unwrap_or_else(|| e.advice().to_owned()))
+            })
         },
     )
 }

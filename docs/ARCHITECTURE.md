@@ -54,6 +54,8 @@ appears.
   nothing.
 - **Undo is separate.** Ctrl+Z takes back the person's own last change and never the AI's; an AI can only take back its
   own. What the other has changed since is left alone and reported. "Undo AI" is the person's.
+- **AI is an option.** It is off until the person switches it on, and one switch closes the only way in. Nothing in the
+  window may speak of AI while it is off, and nothing may need one.
 - **Refdesk is a board, not an AI app.** No built-in chat, sign-in, API keys or agent, and nothing that only works with
   one AI client. It speaks standard MCP, so people can use whatever they already use.
 - **The document is a shared snapshot.** `Document.items` is an `Arc<Vec<Item>>`. The writer, renderers and MCP workers

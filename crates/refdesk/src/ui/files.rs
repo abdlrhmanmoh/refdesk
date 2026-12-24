@@ -297,7 +297,7 @@ pub(super) fn find(paths: &[PathBuf], cancel: &AtomicBool) -> Found {
 pub(super) struct Files {
     /// Refdesk's data folder, where the last board is noted. Only the real
     /// window has one, so that no test can write to the owner's.
-    home: Option<PathBuf>,
+    pub(super) home: Option<PathBuf>,
     /// The board noted last, or being noted.
     noted: PathBuf,
     noting: Option<Task<Result<(), String>>>,
