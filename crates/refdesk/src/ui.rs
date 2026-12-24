@@ -1150,6 +1150,15 @@ impl eframe::App for BoardApp {
             },
         );
         self.size_keys(ui.ctx());
+        let dropped: Vec<PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter(|&f| !f.path().as_os_str().is_empty())
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        self.dropped(dropped);
         // What the AIs did meanwhile is told once it is over.
         if self.slideshow(ui, frame) {
             return;
@@ -1207,15 +1216,6 @@ impl eframe::App for BoardApp {
             drop(board);
             self.welcome(ui);
         });
-        let dropped: Vec<PathBuf> = ui.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter(|&f| !f.path().as_os_str().is_empty())
-                .map(|f| f.path().to_path_buf())
-                .collect()
-        });
-        self.dropped(dropped);
         // A batch that waited for a drag to end.
         self.poll_adding();
         self.eyedropper(ui.ctx());

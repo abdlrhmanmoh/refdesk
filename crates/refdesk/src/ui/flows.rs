@@ -898,3 +898,19 @@ fn leaving_ends_the_pause_also_for_what_arrives_meanwhile() {
     w.until("the new name", |w| w.root().ends_with("copy.refdesk"));
     assert_eq!(w.items(), 1);
 }
+
+#[test]
+fn files_dropped_during_a_slideshow_are_added() {
+    let mut w = Open::new();
+    let files = w.files(&["a.png"]);
+    w.drop_files(files);
+    w.idle();
+    w.h.state_mut().ask_slideshow();
+    w.click("Start");
+    assert!(w.shows("1 / 1"));
+    let files = w.files(&["b.png"]);
+    w.drop_files(files);
+    w.idle();
+    assert_eq!(w.items(), 5);
+    assert!(w.shows("1 / 1"), "it goes on");
+}
