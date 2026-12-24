@@ -1169,3 +1169,122 @@ fn r_again_draws_circles_until_it_is_pressed_again() {
     assert_eq!(tool(&h), Tool::Rect);
     assert!(named(&h, "Rectangle"));
 }
+
+/// The color picker has numbers that can be typed over.
+#[test]
+fn typing_a_color_does_nothing_to_the_board() {
+    let (board, dir) = board();
+    let mut h = app(board, &dir.path().join("live.sock"));
+    let zoom = lock(&h.state().board).doc.view.zoom;
+    lock(&h.state().board).selection = vec![1, 2, 3];
+    h.key_press(egui::Key::P);
+    h.run();
+    h.get_by_role(Role::ColorWell).click();
+    h.run();
+    h.get_all_by_role(Role::SpinButton).next().unwrap().click();
+    h.run();
+    for key in [egui::Key::Backspace, egui::Key::Num1, egui::Key::Delete] {
+        h.key_press(key);
+        h.run();
+    }
+    h.event(egui::Event::Copy);
+    h.event(egui::Event::Paste("1".into()));
+    h.run();
+    assert!(!h.state().clipboard.busy());
+    let board = lock(&h.state().board);
+    assert_eq!(board.doc.items.len(), 3);
+    assert_eq!(board.doc.view.zoom, zoom);
+}
+
+/// Tab also goes from button to button, and Space presses the one it is on.
+#[test]
+fn space_pans_after_tab_has_hidden_the_controls() {
+    let (board, dir) = board();
+    let mut h = app(board, &dir.path().join("live.sock"));
+    let line = "Exported to /pictures/study.png";
+    h.state_mut().notices.push(Notice::Text(line.into()));
+    h.run();
+    for (hidden, center) in [(true, -80.), (false, -160.)] {
+        h.key_press(egui::Key::Tab);
+        h.run();
+        assert_eq!(h.state().hidden, hidden);
+        h.key_down(egui::Key::Space);
+        h.run();
+        assert!(h.query_by_label(line).is_some(), "not dismissed");
+        let from = placed(&h, -250., -50.);
+        h.hover_at(from);
+        h.run();
+        mouse(&h, from, true);
+        h.hover_at(from + vec2(40., 0.));
+        mouse(&h, from + vec2(40., 0.), false);
+        h.key_up(egui::Key::Space);
+        h.run();
+        assert_eq!(lock(&h.state().board).doc.view.center[0], center);
+    }
+}
+
+#[test]
+fn tab_in_a_menu_goes_through_the_menu() {
+    let (board, dir) = board();
+    let mut h = app(board, &dir.path().join("live.sock"));
+    h.get_by_label("Board menu").click();
+    h.run();
+    h.key_press(egui::Key::Tab);
+    h.run();
+    assert!(!h.state().hidden);
+    assert!(egui::Popup::is_any_open(&h.ctx));
+}
+
+/// Enter also applies a crop, which must not happen in the same moment.
+#[test]
+fn the_crop_button_works_by_keyboard() {
+    let (mut board, dir) = board();
+    let picture = Shape::Image(refdesk_core::Picture {
+        asset: "a.png".into(),
+        ..Default::default()
+    });
+    board
+        .change(|items| {
+            items.push(Item::new(9, picture, [0., 0., 100., 80.], "#ffffff", 1.));
+            Ok(())
+        })
+        .unwrap();
+    board.selection = vec![9];
+    let mut h = app(board, &dir.path().join("live.sock"));
+    h.get_by_label("Crop").focus();
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+    assert_eq!(h.state().widget.tools.tool(), Tool::Crop);
+}
+
+#[test]
+fn escape_in_a_menu_only_closes_the_menu() {
+    let (board, dir) = board();
+    let mut h = app(board, &dir.path().join("live.sock"));
+    lock(&h.state().board).selection = vec![1, 2];
+    let at = placed(&h, -200., -50.);
+    h.hover_at(at);
+    h.run();
+    right_button(&mut h, at, true);
+    right_button(&mut h, at, false);
+    h.run();
+    assert!(h.state().menu.at.is_some());
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(h.state().menu.at.is_none());
+    assert_eq!(lock(&h.state().board).selection, [1, 2]);
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(lock(&h.state().board).selection.is_empty());
+
+    h.key_press(egui::Key::P);
+    h.run();
+    h.get_by_role(Role::ColorWell).click();
+    h.run();
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.key_press(egui::Key::Escape);
+    h.run();
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert_eq!(h.state().widget.tools.tool(), Tool::Pen);
+}

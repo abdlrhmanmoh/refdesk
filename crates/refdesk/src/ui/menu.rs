@@ -777,6 +777,7 @@ mod tests {
         ];
         assert_eq!(w.entries(), both.concat());
         w.key(Modifiers::NONE, Key::Escape);
+        w.select(&[]);
         w.right_click([-400., -300.]);
         assert_eq!(
             w.entries(),

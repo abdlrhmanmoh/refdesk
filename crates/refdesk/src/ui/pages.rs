@@ -188,7 +188,6 @@ impl BoardApp {
     /// Escape, before the board takes it.
     pub(super) fn stop_pages(&mut self, ctx: &egui::Context) {
         if self.escape_stops_pages()
-            && !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
             && let Some(adding) = &self.adding
         {

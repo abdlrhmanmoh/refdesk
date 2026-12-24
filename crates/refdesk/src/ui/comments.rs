@@ -4,9 +4,10 @@
 use super::{BoardApp, assistants, lock};
 use crate::company::who;
 use crate::theme;
-use egui::{Align2, Order, Pos2, RichText, Sense, Ui, vec2};
+use egui::{Align2, Key, Modifiers, Order, Pos2, RichText, Sense, Ui, vec2};
 use refdesk_core::{Item, document::Comment};
 use refdesk_engine::board::By;
+use refdesk_ui::Tool;
 use std::collections::HashMap;
 
 /// Drawn at once, and listed in the dialog about the AIs.
@@ -63,9 +64,28 @@ enum Press {
 }
 
 impl BoardApp {
+    /// Whether something else has the board.
+    fn quiet(&self) -> bool {
+        self.widget.busy()
+            || self.widget.editing()
+            || self.leaving()
+            || self.widget.tools.tool() == Tool::Crop
+    }
+
+    /// Escape, before the board takes it.
+    pub(super) fn close_comment(&mut self, ctx: &egui::Context) {
+        if self.comments.open.is_some()
+            && !self.quiet()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.comments = Comments::default();
+        }
+    }
+
     /// Marks for the comments that are not done, and the open one beside its
-    /// mark. `quiet` while something else has the board.
-    pub(super) fn comments(&mut self, ctx: &egui::Context, quiet: bool) {
+    /// mark.
+    pub(super) fn comments(&mut self, ctx: &egui::Context) {
+        let quiet = self.quiet();
         let board = lock(&self.board);
         let all = board.doc.comments.clone();
         let mut open: Vec<&Comment> = all.iter().filter(|c| !c.done).collect();
@@ -196,9 +216,6 @@ impl BoardApp {
                         press = self.answer(ui, comment.id);
                     });
             });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            press = Some(Press::Close);
-        }
         press
     }
 
@@ -210,7 +227,7 @@ impl BoardApp {
             .char_limit(2000)
             .desired_width(f32::INFINITY);
         let line = ui.add(line).accessible_name("Answer");
-        if line.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if line.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
             press = Some(Press::Answer(id));
         }
         ui.horizontal(|ui| {
@@ -315,7 +332,6 @@ fn pin(ctx: &egui::Context, comment: &Comment, at: Pos2, chosen: bool, on: bool)
 mod tests {
     use super::super::tests::{app, board};
     use super::*;
-    use egui::{Key, vec2};
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::{Value, json};
 
@@ -425,5 +441,33 @@ mod tests {
         w.click("Show A command in a terminal: Over here");
         assert!(w.shows("Mark as done") && w.h.state().help.is_none());
         assert_eq!(lock(&w.h.state().board).doc.view.center, [90000., 0.]);
+    }
+
+    #[test]
+    fn escape_closes_one_thing_at_a_time() {
+        let mut w = Window::new();
+        w.comment(json!({"op": "comment", "id": 1, "text": "Deeper grip?"}));
+        w.click(PIN);
+        w.h.get_by_label("Answer").focus();
+        w.h.run();
+        w.h.get_by_label("Answer").type_text("half an answer");
+        w.h.run();
+        // The dialog over it goes first, and what is typed here stays.
+        w.h.key_press_modifiers(egui::Modifiers::COMMAND, Key::F);
+        w.h.run();
+        assert!(w.h.state().navigator.is_some());
+        w.h.key_press(Key::Escape);
+        w.h.run();
+        assert!(w.h.state().navigator.is_none());
+        assert_eq!(w.h.state().comments.answer, "half an answer");
+
+        lock(&w.h.state().board).selection = vec![1];
+        w.h.key_press(Key::Escape);
+        w.h.run();
+        assert!(!w.shows("Mark as done"));
+        assert_eq!(lock(&w.h.state().board).selection, [1]);
+        w.h.key_press(Key::Escape);
+        w.h.run();
+        assert!(lock(&w.h.state().board).selection.is_empty());
     }
 }

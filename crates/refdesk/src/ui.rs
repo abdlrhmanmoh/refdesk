@@ -282,6 +282,17 @@ impl Notice {
     }
 }
 
+/// Whom the keys of a frame are for.
+#[derive(Clone, Copy, PartialEq)]
+enum KeyOwner {
+    /// Text being typed or a dialog, which have all of them.
+    Text,
+    /// A menu, or a button reached by keyboard. It has Escape, Enter and Tab;
+    /// the others still act on the board.
+    Control,
+    Board,
+}
+
 /// Leaving the board on screen, which first has to be on disk.
 enum Leaving {
     Close,
@@ -1055,6 +1066,26 @@ impl BoardApp {
         }
     }
 
+    /// Asked once in each frame, before anything in it acts on a key.
+    fn key_owner(&self, ctx: &egui::Context) -> KeyOwner {
+        let typing = self.widget.editing()
+            || self.navigator.is_some()
+            || self.help.is_some()
+            || self.slideshow.asking()
+            || self.asks_pages()
+            || self.ask.is_open()
+            || self.leaving()
+            || ctx.text_edit_focused();
+        let menu = self.menu.at.is_some() || egui::Popup::is_any_open(ctx);
+        if typing {
+            KeyOwner::Text
+        } else if menu || !self.widget.has_keys(ctx) {
+            KeyOwner::Control
+        } else {
+            KeyOwner::Board
+        }
+    }
+
     /// Carry out a command, from a key, a button or a menu.
     fn command(&mut self, command: Command) {
         let mut board = lock(&self.board);
@@ -1125,28 +1156,19 @@ impl eframe::App for BoardApp {
         }
         self.poll_assistants(ui.ctx());
         self.find_key(ui.ctx());
-        // Also the frame in which Enter or Escape takes the focus from the field.
-        // The dialogs have all keys while they are up.
-        let typing = self.widget.editing()
-            || self.navigator.is_some()
-            || self.help.is_some()
-            || self.slideshow.asking()
-            || self.asks_pages()
-            || self.ask.is_open()
-            || in_field(ui, true);
-        if !typing
-            && !self.leaving()
-            && !self.widget.busy()
-            && ui.input(|i| i.key_pressed(egui::Key::Tab))
-        {
-            self.hidden = !self.hidden;
-        }
-        if !typing {
+        let keys = self.key_owner(ui.ctx());
+        if keys == KeyOwner::Board {
+            if !self.widget.busy() && ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+                self.hidden = !self.hidden;
+                // Or egui takes it to a button, which Space then presses.
+                ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            }
             self.stop_pages(ui.ctx());
-        }
-        // Escape also leaves the clean view, as in GTK.
-        if self.hidden && !typing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.hidden = false;
+            self.close_comment(ui.ctx());
+            // Escape also leaves the clean view, as in GTK.
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.hidden = false;
+            }
         }
         self.widget.hidden = self.hidden;
         if !self.hidden {
@@ -1159,16 +1181,18 @@ impl eframe::App for BoardApp {
             self.status_bar(ui);
         }
 
-        // Keys typed into the message field are not meant for the board.
-        let typing = typing || in_field(ui, false);
-        if !typing && !self.leaving() && !self.widget.busy() {
+        let typing = keys == KeyOwner::Text;
+        if !typing && !self.widget.busy() {
             self.help_key(ui.ctx());
             if self.ai() {
                 self.ask_key(ui.ctx());
             }
         }
-        for command in commands(ui.ctx(), typing || self.leaving()) {
-            self.command(command);
+        for command in commands(ui.ctx(), typing) {
+            let control = matches!(command, Command::Escape | Command::Enter);
+            if keys == KeyOwner::Board || !control {
+                self.command(command);
+            }
         }
         let behind = egui::Frame::new().fill(self.widget.colors.board);
         let board_panel = egui::CentralPanel::default().frame(behind);
@@ -1196,23 +1220,14 @@ impl eframe::App for BoardApp {
         self.poll_adding();
         self.eyedropper(ui.ctx());
         self.links(ui.ctx());
-        let off = typing || self.leaving.is_some() || self.may_close || self.widget.busy();
-        self.clipboard(ui.ctx(), off);
+        self.clipboard(ui.ctx(), typing || self.widget.busy());
         self.menu(
             ui.ctx(),
-            typing
-                || self.leaving.is_some()
-                || self.may_close
-                || self.hidden
-                || self.widget.tools.tool() == Tool::Crop,
+            typing || self.hidden || self.widget.tools.tool() == Tool::Crop,
             self.widget.busy(),
         );
-        let quiet = self.widget.busy()
-            || self.widget.editing()
-            || self.leaving.is_some()
-            || self.widget.tools.tool() == Tool::Crop;
         if self.ai() {
-            self.comments(ui.ctx(), quiet);
+            self.comments(ui.ctx());
         }
         self.ask_box(ui.ctx());
         self.navigator_dialog(ui.ctx());
@@ -1257,14 +1272,6 @@ fn shell_command(board: &mut Board, command: Command) -> anyhow::Result<()> {
         _ => {}
     }
     Ok(())
-}
-
-/// Whether the person types to an AI, or `just` did.
-fn in_field(ui: &egui::Ui, just: bool) -> bool {
-    ui.memory(|m| {
-        let mut fields = [assistants::field(), comments::field()].into_iter();
-        fields.any(|f| m.has_focus(f) || just && m.had_focus_last_frame(f))
-    })
 }
 
 /// A dialog over the window.

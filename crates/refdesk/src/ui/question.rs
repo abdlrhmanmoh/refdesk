@@ -401,16 +401,22 @@ mod tests {
         d.h.key_press(Key::Enter);
         d.h.key_press(Key::Space);
         d.step();
-        let mut elsewhere = false;
+        // From a button on, as Tab hides the controls while the board has the keys.
+        d.h.get_by_label("Board menu").focus();
+        d.step();
+        let mut reached = std::collections::HashSet::new();
         for _ in 0..60 {
             d.h.key_press(Key::Tab);
             d.step();
-            elsewhere |= d.h.ctx.memory(|m| m.focused()).is_some();
+            reached.extend(d.h.ctx.memory(|m| m.focused()));
             for button in [FOLDER, FILE, NO] {
                 assert!(!d.h.get_by_label(button).is_focused(), "{button}");
             }
         }
-        assert!(elsewhere, "Tab goes through what can be pressed with Enter");
+        assert!(
+            reached.len() > 5,
+            "Tab goes through what can be pressed with Enter"
+        );
         assert!(!call.is_finished() && d.shows(FILE));
         d.click(NO);
         assert!(d.end(call).is_err());
