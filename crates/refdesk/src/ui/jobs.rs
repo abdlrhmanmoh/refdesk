@@ -18,6 +18,7 @@ use std::{
     },
     task::{Context, Poll, Waker},
     thread,
+    time::{Duration, Instant},
 };
 
 /// The answer of a thread that is at work.
@@ -294,7 +295,13 @@ pub struct Adding {
     pub task: Task<Added>,
     /// Read, and waiting for a drag to end.
     pub ready: Option<Added>,
+    /// When they were no longer wanted.
+    stopped: Option<Instant>,
 }
+
+/// How long to wait for a thread that was told to stop and may have to take back
+/// files. One that hangs in a file does not hear it.
+pub const STOPS: Duration = Duration::from_millis(500);
 
 impl Adding {
     pub fn start(
@@ -383,13 +390,20 @@ impl Adding {
             at,
             task,
             ready: None,
+            stopped: None,
         }
     }
 
     /// Read no further, and add nothing of it.
-    pub fn stop(&self) {
+    pub fn stop(&mut self) {
+        self.stopped.get_or_insert_with(Instant::now);
         self.cancel.store(true, Ordering::SeqCst);
         self.pdf.dismiss();
+    }
+
+    /// It was told to stop and does not come back.
+    pub fn hangs(&self) -> bool {
+        self.stopped.is_some_and(|since| since.elapsed() >= STOPS)
     }
 
     /// Such as "Adding 3 of 12".

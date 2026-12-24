@@ -644,7 +644,7 @@ impl BoardApp {
 
     fn dont_add(&mut self) {
         self.queued.clear();
-        if let Some(adding) = &self.adding {
+        if let Some(adding) = &mut self.adding {
             adding.stop();
         }
     }
@@ -788,7 +788,8 @@ impl BoardApp {
     fn ready(&self) -> bool {
         // Files already on the way belong to a board that is closed with them,
         // and not to one that is being swapped for another.
-        let adding = self.adding.is_some() || !self.queued.is_empty();
+        let reading = self.adding.as_ref().is_some_and(|adding| !adding.hangs());
+        let adding = reading || !self.queued.is_empty();
         self.failed.is_none()
             && self.copying.is_none()
             // Ends by itself, in `poll_files`.
@@ -845,7 +846,7 @@ impl BoardApp {
         self.failed = None;
         self.copy = None;
         self.error = None;
-        if let Some(adding) = &self.adding {
+        if let Some(adding) = &mut self.adding {
             adding.stop();
         }
         // Its ids are those of the board being left.
@@ -998,6 +999,10 @@ impl BoardApp {
                     match &self.adding {
                         Some(adding) if matches!(leaving, Leaving::Close) => {
                             ui.label(format!("{} {wait}…", adding.progress()));
+                            if adding.cancel.load(Ordering::SeqCst) {
+                                // To see whether it hangs.
+                                ctx.request_repaint_after(jobs::STOPS);
+                            }
                             if ui.button("Don’t add them").clicked() {
                                 choice = Some(Choice::DontAdd);
                             }

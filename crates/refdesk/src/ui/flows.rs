@@ -548,6 +548,27 @@ fn closing_waits_for_files_on_the_way_or_leaves_them_out() {
     assert_eq!((w.items(), w.stored()), (3, 0));
 }
 
+/// As a file on a network drive that does not answer.
+#[test]
+fn a_file_that_is_never_read_does_not_keep_the_window_open() {
+    let mut w = Open::new();
+    let (_go, never) = mpsc::channel::<()>();
+    let never = Mutex::new(never);
+    let (begun, begins) = mpsc::channel();
+    w.h.state_mut().importer = Arc::new(move |_, _| {
+        begun.send(()).unwrap();
+        let _ = lock(&never).recv();
+        anyhow::bail!("let go of when the test is over")
+    });
+    let files = w.files(&["a.png", "b.png"]);
+    w.drop_files(files);
+    begins.recv_timeout(PATIENCE).unwrap();
+    w.ask_to_close();
+    w.click("Don’t add them");
+    w.until("the close", Open::told_to_close);
+    assert_eq!((w.items(), w.on_disk()), (3, 3));
+}
+
 #[test]
 fn a_window_that_could_not_add_something_while_closing_stays() {
     let mut w = Open::new();
