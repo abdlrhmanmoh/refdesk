@@ -122,7 +122,7 @@ pub(super) fn logo(ui: &mut Ui, side: f32) {
 fn draw(svg: &[u8], side: u32) -> egui::ColorImage {
     let image = colored(svg, side);
     let white = |p: &Color32| Color32::from_white_alpha(p.a());
-    egui::ColorImage::new(image.size(), image.pixels().iter().map(white).collect())
+    egui::ColorImage::new(image.resolution(), image.pixels().iter().map(white).collect())
 }
 
 fn colored(svg: &[u8], side: u32) -> egui::ColorImage {

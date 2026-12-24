@@ -1089,7 +1089,7 @@ mod tests {
             }
         }
         // Aside, and no further than it takes.
-        let (_dir, h) = named("Hands holding a teacup", 760.);
+        let (_dir, h) = named("Hands holding a teacup", 790.);
         assert!(middle(&h) > 1.);
         let gap = h.get_by_label("Select").rect().left() - h.get_by_label("Redo").rect().right();
         assert!((NEAR..=APART).contains(&gap), "{gap}");
