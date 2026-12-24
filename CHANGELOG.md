@@ -1,0 +1,16 @@
+# Changes
+
+Every build that is given to someone has a number of its own. It is under **About Refdesk** in the board menu.
+
+## 0.4.1 - 2026-12-24
+
+- Select a line, a note or a picture, and its color, size and opacity are at the bottom.
+- Notes can do without their background.
+- The eraser rubs out only what it goes over, not the whole line.
+- **Crop** without a selection: click the picture.
+- PDFs: every page becomes a picture.
+- Light, dark and other color sets, larger controls, new icons.
+- Copy pictures to other apps. Lock, group and flip. Circles and straight lines. Slideshow with a timer.
+- Checkboxes and links in notes.
+- Pictures can be dragged out of a browser on Windows.
+- Many bugs fixed, among them pasted pictures and strokes that got lost.

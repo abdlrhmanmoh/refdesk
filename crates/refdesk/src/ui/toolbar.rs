@@ -2,7 +2,7 @@
 //! tools above, what is going on and the view below. Where they get narrow they
 //! leave out what the board menu has too, and then take a row more.
 
-use super::icons::{BUTTON, Icon, IconButton, LEAST};
+use super::icons::{BUTTON, Icon, IconButton, LEAST, logo};
 use super::{
     Asked, BoardApp, Pick, dialog, lock, name_of, pin, props, scrolled, slideshow, width_for,
 };
@@ -82,6 +82,7 @@ pub(super) enum Help {
     Shortcuts,
     Assistants,
     Settings,
+    About,
 }
 
 /// What a button or menu entry asks for, done once the bars are drawn.
@@ -94,6 +95,7 @@ enum Press {
     OnTop,
     Assistants,
     Settings,
+    About,
     /// The selection's menu, below this point.
     Edit(egui::Pos2),
 }
@@ -103,6 +105,8 @@ const GAP: f32 = 2.;
 const APART: f32 = 12.;
 /// The same where it is narrow.
 const NEAR: f32 = 8.;
+/// The icon beside the board's name.
+const LOGO: f32 = 24.;
 /// A line between two groups of buttons.
 const LINE: f32 = 13.;
 /// How wide the zoom is, whatever it says, so that the buttons around it stay
@@ -151,7 +155,11 @@ impl Above {
             ];
             for leave in leave {
                 leave(&mut above);
-                above.left = if above.name { name } else { BUTTON };
+                above.left = if above.name {
+                    LOGO + GAP + name
+                } else {
+                    BUTTON
+                };
                 above.left += if above.history { history } else { 0. };
                 above.right = if above.words { add } else { BUTTON };
                 above.right += if above.export { GAP + BUTTON } else { 0. };
@@ -371,6 +379,9 @@ impl BoardApp {
         let assistants = self.ai();
         let free = self.dialog.is_none() && self.leaving.is_none();
         let other = free && self.opening.is_none();
+        if above.name {
+            logo(ui, LOGO);
+        }
         let button = match above.name {
             true => egui::Button::new(RichText::new(self.menu_name()).strong()),
             false => egui::Button::new("").min_size(egui::vec2(above.side, 30.)),
@@ -438,6 +449,7 @@ impl BoardApp {
                 }
                 entry(ui, true, "Settings…", "", Press::Settings);
                 entry(ui, true, "Keyboard shortcuts", "?", Press::Help);
+                entry(ui, true, "About Refdesk", "", Press::About);
             });
         });
         if shown.is_none() {
@@ -477,6 +489,7 @@ impl BoardApp {
             Some(Press::Help) => self.help = Some(Help::Shortcuts),
             Some(Press::Assistants) => self.help = Some(Help::Assistants),
             Some(Press::Settings) => self.help = Some(Help::Settings),
+            Some(Press::About) => self.help = Some(Help::About),
             Some(Press::OnTop) => {
                 use egui::viewport::WindowLevel;
                 let on = self.on_top.seen.take().flatten() == Some(true);
@@ -757,6 +770,7 @@ impl BoardApp {
             Help::Shortcuts => "Keyboard shortcuts",
             Help::Assistants => "AI assistants",
             Help::Settings => "Settings",
+            Help::About => "About Refdesk",
         };
         let shown = dialog("help", name).show(ctx, |ui| {
             let mut close = false;
@@ -777,6 +791,7 @@ impl BoardApp {
                     ui.heading(name);
                     self.settings(ui);
                 }
+                Help::About => self.about(ui),
             }
             ui.add_space(8.);
             close |= ui.button("Close").clicked();
@@ -787,6 +802,24 @@ impl BoardApp {
             self.copied = None;
             ctx.request_repaint();
         }
+    }
+
+    fn about(&mut self, ui: &mut Ui) {
+        ui.set_width(width_for(ui.ctx(), 260.));
+        ui.horizontal(|ui| {
+            logo(ui, 48.);
+            ui.add_space(8.);
+            ui.vertical(|ui| {
+                ui.heading("Refdesk");
+                ui.label(format!("Version {}", crate::VERSION));
+            });
+        });
+        ui.add_space(8.);
+        let page = "https://github.com/abdlrhmanmoh/refdesk";
+        if ui.link("Website").on_hover_text(page).clicked() {
+            self.open_link(page.into());
+        }
+        ui.weak("Free and open source, MIT license");
     }
 
     /// What the dialog with the settings shows.
@@ -1109,7 +1142,12 @@ mod tests {
 
     #[test]
     fn a_dialog_keeps_its_size_so_that_its_button_can_be_clicked() {
-        for help in [Help::Shortcuts, Help::Assistants, Help::Settings] {
+        for help in [
+            Help::Shortcuts,
+            Help::Assistants,
+            Help::Settings,
+            Help::About,
+        ] {
             let (_dir, mut h) = window(1280.);
             h.state_mut().help = Some(help);
             // Measured, then drawn.

@@ -100,7 +100,16 @@ Under Wine the installer and the window work, but saving over an open board and 
 - **No console window:** Refdesk is one program for the window, the command line and MCP. `crates/refdesk/refdesk.exe.manifest` tells Windows 11 24H2 and newer not to open a console for it; older versions may show one for a moment, though none was seen on Windows 10.
 - **Licence texts** of the Rust crates, the standard library and the fonts are in every download, and the build stops when one is missing. `python3 packaging/licenses.py` checks that without building. A crate that is published without its text needs an entry there.
 
-Pushing a change to the packaging, or **Actions → Downloads → Run workflow** once that workflow is on the default branch, builds and tests all of them on GitHub. Pushing a `v<version>` tag also prepares a **draft** release when every test has passed. Nothing is signed yet.
+Pushing a change to the packaging, or **Actions → Downloads → Run workflow** once that workflow is on the default branch, builds and tests all of them on GitHub. Nothing is signed yet.
+
+### Versions
+
+**Every build that is given to anyone has a version of its own**, also between two people. Without that nobody can tell what a report is about.
+
+1. Raise `version` in `Cargo.toml` (0.4.1, 0.4.2, ...; the middle number when boards or settings change so that an older Refdesk cannot use them) and say in `CHANGELOG.md` what changed for the person, in their words.
+2. Commit, and push the tag: `git tag v0.4.2 && git push origin main v0.4.2`. When every test has passed, GitHub publishes the downloads as a pre-release under that version, with those notes.
+
+**About Refdesk** and `refdesk --version` also show the commit, which tells builds between two versions apart.
 
 ## Other platforms
 

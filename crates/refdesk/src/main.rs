@@ -25,6 +25,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// Such as "0.4.1 (2c80cb9)", so that any two builds can be told apart.
+const VERSION: &str = env!("REFDESK_VERSION");
+
 #[global_allocator]
 static MEMORY: memory::Limited = memory::Limited;
 
@@ -74,6 +77,10 @@ fn main() -> Result<()> {
         }
         // Only for Refdesk itself.
         Some(pdf::COMMAND) => pdf::draw(&args.next().unwrap_or_default()),
+        Some("-V" | "--version") => {
+            println!("Refdesk {VERSION}");
+            Ok(())
+        }
         Some("-h" | "--help") => {
             println!(
                 "refdesk                         Open the last board, or Workspace.refdesk
