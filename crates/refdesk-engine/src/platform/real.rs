@@ -64,11 +64,12 @@ pub fn resolve(path: &Path) -> PathBuf {
     real
 }
 
-/// On Windows, whether merely looking at `path` signs in to the server it
-/// names, or talks to a device.
+/// On Windows, whether merely looking at `path` may sign in to the server it
+/// names, or talk to a device. Only a path on a drive with a letter does not:
+/// `\\?\GLOBALROOT\Device\Mup\server\share` is a server too.
 pub fn is_remote(path: &Path) -> bool {
     matches!(path.components().next(), Some(Component::Prefix(p))
-        if matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(_)))
+        if !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
 }
 
 /// Open the file at `path`, which [`resolve`] returned. Fails if a link has
@@ -225,6 +226,15 @@ mod tests {
         let share = Path::new(r"\\server\share\a\..\x.png");
         assert!(is_remote(share) && is_remote(&plain(share)));
         assert_eq!(plain(share), Path::new(r"\\?\UNC\server\share\x.png"));
-        assert!(!is_remote(Path::new(r"C:\x.png")));
+        for path in [
+            r"\\?\GLOBALROOT\Device\Mup\server\share\x.png",
+            r"\\?\UNC\server\share\x.png",
+            r"\\.\UNC\server\share\x.png",
+        ] {
+            assert!(is_remote(Path::new(path)), "{path}");
+        }
+        for path in [r"C:\x.png", r"\\?\C:\x.png"] {
+            assert!(!is_remote(Path::new(path)), "{path}");
+        }
     }
 }
