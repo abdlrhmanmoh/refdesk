@@ -104,7 +104,7 @@ fn a_tiny_rectangle_is_dropped() {
 }
 
 #[test]
-fn the_eraser_takes_a_sweep_as_one_remove_and_spares_notes() {
+fn the_eraser_takes_a_sweep_as_one_step_and_spares_notes() {
     let stroke = refdesk_core::Item::path(
         1,
         Shape::Stroke {
@@ -132,7 +132,7 @@ fn the_eraser_takes_a_sweep_as_one_remove_and_spares_notes() {
     h.run();
     let applied = &h.state().source.applied;
     assert_eq!(applied.len(), 1, "one undo step for the sweep");
-    assert_eq!(applied[0], Edit::Remove(vec![1]));
+    assert_eq!(applied[0], Edit::Replace(vec![(1, vec![])]));
 
     // Sweeping where there is nothing adds no step.
     let at = screen(&h, [0., 200.]);
@@ -340,5 +340,28 @@ fn a_circle_is_resized_and_erased_like_any_line() {
     drag(&mut h, middle, vec2(20., 0.));
     assert_eq!(h.state().source.items.len(), 1);
     drag(&mut h, middle, vec2(100., 0.));
-    assert!(h.state().source.items.is_empty());
+    let open = &h.state().source.items[0];
+    assert_ne!(points(open).first(), points(open).last(), "a gap");
+}
+
+#[test]
+fn the_eraser_rubs_out_only_what_it_goes_over() {
+    let mut h = harness(vec![], vec![], 1.);
+    tool(&mut h, Tool::Pen);
+    let end = draw(&mut h, &[vec2(100., 0.), vec2(200., 0.)]);
+    finish(&mut h, end, Modifiers::NONE);
+    let whole = points(&h.state().source.items[0]).to_vec();
+    let middle = [(whole[0][0] + whole[whole.len() - 1][0]) / 2., whole[0][1]];
+    tool(&mut h, Tool::Eraser);
+    let at = screen(&h, middle);
+    drag(&mut h, at - vec2(0., 30.), vec2(0., 60.));
+    let State { source, .. } = h.state();
+    let [left, right] = &source.items[..] else {
+        panic!("{:?}", source.items)
+    };
+    assert_eq!(points(left)[0], whole[0]);
+    assert_eq!(points(right).last(), whole.last());
+    let gap = points(right)[0][0] - points(left)[points(left).len() - 1][0];
+    // The brush of 14, and the round ends of the line of 3.
+    assert!((gap - 17.).abs() < 0.1, "{gap}");
 }

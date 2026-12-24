@@ -136,8 +136,6 @@ pub struct BoardWidget {
     editor: Option<NoteEditor>,
     /// Where a color was asked for, until the shell takes it.
     sample: Option<refdesk_core::Pt>,
-    /// Something to tell the person, until the shell takes it.
-    message: Option<&'static str>,
     /// An address to open, until the shell takes it.
     open: Option<Arc<str>>,
     /// The link under the pointer.
@@ -183,7 +181,6 @@ impl BoardWidget {
             navigation: Navigation::default(),
             editor: None,
             sample: None,
-            message: None,
             open: None,
             link: None,
         }
@@ -226,11 +223,6 @@ impl BoardWidget {
         }
     }
 
-    /// Something to tell the person, once.
-    pub fn take_message(&mut self) -> Option<&'static str> {
-        self.message.take()
-    }
-
     /// The address of a link that was clicked, once. It comes from the board
     /// as it is: the shell decides whether it is safe to open.
     pub fn take_link(&mut self) -> Option<Arc<str>> {
@@ -254,16 +246,20 @@ impl BoardWidget {
         }
     }
 
-    /// Start cropping the selected image, if that is all that is selected.
+    /// Whether the crop tool waits for a click on a picture.
+    pub fn crop_waits(&self) -> bool {
+        self.cropping() && self.tools.cropped.is_none()
+    }
+
+    /// Start cropping the selected image, if that is all that is selected, or
+    /// else the one that is clicked next.
     fn start_crop(&mut self, source: &dyn BoardSource) {
         let picture = match source.selection() {
             &[id] => source.items().iter().find(|i| i.id == id),
             _ => None,
         };
-        match picture {
-            Some(item) if tools::croppable(item) => self.tools.crop(item.id),
-            _ => self.message = Some("Select one image to crop"),
-        }
+        let picture = picture.filter(|item| tools::croppable(item));
+        self.tools.crop(picture.map(|item| item.id));
     }
 
     /// Frame an item and select it, as when it is found by searching.
@@ -462,6 +458,7 @@ impl BoardWidget {
                     self.editor = Some(NoteEditor::new(*note));
                 }
                 Effect::Tool(tool) => self.tools.set_tool(tool),
+                Effect::Crop(id) => self.tools.crop(Some(id)),
                 Effect::Sample(at) => self.sample = Some(at),
                 Effect::Open(address) => self.open = Some(address),
             }
@@ -647,7 +644,15 @@ impl BoardWidget {
         self.click_out(&ctx, source);
         self.input(source, Input::Check);
         if self.solo.is_none() {
+            let shown = |w: &Self, source: &dyn BoardSource| {
+                (w.tools.tool(), w.tools.cropped, source.selection().to_vec())
+            };
+            let before = shown(self, source);
             self.gestures(ui, source, &response);
+            // The bars that tell of these have been drawn already.
+            if shown(self, source) != before {
+                ui.ctx().request_repaint();
+            }
         }
         if let Some(editor) = &mut self.editor {
             editor.follow(source.items());

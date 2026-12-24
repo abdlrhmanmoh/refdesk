@@ -390,7 +390,6 @@ fn cropping_ends_quietly_when_the_picture_goes() {
             button(&mut h, from, false);
             h.run();
             assert!(h.state().source.applied.is_empty());
-            assert!(h.state_mut().widget.take_message().is_none());
         }
     }
 }
@@ -456,7 +455,7 @@ fn finishing_applies_a_crop_and_a_drag_still_held() {
 }
 
 #[test]
-fn a_crop_needs_one_selected_picture() {
+fn without_one_selected_picture_a_crop_waits_for_a_click() {
     let locked = {
         let mut item = picture(0., 0, false, None);
         item.locked = true;
@@ -473,9 +472,7 @@ fn a_crop_needs_one_selected_picture() {
     ] {
         let mut h = harness(items, selection.clone(), 1.);
         send(&mut h, Command::Crop);
-        assert_eq!(h.state().widget.tools.tool(), Tool::Select);
-        let message = h.state_mut().widget.take_message();
-        assert_eq!(message, Some("Select one image to crop"));
+        assert!(h.state().widget.crop_waits());
         assert_eq!(h.state().source.selection, selection);
     }
 }

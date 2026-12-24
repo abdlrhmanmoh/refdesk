@@ -30,6 +30,9 @@ pub enum Edit {
     Add(Vec<Item>),
     Change(Vec<(u64, Change)>),
     Remove(Vec<u64>),
+    /// Each gives its place to these, of which the first keeps its id and the
+    /// others get new ones. With none it is removed.
+    Replace(Vec<(u64, Vec<Item>)>),
 }
 
 impl Edit {
@@ -57,6 +60,33 @@ impl Edit {
                 let gone: HashSet<u64> = ids.into_iter().collect();
                 items.retain(|i| i.hidden || i.locked || !gone.contains(&i.id));
                 Ok(vec![])
+            }
+            Edit::Replace(parts) => {
+                let mut parts: HashMap<u64, Vec<Item>> = parts.into_iter().collect();
+                let mut ids = vec![];
+                let mut out = Vec::with_capacity(items.len() + parts.len());
+                for item in items.drain(..) {
+                    let own = match item.hidden || item.locked {
+                        true => None,
+                        false => parts.remove(&item.id),
+                    };
+                    let Some(own) = own else {
+                        out.push(item);
+                        continue;
+                    };
+                    for (n, part) in own.into_iter().enumerate() {
+                        let id = match n {
+                            0 => item.id,
+                            _ => next + ids.len() as u64,
+                        };
+                        if n > 0 {
+                            ids.push(id);
+                        }
+                        out.push(Item { id, ..part });
+                    }
+                }
+                *items = out;
+                Ok(ids)
             }
         }
     }

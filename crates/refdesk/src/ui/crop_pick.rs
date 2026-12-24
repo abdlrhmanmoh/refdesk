@@ -285,14 +285,36 @@ fn the_toolbar_and_the_menu_start_a_crop() {
 }
 
 #[test]
-fn without_one_picture_selected_c_says_so() {
+fn without_a_picture_selected_c_crops_the_one_that_is_clicked() {
     let mut w = Open::new();
     lock(&w.h.state().board).selection = vec![2];
-    w.h.key_press(Key::C);
-    w.h.step();
-    w.h.step();
-    assert!(w.shows("Select one image to crop"));
+    w.key(Key::C);
+    assert!(w.shows("Click a picture to crop"));
+    // Not the board or the note.
+    w.click(300., -200.);
+    w.click(0., 180.);
+    assert!(w.shows("Click a picture to crop"));
+    w.click(-100., -50.);
+    assert!(w.shows("Drag the edges · Enter to crop · Esc to cancel"));
+    w.drag([200., 0.], vec2(-200., 0.));
+    w.key(Key::Enter);
+    let board = lock(&w.h.state().board);
+    assert_eq!(board.doc.items[0].bounds, [-200., -100., 200., 200.]);
+    assert_eq!(board.selection, [1]);
+    drop(board);
     assert_eq!(w.tool(), Tool::Select);
+}
+
+#[test]
+fn escape_or_c_again_leaves_a_crop_without_a_picture() {
+    for key in [Key::Escape, Key::C, Key::V] {
+        let mut w = Open::new();
+        lock(&w.h.state().board).selection.clear();
+        w.key(Key::C);
+        assert_eq!(w.tool(), Tool::Crop);
+        w.key(key);
+        assert_eq!(w.tool(), Tool::Select);
+    }
 }
 
 #[test]
@@ -493,10 +515,10 @@ fn a_color_read_for_another_board_or_after_another_choice_is_dropped() {
 fn a_toast_goes_away_and_the_window_is_idle_again() {
     let mut w = Open::new();
     lock(&w.h.state().board).selection.clear();
-    w.h.key_press(Key::C);
+    w.h.key_press(Key::T);
     w.h.step();
     w.h.step();
-    let toast = "Select one image to crop";
+    let toast = "Select an image first";
     assert!(w.shows(toast));
     // It asks for the frame that takes it away.
     let delay = w.h.output().viewport_output[&ViewportId::ROOT].repaint_delay;

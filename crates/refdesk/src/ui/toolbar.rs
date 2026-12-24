@@ -759,8 +759,9 @@ impl BoardApp {
             return platform::keys("Ctrl+Enter saves · Esc cancels");
         }
         match self.widget.tools.tool() {
+            _ if self.widget.crop_waits() => return "Click a picture to crop".into(),
             Tool::Crop => return "Drag the edges · Enter to crop · Esc to cancel".into(),
-            Tool::Eraser => return "Erase whole strokes, rectangles or arrows".into(),
+            Tool::Eraser => return "Rub out lines · Arrows and rectangles go whole".into(),
             Tool::Picker => return "Click to pick the original color".into(),
             _ => {}
         }
@@ -1201,7 +1202,7 @@ mod tests {
         h.run();
         assert!(shows(&h, "2 selected"));
         click(&mut h, "Eraser");
-        assert!(shows(&h, "Erase whole strokes"));
+        assert!(shows(&h, "Rub out lines"));
         click(&mut h, "Color picker");
         assert!(shows(&h, "Click to pick"));
         click(&mut h, "Pen");

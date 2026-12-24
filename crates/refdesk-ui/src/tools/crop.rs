@@ -22,6 +22,13 @@ pub(crate) fn croppable(item: &Item) -> bool {
     matches!(item.shape, Shape::Image(_)) && !item.hidden && !item.locked
 }
 
+/// The topmost picture under the pointer, also when something is drawn on it.
+fn picture_at(cx: &Cx, p: Pt) -> Option<u64> {
+    let mut items = cx.source.items().iter().rev();
+    let picture = items.find(|i| croppable(i) && i.hit(p, 0.));
+    picture.map(|i| i.id)
+}
+
 /// The part of its file that a picture shows.
 fn shown(item: &Item) -> Rect {
     item.picture().and_then(|p| p.crop).unwrap_or(WHOLE)
@@ -29,7 +36,7 @@ fn shown(item: &Item) -> Rect {
 
 #[derive(Default)]
 pub(super) struct Crop {
-    /// The picture, while the crop is on.
+    /// The picture, or `None` until one is clicked.
     id: Option<u64>,
     /// What the person has chosen to keep, in fractions of the file, so that it
     /// stays on the same pixels when an AI moves or turns the picture
@@ -48,9 +55,9 @@ struct Drag {
 }
 
 impl Crop {
-    pub(super) fn new(id: u64) -> Self {
+    pub(super) fn new(id: Option<u64>) -> Self {
         Self {
-            id: Some(id),
+            id,
             ..Self::default()
         }
     }
@@ -156,6 +163,12 @@ fn cursor([left, top, right, bottom]: Edges, rot: f64) -> egui::CursorIcon {
 
 impl Handler for Crop {
     fn press(&mut self, cx: &Cx, p: Pointer) -> Vec<Effect> {
+        if self.id.is_none() {
+            let Some(id) = picture_at(cx, p.world) else {
+                return vec![];
+            };
+            return vec![Effect::Select(vec![id], false), Effect::Crop(id)];
+        }
         let zoom = cx.zoom();
         let hold = self.picture(cx).and_then(|item| {
             let edges = edges_at(item, self.frame(item)?, p.world, zoom)?;
@@ -212,8 +225,8 @@ impl Handler for Crop {
     /// A picture that was deleted, hidden or locked meanwhile ends the crop.
     fn check(&mut self, cx: &Cx) -> Vec<Effect> {
         match self.picture(cx) {
-            Some(_) => vec![],
-            None => vec![Effect::Tool(Tool::Select)],
+            None if self.id.is_some() => vec![Effect::Tool(Tool::Select)],
+            _ => vec![],
         }
     }
 
@@ -223,6 +236,9 @@ impl Handler for Crop {
 
     fn preview(&self, cx: &Cx, hover: Option<Pointer>, out: &mut Preview) {
         let Some(item) = self.picture(cx) else {
+            if hover.is_some_and(|p| picture_at(cx, p.world).is_some()) {
+                out.cursor = egui::CursorIcon::PointingHand;
+            }
             return;
         };
         let Some(keep @ [x, y, w, h]) = self.frame(item) else {

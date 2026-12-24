@@ -105,6 +105,8 @@ pub enum Effect {
     Sample(Pt),
     /// Open the address of a link. See [`crate::BoardWidget::take_link`].
     Open(Arc<str>),
+    /// Crop this picture.
+    Crop(u64),
 }
 
 /// What to show over the board.
@@ -184,6 +186,8 @@ pub struct ToolState {
     rect_or_ellipse: Tool,
     /// The drawing tool to go back to once a color is picked.
     after_pick: Tool,
+    /// The picture that the crop tool is on.
+    pub(crate) cropped: Option<u64>,
 }
 
 impl Default for ToolState {
@@ -197,6 +201,7 @@ impl Default for ToolState {
             held: None,
             rect_or_ellipse: Tool::Rect,
             after_pick: Tool::Pen,
+            cropped: None,
         }
     }
 }
@@ -245,9 +250,10 @@ impl ToolState {
         }
     }
 
-    /// Crop the picture with this id.
-    pub(crate) fn crop(&mut self, id: u64) {
+    /// Crop the picture with this id, or the one that is clicked next.
+    pub(crate) fn crop(&mut self, id: Option<u64>) {
         self.set_tool(Tool::Crop);
+        self.cropped = id;
         self.handler = Box::new(crop::Crop::new(id));
     }
 

@@ -55,6 +55,20 @@ mod tests {
     }
 
     #[test]
+    fn an_item_gives_its_place_to_its_parts() {
+        let (mut board, _dir) = open();
+        let parts = vec![note(9, 10.), note(9, 20.), note(9, 30.)];
+        let edit = Edit::Replace(vec![(2, parts), (3, vec![]), (99, vec![note(9, 0.)])]);
+        assert_eq!(board.apply_edit(edit).unwrap(), [4, 5]);
+        assert_eq!(xs(&board), [0., 10., 20., 30.]);
+        let ids: Vec<u64> = board.doc.items.iter().map(|i| i.id).collect();
+        assert_eq!(ids, [1, 2, 4, 5]);
+        board.history(false).unwrap();
+        assert_eq!(xs(&board), [0., 200., 400.]);
+        assert_eq!(board.apply_edit(Edit::Add(vec![note(9, 0.)])).unwrap(), [6]);
+    }
+
+    #[test]
     fn missing_locked_and_hidden_items_are_left_alone() {
         let (mut board, _dir) = open();
         board
