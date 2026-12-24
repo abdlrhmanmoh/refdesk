@@ -77,7 +77,7 @@ fn delete_keeps_hidden_and_locked_items() {
     assert_eq!(board.delete_selected().unwrap(), 2);
     let left: Vec<u64> = board.doc.items.iter().map(|i| i.id).collect();
     assert_eq!(left, [2, 3, 5]);
-    assert_eq!(board.selection, [2, 3, 5]);
+    assert_eq!(board.selection, [3, 5], "what is locked is let go of");
     assert_saved(&board);
     let revision = board.doc.revision;
     assert_eq!(board.delete_selected().unwrap(), 0);

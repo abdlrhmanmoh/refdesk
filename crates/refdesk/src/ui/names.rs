@@ -131,7 +131,7 @@ fn the_menus_have_names() {
     w.click("Edit");
     w.check("edit menu");
     assert!(w.has(Role::Menu, "Edit the selection"));
-    assert!(w.has(Role::Button, "Align left"));
+    assert!(w.has(Role::Button, "Arrange"));
 }
 
 #[test]

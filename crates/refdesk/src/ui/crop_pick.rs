@@ -259,9 +259,9 @@ fn the_toolbar_and_the_menu_start_a_crop() {
     assert_eq!(w.tool(), Tool::Select);
     near(w.picture().bounds, [-200., -100., 300., 200.]);
     w.button("Edit");
-    w.button("Crop   C");
+    w.button("Crop C");
     assert_eq!(w.tool(), Tool::Crop);
-    assert!(!w.shows("Crop   C"), "the menu has closed");
+    assert!(!w.shows("Crop C"), "the menu has closed");
     // No menu over a crop.
     let at = w.at(0., 0.);
     for pressed in [true, false] {
@@ -273,7 +273,7 @@ fn the_toolbar_and_the_menu_start_a_crop() {
         });
     }
     w.settle();
-    assert!(!w.shows("Delete   Del"));
+    assert!(!w.shows("Delete Del"));
     assert_eq!(w.tool(), Tool::Crop);
 
     // Only one picture can be cropped.
@@ -281,7 +281,7 @@ fn the_toolbar_and_the_menu_start_a_crop() {
     w.key(Key::Escape);
     lock(&w.h.state().board).selection = vec![1, 2];
     w.button("Edit");
-    assert!(!w.shows("Crop   C"));
+    assert!(!w.shows("Crop C"));
 }
 
 #[test]

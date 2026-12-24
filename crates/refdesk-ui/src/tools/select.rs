@@ -36,15 +36,16 @@ enum Gesture {
     Resize,
 }
 
-/// The topmost item under the pointer. Lines and drawn frames are hit on the
-/// line, so that what a frame surrounds stays reachable.
+/// The topmost item under the pointer, looking through locked ones. Lines and
+/// drawn frames are hit on the line, so that what a frame surrounds stays
+/// reachable.
 pub(super) fn hit(cx: &Cx, world: Pt) -> Option<u64> {
     let near = 5. / cx.source.view().zoom;
     cx.source
         .items()
         .iter()
         .rev()
-        .find(|item| !item.hidden && item.hit(world, near))
+        .find(|item| !item.hidden && !item.locked && item.hit(world, near))
         .map(|item| item.id)
 }
 
@@ -145,7 +146,9 @@ impl Handler for Select {
                     cx.source
                         .items()
                         .iter()
-                        .filter(|i| !i.hidden && !had.contains(&i.id) && i.touches(area))
+                        .filter(|i| {
+                            !i.hidden && !i.locked && !had.contains(&i.id) && i.touches(area)
+                        })
                         .map(|i| i.id),
                 );
                 vec![Effect::Select(ids, false)]
@@ -190,10 +193,12 @@ impl Handler for Select {
                 .iter()
                 .any(|i| i.id == id && matches!(i.shape, refdesk_core::Shape::Image(_)))
         });
-        // A note is typed into. A locked one cannot be changed, so it is framed.
-        let note = cx.source.items().iter().find(|i| {
-            Some(i.id) == hit && !i.locked && matches!(i.shape, refdesk_core::Shape::Note { .. })
-        });
+        // A note is typed into.
+        let note = cx
+            .source
+            .items()
+            .iter()
+            .find(|i| Some(i.id) == hit && matches!(i.shape, refdesk_core::Shape::Note { .. }));
         if let Some(note) = note {
             return vec![Effect::Write(Box::new(note.clone()))];
         }

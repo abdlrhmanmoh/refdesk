@@ -337,7 +337,7 @@ fn a_double_click_edits_a_note_and_an_unchanged_one_is_no_step() {
     assert_eq!(w.words(1), "a");
     assert_eq!(w.revision(), revision);
 
-    // A locked note cannot be changed, so a double click only frames it.
+    // A locked note cannot be changed, so a double click goes through it.
     lock(&w.h.state().board)
         .change(|items| {
             items[0].locked = true;
