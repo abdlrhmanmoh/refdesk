@@ -732,6 +732,11 @@ impl BoardApp {
                 revision,
                 Task::start(&self.wake, move || jobs::save_copy(storage, doc, path)),
             ));
+        } else {
+            drop(board);
+            self.notices.push(Notice::Text(
+                "The copy was not saved: another board was opened meanwhile.".into(),
+            ));
         }
     }
 

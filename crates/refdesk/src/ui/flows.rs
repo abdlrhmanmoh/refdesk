@@ -1072,3 +1072,24 @@ fn files_chosen_for_a_board_do_not_go_to_another() {
     assert_eq!(w.items(), 0);
     assert!(w.shows("1 file was not added: another board was opened"));
 }
+
+#[test]
+fn a_copy_that_could_not_be_saved_after_another_board_was_opened_is_told() {
+    let mut w = Open::new();
+    let next = other();
+    let storage = lock(&w.h.state().board).storage.clone();
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the other board", |w| w.items() == 0);
+    // The dialog was still up.
+    let path = w.dir.path().join("copy.refdesk");
+    w.choose_file(path.clone());
+    let pick = Pick::Copy {
+        folder: w.dir.path().to_owned(),
+        name: "copy.refdesk".into(),
+    };
+    w.h.state_mut().ask_for(Asked::Copy(storage), pick);
+    w.until("the choice", |w| w.h.state().dialog.is_none());
+    w.step();
+    assert!(!path.exists());
+    assert!(w.shows("The copy was not saved: another board was opened"));
+}
