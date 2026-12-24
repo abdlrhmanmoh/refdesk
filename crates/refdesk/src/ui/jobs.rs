@@ -116,11 +116,31 @@ pub enum Pick {
     /// Where to make a new board.
     New,
     /// Where to write the board under a new name.
-    SaveAs,
+    SaveAs(Near),
     /// A folder of pictures to add.
     Folder,
     /// Where to export the board as a picture.
-    Export,
+    Export(Near),
+    /// Where to save the selected items as a picture.
+    Selection(Near),
+}
+
+/// Where a dialog starts and the name it suggests, after the board on screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Near {
+    /// `None` where the system likes.
+    pub folder: Option<PathBuf>,
+    pub name: String,
+}
+
+impl Near {
+    fn apply(self, dialog: rfd::AsyncFileDialog) -> rfd::AsyncFileDialog {
+        let dialog = dialog.set_file_name(self.name);
+        match self.folder {
+            Some(folder) => dialog.set_directory(folder),
+            None => dialog,
+        }
+    }
 }
 
 /// The system's dialog. It is made here, on the window's thread, as some
@@ -164,17 +184,19 @@ pub fn system_dialog(pick: Pick) -> Picking {
             .set_title("New board")
             .set_file_name("Study.refdesk")
             .save_file()),
-        Pick::SaveAs => one(board_to_save()
-            .set_title("Save board as")
-            .set_file_name("Study.refdesk")
+        Pick::SaveAs(near) => one(near
+            .apply(board_to_save().set_title("Save board as"))
             .save_file()),
         Pick::Folder => one(rfd::AsyncFileDialog::new()
             .set_title("Add a folder of images")
             .pick_folder()),
-        Pick::Export => one(rfd::AsyncFileDialog::new()
-            .set_title("Export PNG")
+        Pick::Export(near) => one(near
+            .apply(rfd::AsyncFileDialog::new().set_title("Export PNG"))
             .add_filter("PNG picture", &["png"])
-            .set_file_name("refdesk.png")
+            .save_file()),
+        Pick::Selection(near) => one(near
+            .apply(rfd::AsyncFileDialog::new().set_title("Save as picture"))
+            .add_filter("PNG or JPG picture", &["png", "jpg", "jpeg"])
             .save_file()),
     }
 }

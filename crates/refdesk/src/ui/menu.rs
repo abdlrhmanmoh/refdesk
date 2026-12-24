@@ -247,7 +247,7 @@ fn selection_entries(ui: &mut Ui, chosen: &Chosen, pick: &mut Option<Pick>) {
         }
         ui.separator();
     }
-    ui.menu_button("See-through", |ui| {
+    ui.menu_button("Opacity", |ui| {
         for percent in [100, 75, 50, 25] {
             let button = Button::new(format!("{percent}%"));
             let current = chosen.opacity == Some(percent);
@@ -289,11 +289,17 @@ fn selection_entries(ui: &mut Ui, chosen: &Chosen, pick: &mut Option<Pick>) {
         (Action::Duplicate, "Duplicate", "Ctrl D"),
         (Action::Front, "Bring to front", "]"),
         (Action::Back, "Send to back", "["),
-        (Action::Delete, "Delete", "Del"),
     ] {
         if entry(ui, name, keys) {
             act(pick, what);
         }
+    }
+    ui.separator();
+    if entry(ui, "Save as picture…", "") {
+        *pick = Some(Pick::Command(Command::ExportSelection));
+    }
+    if entry(ui, "Delete", "Del") {
+        act(pick, Action::Delete);
     }
 }
 
@@ -623,12 +629,12 @@ mod tests {
     fn see_through_and_grayscale_change_all_that_is_selected() {
         let mut w = Window::new();
         w.select(&[2, 3]);
-        let after = w.one_step(|w| w.pick_in("See-through", "50%"));
+        let after = w.one_step(|w| w.pick_in("Opacity", "50%"));
         assert_eq!([after[1].opacity, after[2].opacity], [0.5, 0.5]);
         w.select(&[2]);
-        w.pick_in("See-through", "25%");
+        w.pick_in("Opacity", "25%");
         w.pick("Edit");
-        w.pick("See-through");
+        w.pick("Opacity");
         let on = |w: &Window, name| {
             let node = w.h.get_by_label(name).accesskit_node();
             node.toggled() == Some(egui::accesskit::Toggled::True)
@@ -733,26 +739,22 @@ mod tests {
             "Duplicate Ctrl D",
             "Bring to front ]",
             "Send to back [",
+            "Save as picture…",
             "Delete Del",
         ];
         let turn = ["Rotate T", "Mirror M", "Flip upside down Shift M"];
         let gray = "Grayscale Alt G";
-        let picture = [
-            &["Crop C"][..],
-            &turn,
-            &["See-through", gray, "Lock L"],
-            &end,
-        ];
+        let picture = [&["Crop C"][..], &turn, &["Opacity", gray, "Lock L"], &end];
         assert_eq!(w.entries(), picture.concat());
         w.right_click(ON[1]);
-        let note = [&["See-through", "Color", "Lock L"][..], &end];
+        let note = [&["Opacity", "Color", "Lock L"][..], &end];
         assert_eq!(w.entries(), note.concat());
         w.select(&[2, 3]);
         w.pick("Edit");
         let both = [
             &["Tidy into rows Ctrl P", "Arrange"][..],
             &turn,
-            &["See-through", gray, "Color", "Lock L", "Group Ctrl G"],
+            &["Opacity", gray, "Color", "Lock L", "Group Ctrl G"],
             &end,
         ];
         assert_eq!(w.entries(), both.concat());
@@ -801,7 +803,7 @@ mod tests {
         w.right_click([200., 100.]);
         assert_eq!(w.selection(), [1]);
         assert!(!w.entries().is_empty());
-        w.click(ON[1]);
+        w.click([-250., 0.]);
         assert!(w.entries().is_empty());
         // So does a key that does what the menu offers.
         w.right_click(ON[1]);

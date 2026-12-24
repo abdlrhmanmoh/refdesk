@@ -33,8 +33,8 @@ The five downloads are installed, used and removed on clean systems by the Downl
 - An AI client that silently gives up on `board_watch` can still take the next message unread. Idea: hold it in `Desk`
   until that AI calls again.
 - In a folder shared by several users, only the one whose lock file it is can edit a board.
-- The Save as and export dialogs start in the home folder, and export suggests `refdesk.png`, instead of the board's
-  folder and name.
+- egui decodes a pasted picture on the window's thread, about 0.2 s for 24 megapixels. Turning off eframe's
+  `clipboard_shortcuts` would avoid it, but then text fields need a paste of our own.
 - `Task::start`, `Releases::add` and `Adding::start` in `ui/jobs.rs`, and `discard_elsewhere` in `ui.rs`, start a thread
   each. A burst of them has no limit.
 - `BoardApp` in `ui.rs` does a lot: leaving and saving, dialogs, the queue of files, the clipboard. Take the state

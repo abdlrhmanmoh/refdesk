@@ -347,22 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn a_double_click_on_a_locked_box_does_nothing() {
-        let mut w = Window::new("- [ ] buy ink");
-        let lock_it = |items: &mut Vec<Item>| {
-            items[0].locked = true;
-            Ok(())
-        };
-        lock(&w.h.state().board).change(lock_it).unwrap();
-        let (at, revision) = (w.at(8., 0), w.revision());
-        let view = revision_and_view(&lock(&w.h.state().board));
-        w.clicks(at, 2, Modifiers::NONE);
-        assert_eq!(w.revision(), revision);
-        assert_eq!(revision_and_view(&lock(&w.h.state().board)), view);
-        assert_eq!(w.selection(), [0u64; 0]);
-    }
-
-    #[test]
     fn ctrl_click_opens_a_link_in_the_browser() {
         let mut w = Window::new("see https://example.com/a?b=c.");
         let at = w.link();

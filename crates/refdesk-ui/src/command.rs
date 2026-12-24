@@ -50,6 +50,8 @@ pub enum Command {
     AddImages,
     AddFolder,
     Export,
+    /// The selected items as a picture. In the menu only.
+    ExportSelection,
 }
 
 /// The commands pressed this frame; none while `typing` in a text field.

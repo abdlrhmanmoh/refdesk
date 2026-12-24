@@ -179,6 +179,7 @@ pub struct BoardApp {
     /// Copied items and pasted pictures, through the system clipboard.
     clipboard: Clipboard,
     look: clipboard::Look,
+    put: clipboard::Put,
     /// The right-click menu of the selection.
     menu: Menu,
     eyedropper: Eyedropper,
@@ -219,9 +220,10 @@ enum Asked {
     Copy(Storage),
     New,
     Folder,
-    /// The board with these files under a new name, or as a picture.
+    /// The board with these files under a new name, or as a picture: all of it
+    /// or only these items.
     SaveAs(Storage),
-    Export(Storage),
+    Export(Storage, Option<Vec<u64>>),
 }
 
 /// One line for the person, until they dismiss it.
@@ -409,6 +411,10 @@ impl BoardApp {
             // Never the clipboard of whoever runs the tests.
             #[cfg(test)]
             look: Arc::new(|| clipboard::Found::Nothing),
+            #[cfg(not(test))]
+            put: clipboard::put(),
+            #[cfg(test)]
+            put: Arc::new(Ok),
             menu: Menu::default(),
             eyedropper: Eyedropper::default(),
             links: Links::default(),
@@ -462,7 +468,7 @@ impl BoardApp {
             Asked::Copy(storage) => self.write_copy(storage, first),
             Asked::New => self.new_board(first),
             Asked::SaveAs(storage) => self.save_as(storage, first),
-            Asked::Export(storage) => self.export(storage, first),
+            Asked::Export(storage, only) => self.export(storage, first, only),
         }
     }
 

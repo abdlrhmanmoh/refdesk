@@ -656,13 +656,21 @@ impl BoardApp {
     /// What `command` asks the person for, if it is about files.
     pub(super) fn wanted(&self, command: Command) -> Option<(Asked, Pick)> {
         let storage = || lock(&self.board).storage.clone();
+        let selection = || lock(&self.board).selection.clone();
         Some(match command {
             Command::New => (Asked::New, Pick::New),
             Command::Open => (Asked::Open, Pick::Board),
-            Command::SaveAs => (Asked::SaveAs(storage()), Pick::SaveAs),
+            Command::SaveAs => (Asked::SaveAs(storage()), Pick::SaveAs(self.near("refdesk"))),
             Command::AddImages => (Asked::Add, Pick::Files),
             Command::AddFolder => (Asked::Folder, Pick::Folder),
-            Command::Export if !self.files.exporting() => (Asked::Export(storage()), Pick::Export),
+            Command::Export if !self.files.exporting() => (
+                Asked::Export(storage(), None),
+                Pick::Export(self.near("png")),
+            ),
+            Command::ExportSelection if !self.files.exporting() => (
+                Asked::Export(storage(), Some(selection())),
+                Pick::Selection(self.near("png")),
+            ),
             _ => return None,
         })
     }
