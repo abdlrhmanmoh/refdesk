@@ -3,7 +3,7 @@
 //! what the board menu has too.
 
 use super::icons::{Icon, IconButton, swatch};
-use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin, slideshow};
+use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin, scrolled, slideshow};
 use crate::company::{items, whom};
 use crate::theme::{self, Look};
 use egui::accesskit::{HasPopup, Role};
@@ -66,8 +66,16 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ),
     ("Finish note", "Ctrl Enter or click out"),
     ("Hide controls / cancel", "Tab / Esc"),
+    ("Size of the controls", "Ctrl + / Ctrl − / Ctrl 0"),
     ("This list", "?"),
 ];
+
+/// What a dialog has around a list that scrolls by itself, so that its button is
+/// always there.
+const LIST_ROOM: f32 = 140.;
+
+/// Around a menu that is as high as the window.
+pub(super) const MENU_ROOM: f32 = 60.;
 
 /// Something to read over the board.
 #[derive(Clone, Copy, PartialEq)]
@@ -198,67 +206,70 @@ impl BoardApp {
         let free = self.dialog.is_none() && self.leaving.is_none();
         let other = free && self.opening.is_none();
         let menu = ui.menu_button(RichText::new(shown).strong(), |ui| {
-            ui.set_min_width(230.);
+            let small = ui.ctx().content_rect().width() - 40.;
+            ui.set_min_width(230_f32.min(small));
             legible_keys(ui);
-            let mut entry = |ui: &mut Ui, on, name: &str, keys: &str, what| {
-                let button = egui::Button::new(name).shortcut_text(platform::keys(keys));
-                if ui.add_enabled(on, button).clicked() {
-                    *press = Some(what);
+            scrolled(ui, MENU_ROOM, |ui| {
+                let mut entry = |ui: &mut Ui, on, name: &str, keys: &str, what| {
+                    let button = egui::Button::new(name).shortcut_text(platform::keys(keys));
+                    if ui.add_enabled(on, button).clicked() {
+                        *press = Some(what);
+                    }
+                };
+                for (on, name, keys, command) in [
+                    (other, "New…", "Ctrl Shift N", Command::New),
+                    (other, "Open…", "Ctrl Shift O", Command::Open),
+                    (true, "Save", "Ctrl S", Command::Save),
+                    (free, "Save as…", "Ctrl Shift S", Command::SaveAs),
+                ] {
+                    entry(ui, on, name, keys, Press::Command(command));
                 }
-            };
-            for (on, name, keys, command) in [
-                (other, "New…", "Ctrl Shift N", Command::New),
-                (other, "Open…", "Ctrl Shift O", Command::Open),
-                (true, "Save", "Ctrl S", Command::Save),
-                (free, "Save as…", "Ctrl Shift S", Command::SaveAs),
-            ] {
-                entry(ui, on, name, keys, Press::Command(command));
-            }
-            ui.separator();
-            for (on, name, keys, command) in [
-                (free, "Add images…", "Ctrl O", Command::AddImages),
-                (free, "Add folder…", "Ctrl I", Command::AddFolder),
-                (
-                    free && !self.files.exporting(),
-                    "Export PNG…",
-                    "Ctrl E",
-                    Command::Export,
-                ),
-            ] {
-                entry(ui, on, name, keys, Press::Command(command));
-            }
-            ui.separator();
-            for (on, name, keys, command) in [
-                (undo, "Undo", "Ctrl Z", Command::Undo),
-                (redo, "Redo", "Ctrl Shift Z", Command::Redo),
-                (true, "Select all", "Ctrl A", Command::SelectAll),
-            ] {
-                entry(ui, on, name, keys, Press::Command(command));
-            }
-            // Also with AIs switched off, as that may be just why.
-            if assistants || ai {
-                entry(ui, ai, "Undo the AI's last change", "", Press::UndoAi);
-            }
-            entry(ui, true, "Find…", "Ctrl F", Press::Find);
-            if slideshow::possible(&lock(&self.board)) {
-                entry(ui, true, "Slideshow…", "", Press::Slideshow);
-            }
-            ui.separator();
-            // Read once each time the menu opens, as the desktop can change it.
-            let state = *self
-                .on_top
-                .seen
-                .get_or_insert_with(|| pin::state(frame, self.on_top.wanted));
-            // Not there where the desktop does not leave it to us.
-            if let Some(on) = state {
-                let state = if on { "On" } else { "Off" };
-                entry(ui, true, "Always on top", state, Press::OnTop);
-            }
-            if assistants {
-                entry(ui, true, "AI assistants…", "", Press::Assistants);
-            }
-            entry(ui, true, "Settings…", "", Press::Settings);
-            entry(ui, true, "Keyboard shortcuts", "?", Press::Help);
+                ui.separator();
+                for (on, name, keys, command) in [
+                    (free, "Add images…", "Ctrl O", Command::AddImages),
+                    (free, "Add folder…", "Ctrl I", Command::AddFolder),
+                    (
+                        free && !self.files.exporting(),
+                        "Export PNG…",
+                        "Ctrl E",
+                        Command::Export,
+                    ),
+                ] {
+                    entry(ui, on, name, keys, Press::Command(command));
+                }
+                ui.separator();
+                for (on, name, keys, command) in [
+                    (undo, "Undo", "Ctrl Z", Command::Undo),
+                    (redo, "Redo", "Ctrl Shift Z", Command::Redo),
+                    (true, "Select all", "Ctrl A", Command::SelectAll),
+                ] {
+                    entry(ui, on, name, keys, Press::Command(command));
+                }
+                // Also with AIs switched off, as that may be just why.
+                if assistants || ai {
+                    entry(ui, ai, "Undo the AI's last change", "", Press::UndoAi);
+                }
+                entry(ui, true, "Find…", "Ctrl F", Press::Find);
+                if slideshow::possible(&lock(&self.board)) {
+                    entry(ui, true, "Slideshow…", "", Press::Slideshow);
+                }
+                ui.separator();
+                // Read once each time the menu opens, as the desktop can change it.
+                let state = *self
+                    .on_top
+                    .seen
+                    .get_or_insert_with(|| pin::state(frame, self.on_top.wanted));
+                // Not there where the desktop does not leave it to us.
+                if let Some(on) = state {
+                    let state = if on { "On" } else { "Off" };
+                    entry(ui, true, "Always on top", state, Press::OnTop);
+                }
+                if assistants {
+                    entry(ui, true, "AI assistants…", "", Press::Assistants);
+                }
+                entry(ui, true, "Settings…", "", Press::Settings);
+                entry(ui, true, "Keyboard shortcuts", "?", Press::Help);
+            });
         });
         if menu.inner.is_none() {
             self.on_top.seen = None;
@@ -582,24 +593,14 @@ impl BoardApp {
                 Help::Shortcuts => {
                     ui.heading(name);
                     ui.add_space(8.);
-                    scrolled(ui, |ui| {
-                        egui::Grid::new("shortcuts")
-                            .num_columns(2)
-                            .spacing([32., 6.])
-                            .show(ui, |ui| {
-                                let ai = self.ai().then_some(("Write to the AI, here", "/"));
-                                for (name, keys) in SHORTCUTS.iter().copied().chain(ai) {
-                                    ui.label(name);
-                                    ui.weak(platform::keys(keys));
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                    let ai = self.ai().then_some(("Write to the AI, here", "/"));
+                    let keys = SHORTCUTS.iter().copied().chain(ai);
+                    scrolled(ui, LIST_ROOM, |ui| shortcuts(ui, keys));
                 }
                 Help::Assistants => {
                     ui.heading(name);
                     ui.add_space(8.);
-                    scrolled(ui, |ui| self.assistants(ui));
+                    scrolled(ui, LIST_ROOM, |ui| self.assistants(ui));
                 }
                 Help::Settings => {
                     ui.heading(name);
@@ -622,13 +623,14 @@ impl BoardApp {
         ui.set_width(340_f32.min(ui.ctx().content_rect().width() - 60.));
         ui.spacing_mut().interact_size.y = 28.;
         ui.add_space(8.);
+        let wide = ui.available_width() - 72.;
         let rows = egui::Grid::new("settings").num_columns(2);
         rows.spacing([24., 10.]).show(ui, |ui| {
             let label = ui.label("Colors");
             let choice = egui::ComboBox::from_id_salt("colors")
                 .selected_text(self.look.name())
-                .width(200.)
-                .height(400.)
+                .width(wide)
+                .height(400_f32.min(ui.ctx().content_rect().height() - 40.))
                 // To look at one after the other.
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
             let choice = choice.show_ui(ui, |ui| {
@@ -636,10 +638,21 @@ impl BoardApp {
                 for name in [Look::SYSTEM].into_iter().chain(sets) {
                     let chosen = self.look.name() == name;
                     if ui.selectable_label(chosen, name).clicked() {
-                        self.look = Look::named(name);
+                        self.look = self.look.named(name);
                         // The bars have been drawn already.
                         ui.ctx().request_repaint();
                     }
+                }
+            });
+            choice.response.labelled_by(label.id);
+            ui.end_row();
+            let label = ui.label("Size");
+            let choice = egui::ComboBox::from_id_salt("size")
+                .selected_text(format!("{}%", self.look.size))
+                .width(wide);
+            let choice = choice.show_ui(ui, |ui| {
+                for size in theme::SIZES {
+                    ui.selectable_value(&mut self.look.size, size, format!("{size}%"));
                 }
             });
             choice.response.labelled_by(label.id);
@@ -676,15 +689,23 @@ impl BoardApp {
     }
 }
 
-/// What may be longer than the window in a dialog.
-fn scrolled(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
-    let height = ui.ctx().content_rect().height() - 140.;
-    egui::ScrollArea::vertical()
-        .max_height(height)
-        // At once, or the dialog grows with every frame and its button moves
-        // away from the pointer.
-        .min_scrolled_height(height)
-        .show(ui, show);
+fn shortcuts<'a>(ui: &mut Ui, all: impl Iterator<Item = (&'a str, &'a str)>) {
+    const GAP: f32 = 32.;
+    let width = 490_f32.min(ui.ctx().content_rect().width() - 40.) - GAP;
+    let grid = egui::Grid::new("shortcuts").num_columns(2);
+    grid.spacing([GAP, 6.]).show(ui, |ui| {
+        let cell = |ui: &mut Ui, part: f32, text: RichText| {
+            ui.vertical(|ui| {
+                ui.set_max_width(width * part);
+                ui.add(egui::Label::new(text).wrap());
+            });
+        };
+        for (name, keys) in all {
+            cell(ui, 0.55, name.into());
+            cell(ui, 0.45, RichText::new(platform::keys(keys)).weak());
+            ui.end_row();
+        }
+    });
 }
 
 /// In a menu the keys are also read on the entry under the pointer, where weak

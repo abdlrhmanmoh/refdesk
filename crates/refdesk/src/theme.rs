@@ -246,16 +246,30 @@ impl Colors {
     }
 }
 
+/// How large the controls can be, in percent of what the system asks for.
+pub const SIZES: [u32; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
+
 /// How the person wants the window to look.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Look {
     /// `None` for light or dark as the system is.
     pub colors: Option<&'static Colors>,
+    /// One of `SIZES`.
+    pub size: u32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            colors: None,
+            size: 100,
+        }
+    }
 }
 
 impl PartialEq for Look {
     fn eq(&self, other: &Self) -> bool {
-        self.name() == other.name()
+        (self.name(), self.size) == (other.name(), other.size)
     }
 }
 
@@ -268,9 +282,32 @@ impl Look {
     }
 
     /// A name we do not know, such as one from a later version, is no choice.
-    pub fn named(name: &str) -> Self {
+    pub fn named(self, name: &str) -> Self {
         Self {
             colors: SETS.iter().find(|c| c.name == name),
+            ..self
+        }
+    }
+
+    /// The same for a size.
+    pub fn sized(self, percent: u64) -> Self {
+        let size = SIZES.into_iter().find(|&s| u64::from(s) == percent);
+        Self {
+            size: size.unwrap_or(Self::default().size),
+            ..self
+        }
+    }
+
+    /// The next size up or down, if there is one.
+    pub fn step(self, up: bool) -> Self {
+        let mut sizes = SIZES.into_iter();
+        let next = match up {
+            true => sizes.find(|&s| s > self.size),
+            false => sizes.rfind(|&s| s < self.size),
+        };
+        Self {
+            size: next.unwrap_or(self.size),
+            ..self
         }
     }
 
@@ -286,7 +323,10 @@ impl Look {
         let now: Option<&'static Colors> = ctx.data(|d| d.get_temp(Id::NULL));
         if now.is_none() {
             fonts(ctx);
+            // Its steps are not ours, and it keeps none of them.
+            ctx.options_mut(|o| o.zoom_with_keyboard = false);
         }
+        ctx.set_zoom_factor(self.size as f32 / 100.);
         // The title bar goes along. Told a theme, winit would no longer say when
         // the system changes, which it does everywhere but on Linux.
         ctx.set_theme(match self.colors {
@@ -430,10 +470,10 @@ mod tests {
     #[test]
     fn a_choice_is_known_by_its_name() {
         for c in &SETS {
-            assert_eq!(Look::named(c.name).name(), c.name);
+            assert_eq!(Look::default().named(c.name).name(), c.name);
         }
         for other in [Look::SYSTEM, "Beige", ""] {
-            assert_eq!(Look::named(other).name(), Look::SYSTEM);
+            assert_eq!(Look::default().named(other).name(), Look::SYSTEM);
         }
     }
 }

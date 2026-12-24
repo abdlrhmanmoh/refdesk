@@ -248,7 +248,7 @@ impl BoardApp {
         let shown = dialog("slideshow", "Slideshow").show(ctx, |ui| {
             ui.label(line);
             ui.add_space(8.);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (seconds, name) in TIMES {
                     ui.selectable_value(&mut choice.seconds, seconds, name);
                 }

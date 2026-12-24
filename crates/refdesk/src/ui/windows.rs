@@ -13,6 +13,24 @@ use std::time::{Duration, Instant};
 const HANDOVER: Duration = Duration::from_secs(3);
 
 impl BoardApp {
+    /// Ctrl with plus, minus and 0 change the size of the controls, as in a
+    /// browser, also while a field has the other keys.
+    pub(super) fn size_keys(&mut self, ctx: &Context) {
+        use egui::gui_zoom::kb_shortcuts::{ZOOM_IN, ZOOM_IN_SECONDARY, ZOOM_OUT, ZOOM_RESET};
+        let pressed = |key| ctx.input_mut(|i| i.consume_shortcut(key));
+        let look = if pressed(&ZOOM_IN) || pressed(&ZOOM_IN_SECONDARY) {
+            self.look.step(true)
+        } else if pressed(&ZOOM_OUT) {
+            self.look.step(false)
+        } else if pressed(&ZOOM_RESET) {
+            self.look.sized(100)
+        } else {
+            return;
+        };
+        self.look = look;
+        ctx.request_repaint();
+    }
+
     /// Write down how the person wants the window to look, and tell the others.
     pub(super) fn keep_look(&mut self) {
         if let Some(done) = self.keeping.as_ref().and_then(Task::poll) {

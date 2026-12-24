@@ -238,9 +238,7 @@ impl BoardApp {
         let board = self.widget.rect();
         if let Some(here) = here {
             // The view can move under the box.
-            let size = [f64::from(board.width()), f64::from(board.height())];
-            let [x, y] = lock(&self.board).doc.view.screen(here, size);
-            let spot = board.min + vec2(x as f32, y as f32);
+            let spot = self.widget.area().at(lock(&self.board).doc.view, here);
             let colors = theme::colors(ctx);
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Middle,
@@ -418,10 +416,7 @@ impl BoardApp {
 
     /// The point of the board at a point of the window.
     pub(super) fn board_point(&self, at: Pos2) -> Pt {
-        let rect = self.widget.rect();
-        let size = [f64::from(rect.width()), f64::from(rect.height())];
-        let from = [at.x - rect.min.x, at.y - rect.min.y].map(f64::from);
-        lock(&self.board).doc.view.world(from, size)
+        self.widget.area().world(lock(&self.board).doc.view, at)
     }
 
     /// What the dialog about the AIs shows.

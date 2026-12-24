@@ -75,7 +75,6 @@ impl BoardApp {
             return;
         }
         let area = self.widget.rect();
-        let size = [f64::from(area.width()), f64::from(area.height())];
         let mut pinned: HashMap<u64, Option<&Item>> =
             open.iter().filter_map(|c| Some((c.on?, None))).collect();
         for item in board.doc.items.iter() {
@@ -88,8 +87,8 @@ impl BoardApp {
             .iter()
             .map(|c| {
                 let item = c.on.and_then(|id| pinned.get(&id).copied().flatten());
-                let at = view.screen(c.spot(item.map_or(&[], std::slice::from_ref)), size);
-                (c.id, area.min + vec2(at[0] as f32, at[1] as f32))
+                let spot = c.spot(item.map_or(&[], std::slice::from_ref));
+                (c.id, self.widget.area().at(view, spot))
             })
             .collect();
         drop(board);

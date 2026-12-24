@@ -8,6 +8,7 @@
 //! from their frame, pass keyboard commands to [`BoardWidget::command`] and
 //! handle drops themselves.
 
+mod area;
 mod command;
 mod editor;
 mod marks;
@@ -15,6 +16,7 @@ mod navigation;
 mod source;
 pub mod tools;
 
+pub use area::Area;
 pub use command::{Command, commands};
 pub use marks::{Colors, Mark};
 pub use source::BoardSource;
@@ -30,7 +32,7 @@ use std::{
 };
 use tools::{Effect, Input, Pointer};
 
-/// Selection outline: line width and distance from the item, in logical pixels.
+/// Selection outline: line width and distance from the item, in points.
 const OUTLINE: f64 = 2.;
 const GAP: f64 = 4.;
 /// One wheel notch, in egui's scroll points.
@@ -127,7 +129,7 @@ pub struct BoardWidget {
     /// The button that started the gesture under way.
     button: egui::PointerButton,
     /// Where the board was drawn last.
-    rect: egui::Rect,
+    area: Area,
     marks: Vec<Mark>,
     navigation: Navigation,
     /// The note being typed.
@@ -173,7 +175,10 @@ impl BoardWidget {
             hidden: false,
             solo: None,
             button: egui::PointerButton::Primary,
-            rect: egui::Rect::ZERO,
+            area: Area {
+                rect: egui::Rect::ZERO,
+                scale: 1.,
+            },
             marks: Vec::new(),
             navigation: Navigation::default(),
             editor: None,
@@ -186,7 +191,12 @@ impl BoardWidget {
 
     /// Where the board was drawn last.
     pub fn rect(&self) -> egui::Rect {
-        self.rect
+        self.area.rect
+    }
+
+    /// The same, to go from points of the window to points of the board.
+    pub fn area(&self) -> Area {
+        self.area
     }
 
     /// What is behind the items of a board, given the color of its `own` if it
@@ -346,8 +356,8 @@ impl BoardWidget {
             }
             Command::ZoomIn | Command::ZoomOut => {
                 let k = if command == Command::ZoomIn { 1. } else { -1. };
-                let size = [self.rect.width(), self.rect.height()].map(f64::from);
-                self.zoom(source, [size[0] / 2., size[1] / 2.], 1.16_f64.powf(k), size);
+                let size = self.area.size();
+                self.zoom(source, [size[0] / 2., size[1] / 2.], 1.16_f64.powf(k));
             }
             Command::Actual => {
                 let mut view = source.view();
@@ -370,15 +380,10 @@ impl BoardWidget {
         None
     }
 
-    /// Zoom by `factor`, keeping the board point at `at` (from the board area's
-    /// top left) where it is.
-    fn zoom(
-        &mut self,
-        source: &mut dyn BoardSource,
-        at: refdesk_core::Pt,
-        factor: f64,
-        size: refdesk_core::Pt,
-    ) {
+    /// Zoom by `factor`, keeping the board point at `at` (see [`Area::pixel`])
+    /// where it is.
+    fn zoom(&mut self, source: &mut dyn BoardSource, at: refdesk_core::Pt, factor: f64) {
+        let size = self.area.size();
         let mut view = source.view();
         let anchor = view.world(at, size);
         view.zoom = (view.zoom * factor).clamp(ZOOM[0], ZOOM[1]);
@@ -420,7 +425,7 @@ impl BoardWidget {
         let outside = ctx.input(|i| {
             i.events.iter().any(|event| {
                 matches!(event, egui::Event::PointerButton { pos, pressed: true, .. }
-                    if !editor.covers(self.rect, view, *pos))
+                    if !editor.covers(self.area, view, *pos))
             })
         });
         if outside {
@@ -441,8 +446,7 @@ impl BoardWidget {
     }
 
     fn input(&mut self, source: &mut dyn BoardSource, input: Input) {
-        let size = [self.rect.width(), self.rect.height()].map(f64::from);
-        for effect in self.tools.input(source, size, input) {
+        for effect in self.tools.input(source, self.area, input) {
             match effect {
                 Effect::Select(ids, add) => source.select(&ids, add),
                 Effect::Toggle(id) => source.toggle(id),
@@ -475,18 +479,15 @@ impl BoardWidget {
         let space = space
             && !self.editing()
             && ui.memory(|m| m.focused().is_none_or(|id| id == response.id));
-        let rect = self.rect;
-        let size = [rect.width(), rect.height()].map(f64::from);
-        let pointer = |source: &dyn BoardSource, pos: egui::Pos2, m: egui::Modifiers, pan| {
-            let screen = [pos.x - rect.min.x, pos.y - rect.min.y].map(f64::from);
-            Pointer {
-                screen,
-                world: source.view().world(screen, size),
+        let area = self.area;
+        let pointer =
+            |source: &dyn BoardSource, pos: egui::Pos2, m: egui::Modifiers, pan| Pointer {
+                screen: area.pixel(pos),
+                world: area.world(source.view(), pos),
                 shift: m.shift,
                 free: m.command,
                 pan,
-            }
-        };
+            };
         let mut at = None;
         for event in events {
             match event {
@@ -507,7 +508,7 @@ impl BoardWidget {
                         && self
                             .editor
                             .as_ref()
-                            .is_some_and(|e| e.covers(rect, view, pos))
+                            .is_some_and(|e| e.covers(area, view, pos))
                     {
                         continue;
                     }
@@ -517,7 +518,7 @@ impl BoardWidget {
                         if button == self.button {
                             self.input(source, Input::Release(p));
                         }
-                    } else if response.contains_pointer() && rect.contains(pos) {
+                    } else if response.contains_pointer() && area.rect.contains(pos) {
                         // The same button again: its release never came.
                         if button == self.button {
                             self.release(source);
@@ -560,6 +561,25 @@ impl BoardWidget {
         }
     }
 
+    /// When the size of the controls changes, the board area does too, by the bars
+    /// around it. Every picture stays where it is on the screen.
+    fn stay_put(&self, source: &mut dyn BoardSource, now: Area) {
+        let before = self.area;
+        if before.scale == now.scale || before.rect == egui::Rect::ZERO {
+            return;
+        }
+        let middle =
+            |a: Area| [a.rect.center().x, a.rect.center().y].map(|v| f64::from(v) * a.scale);
+        let (from, to) = (middle(before), middle(now));
+        let by = [to[0] - from[0], to[1] - from[1]];
+        // Less than a pixel is only how points are rounded.
+        if by.iter().any(|v| v.abs() >= 1.) {
+            let mut view = source.view();
+            view.center = [0, 1].map(|n| view.center[n] + by[n] / view.zoom);
+            source.set_view(view);
+        }
+    }
+
     /// Draw the board into the whole rect `ui` offers and handle its
     /// pointer gestures. Keyboard shortcuts and file drops come through the
     /// shell, which knows its board's undo and import paths.
@@ -572,10 +592,12 @@ impl BoardWidget {
     ) {
         let ctx = ui.ctx().clone();
         let rect = ui.available_rect_before_wrap();
-        let size = [f64::from(rect.width()), f64::from(rect.height())];
-        let scale = ctx.pixels_per_point();
-        source.set_screen_size(size);
-        self.rect = rect;
+        let area = Area::new(&ctx, rect);
+        // Pixels of the screen in one of the view's.
+        let scale = ctx.pixels_per_point() / ctx.zoom_factor();
+        source.set_screen_size(area.size());
+        self.stay_put(source, area);
+        self.area = area;
 
         let assets_changed = !self
             .assets
@@ -609,7 +631,6 @@ impl BoardWidget {
             && !self.editing()
             && self.solo.is_none()
         {
-            let local = [f64::from(pos.x - rect.min.x), f64::from(pos.y - rect.min.y)];
             let factor = ui.input(|i| {
                 let pinch = f64::from(i.zoom_delta());
                 if pinch != 1. {
@@ -619,7 +640,7 @@ impl BoardWidget {
                 1.16_f64.powf((f64::from(i.smooth_scroll_delta.y) / NOTCH).clamp(-4., 4.))
             });
             if factor != 1. {
-                self.zoom(source, local, factor, size);
+                self.zoom(source, area.pixel(pos), factor);
             }
         }
 
@@ -630,7 +651,7 @@ impl BoardWidget {
         }
         if let Some(editor) = &mut self.editor {
             editor.follow(source.items());
-            match editor.input(ui, source, rect) {
+            match editor.input(ui, source, area) {
                 Some(End::Save) => self.save_note(source),
                 Some(End::Cancel) => {
                     let id = editor.id();
@@ -648,17 +669,14 @@ impl BoardWidget {
         let space = !self.editing() && ui.input(|i| i.key_down(egui::Key::Space));
         let modifiers = ui.input(|i| i.modifiers);
         let hover = response.hover_pos().filter(|_| self.solo.is_none());
-        let hover = hover.map(|pos| {
-            let screen = [f64::from(pos.x - rect.min.x), f64::from(pos.y - rect.min.y)];
-            Pointer {
-                screen,
-                world: source.view().world(screen, size),
-                shift: modifiers.shift,
-                free: modifiers.command,
-                pan: space,
-            }
+        let hover = hover.map(|pos| Pointer {
+            screen: area.pixel(pos),
+            world: area.world(source.view(), pos),
+            shift: modifiers.shift,
+            free: modifiers.command,
+            pan: space,
         });
-        let preview = self.tools.preview(source, size, space, hover);
+        let preview = self.tools.preview(source, area, space, hover);
         if self.busy() || response.hovered() && self.solo.is_none() {
             ctx.set_cursor_icon(preview.cursor);
         }
@@ -666,10 +684,9 @@ impl BoardWidget {
         {
             let mut paint = lock(&self.paint);
             paint.view = source.view();
-            paint.size = [
-                (size[0] as f32 * scale).round().max(1.) as u32,
-                (size[1] as f32 * scale).round().max(1.) as u32,
-            ];
+            paint.size = area
+                .size()
+                .map(|v| (v * f64::from(scale)).round().max(1.) as u32);
             paint.scale = scale;
             paint.background = self.background(source.background().as_deref());
             paint.grid = self.grid && !self.hidden;
@@ -691,7 +708,7 @@ impl BoardWidget {
             let Paint { moved, top, .. } = &mut *paint;
             // A crop has its own frame.
             if !self.hidden && preview.crop.is_none() {
-                outlines(source, moved, &marks::hex(self.colors.mark), top);
+                outlines(source, moved, area, &marks::hex(self.colors.mark), top);
             } else {
                 top.clear();
             }
@@ -714,14 +731,14 @@ impl BoardWidget {
         for mark in &self.marks {
             marks::paint(
                 &ui.painter_at(rect),
-                rect,
+                area,
                 source.view(),
                 &self.colors,
                 mark,
             );
         }
         if let Some(editor) = &mut self.editor {
-            editor.paint(ui, rect, source.view(), self.colors.mark);
+            editor.paint(ui, area, source.view(), self.colors.mark);
         }
         if let Some(canvas) = lock(&self.canvas).as_ref()
             && (canvas.busy() || canvas.needs_repaint())
@@ -733,12 +750,18 @@ impl BoardWidget {
 
 /// A frame around each selected item, turned with it and as thick at any zoom,
 /// and a thinner one around all of several.
-fn outlines(source: &dyn BoardSource, moved: &HashMap<u64, Item>, ink: &str, out: &mut Vec<Item>) {
+fn outlines(
+    source: &dyn BoardSource,
+    moved: &HashMap<u64, Item>,
+    area: Area,
+    ink: &str,
+    out: &mut Vec<Item>,
+) {
     out.clear();
     if source.selection().is_empty() {
         return;
     }
-    let zoom = source.view().zoom;
+    let zoom = area.zoom(source.view());
     let selected: HashSet<u64> = source.selection().iter().copied().collect();
     let chosen: Vec<&Item> = source
         .items()

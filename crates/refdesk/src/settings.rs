@@ -39,11 +39,14 @@ pub fn set_ai(home: &Path, on: bool) -> Result<()> {
 pub fn look(home: &Path) -> Look {
     let all = read(home);
     let name = all.get("colors").and_then(Value::as_str);
-    Look::named(name.unwrap_or_default())
+    let size = all.get("size").and_then(Value::as_u64);
+    let look = Look::default().named(name.unwrap_or_default());
+    look.sized(size.unwrap_or_default())
 }
 
 pub fn set_look(home: &Path, look: Look) -> Result<()> {
-    write(home, &[("colors", look.name().into())])
+    let (colors, size) = (look.name().into(), look.size.into());
+    write(home, &[("colors", colors), ("size", size)])
 }
 
 fn write(home: &Path, settings: &[(&str, Value)]) -> Result<()> {
@@ -90,5 +93,26 @@ mod tests {
         set_ai(&home, false).unwrap();
         assert_eq!(ai(&home), Some(false));
         assert_eq!(read(&home)["gpu"], Value::Bool(false), "kept");
+    }
+
+    #[test]
+    fn the_look_is_kept_and_nonsense_is_the_usual_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        assert!(look(home) == Look::default());
+        set_ai(home, true).unwrap();
+        let mine = Look::default().named("Rosé Pine").sized(125);
+        set_look(home, mine).unwrap();
+        assert!(look(home) == mine && ai(home) == Some(true));
+        for (text, name, size) in [
+            (r#"{"colors": "Nord"}"#, "Nord", 100),
+            (r#"{"colors": 3, "size": 150}"#, Look::SYSTEM, 150),
+            (r#"{"colors": "Beige", "size": 1000}"#, Look::SYSTEM, 100),
+            (r#"{"size": "125"}"#, Look::SYSTEM, 100),
+        ] {
+            fs::write(home.join("settings.json"), text).unwrap();
+            let look = look(home);
+            assert_eq!((look.name(), look.size), (name, size), "{text}");
+        }
     }
 }

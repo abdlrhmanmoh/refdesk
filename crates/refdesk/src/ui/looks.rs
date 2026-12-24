@@ -5,7 +5,7 @@ use super::tests::{SETTLES, app, board};
 use super::toolbar::Help;
 use super::*;
 use crate::theme::{SETS, colors};
-use egui::{Color32, Theme, vec2};
+use egui::{Color32, Key, Modifiers, Theme, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
 use std::{
@@ -84,7 +84,10 @@ fn a_choice_is_seen_at_once_kept_and_followed_by_the_other_windows() {
     });
     let kept = fs::read_to_string(home.path().join("settings.json")).unwrap();
     let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
-    assert_eq!(kept, json!({"ai": false, "colors": "Catppuccin Latte"}));
+    assert_eq!(
+        kept,
+        json!({"ai": false, "colors": "Catppuccin Latte", "size": 100})
+    );
     let (_c, c) = window_of(home.path());
     assert_eq!(colors(&c.ctx).name, "Catppuccin Latte");
 }
@@ -102,7 +105,7 @@ fn without_a_choice_it_is_light_or_dark_as_the_system_is() {
         assert_eq!(colors(&h.ctx).name, name);
     }
     h.input_mut().system_theme = Some(Theme::Light);
-    h.state_mut().look = Look::named("Gruvbox");
+    h.state_mut().look = Look::default().named("Gruvbox");
     h.run();
     assert_eq!(colors(&h.ctx).name, "Gruvbox");
 }
@@ -129,7 +132,7 @@ fn the_board_has_one_color_wherever_it_is_seen() {
             // As in a window: the canvas only settles once its frames are drawn.
             .with_render_every_step(true)
             .build_eframe(|_| BoardApp::with_socket(board, &dir.path().join("live.sock")));
-        h.state_mut().look = Look::named(set.unwrap_or_default());
+        h.state_mut().look = Look::default().named(set.unwrap_or_default());
         h.run_steps(4);
         let shown = colors(&h.ctx);
         let expected = match own {
@@ -159,7 +162,7 @@ fn the_board_has_one_color_wherever_it_is_seen() {
                 pos: at,
                 button: egui::PointerButton::Primary,
                 pressed,
-                modifiers: egui::Modifiers::NONE,
+                modifiers: Modifiers::NONE,
             });
         }
         h.step();
@@ -178,11 +181,158 @@ fn the_board_and_the_pens_stay_as_they_are_in_every_set() {
     let before = lock(&h.state().board).snapshot();
     let pen = h.state().widget.tools.color.clone();
     for set in &SETS {
-        h.state_mut().look = Look::named(set.name);
+        h.state_mut().look = Look::default().named(set.name);
         h.run();
         assert_eq!(h.state().widget.tools.color, pen);
         let now = lock(&h.state().board).snapshot();
         assert!(Arc::ptr_eq(&now.items, &before.items));
         assert_eq!((now.revision, now.background), (before.revision, None));
+    }
+}
+
+/// The window stays as it is, so there are fewer points in it.
+fn resize_controls(h: &mut Window, pixels: egui::Vec2) {
+    h.step();
+    let size = pixels * 100. / h.state().look.size as f32;
+    h.set_size(size);
+    h.run();
+}
+
+#[test]
+fn the_size_is_kept_and_leaves_the_pictures_where_they_are() {
+    let home = tempfile::tempdir().unwrap();
+    let (_a, mut a) = window_of(home.path());
+    let pixels = vec2(1280., 760.);
+    let corner = |h: &Window| {
+        let view = lock(&h.state().board).doc.view;
+        h.state().widget.area().at(view, [-300., -100.]) * h.ctx.zoom_factor()
+    };
+    let view = |h: &Window| {
+        let view = lock(&h.state().board).doc.view;
+        (view.center, view.zoom)
+    };
+    let (at, seen) = (corner(&a), view(&a));
+    a.state_mut().help = Some(Help::Settings);
+    a.run();
+    click(&mut a, "Size");
+    a.get_by_label("125%").click();
+    a.step();
+    resize_controls(&mut a, pixels);
+    assert_eq!(a.ctx.zoom_factor(), 1.25);
+    assert!(corner(&a).distance(at) < 0.1, "{at} and {}", corner(&a));
+    assert_eq!(view(&a), seen);
+    until(&mut [&mut a], "kept", |w| {
+        settings::look(home.path()).size == 125 && w[0].state().keeping.is_none()
+    });
+    let (_b, b) = window_of(home.path());
+    assert_eq!(b.state().look.size, 125);
+}
+
+#[test]
+fn ctrl_with_plus_minus_and_zero_changes_the_size_in_the_same_steps() {
+    let (_dir, mut h) = window();
+    let zoom = lock(&h.state().board).doc.view.zoom;
+    for (key, size) in [
+        (Key::Plus, 110),
+        (Key::Equals, 125),
+        (Key::Plus, 150),
+        (Key::Minus, 125),
+        (Key::Num0, 100),
+        (Key::Minus, 90),
+        (Key::Minus, 80),
+        (Key::Minus, 80),
+    ] {
+        h.key_press_modifiers(Modifiers::COMMAND, key);
+        h.run();
+        assert_eq!(h.state().look.size, size);
+        assert_eq!(h.ctx.zoom_factor(), size as f32 / 100.);
+    }
+    assert_eq!(lock(&h.state().board).doc.view.zoom, zoom, "not the board");
+    h.state_mut().look.size = 200;
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Plus);
+    h.run();
+    assert_eq!(h.state().look.size, 200);
+    // Also while Find has the other keys.
+    h.state_mut().find();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Num0);
+    h.run();
+    assert_eq!(h.state().look.size, 100);
+}
+
+/// Opens something of the window.
+type Open = fn(&mut Window);
+
+#[test]
+fn with_the_largest_controls_everything_fits_into_a_small_window() {
+    let dialogs: [(&str, Open, &[&str]); 7] = [
+        (
+            "Settings",
+            |h| h.state_mut().help = Some(Help::Settings),
+            &["Colors", "Size", "Allow AI assistants", "Close"],
+        ),
+        (
+            "Keyboard shortcuts",
+            |h| h.state_mut().help = Some(Help::Shortcuts),
+            &["Close"],
+        ),
+        (
+            "AI assistants",
+            |h| h.state_mut().help = Some(Help::Assistants),
+            &["Close"],
+        ),
+        (
+            "Slideshow",
+            |h| h.state_mut().ask_slideshow(),
+            &["30 s", "10 min", "Start"],
+        ),
+        (
+            "Find",
+            |h| h.state_mut().find(),
+            &["Go to", "Save current view"],
+        ),
+        (
+            "Board menu",
+            |h| h.get_by_label("Board menu").click(),
+            &["New… Ctrl Shift N", "Keyboard shortcuts ?"],
+        ),
+        (
+            "Edit the selection",
+            |h| {
+                lock(&h.state().board).selection = vec![1, 2];
+                h.state_mut().menu.show_at(egui::pos2(60., 60.));
+            },
+            &["Tidy into rows Ctrl P", "Delete Del"],
+        ),
+    ];
+    for pixels in [vec2(360., 560.), vec2(640., 480.), vec2(1280., 760.)] {
+        for (name, open, controls) in &dialogs {
+            let (_dir, mut h) = window();
+            lock(&h.state().board)
+                .change(|items| {
+                    let picture = refdesk_core::Picture {
+                        asset: "missing.png".into(),
+                        ..Default::default()
+                    };
+                    let shape = refdesk_core::Shape::Image(picture);
+                    items.push(Item::new(9, shape, [0., 0., 10., 10.], "#ffffff", 1.));
+                    Ok(())
+                })
+                .unwrap();
+            h.state_mut().look.size = 200;
+            resize_controls(&mut h, pixels);
+            open(&mut h);
+            h.run_steps(5);
+            let screen = h.ctx.content_rect();
+            for control in *controls {
+                h.get_all_by_label(control).last().unwrap().scroll_to_me();
+                h.run_steps(20);
+                let at = h.get_all_by_label(control).last().unwrap().rect();
+                assert!(
+                    screen.contains_rect(at),
+                    "{control} of {name} is at {at} in {screen}"
+                );
+            }
+        }
     }
 }

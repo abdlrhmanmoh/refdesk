@@ -1,5 +1,6 @@
 //! Lines a gesture draws over the board with the egui painter, in board units.
 
+use crate::Area;
 use egui::{Color32, Stroke, StrokeKind, pos2, vec2};
 use refdesk_core::{Pt, Rect, View};
 
@@ -40,26 +41,23 @@ pub enum Mark {
     /// A level or upright line that a moving selection has snapped to.
     Guide([Pt; 2]),
     /// A grab point for resizing, at a board point, `size` being its width and
-    /// height in screen pixels so that it stays the same size at any zoom.
+    /// height in points so that it stays the same size at any zoom.
     Handle { at: Pt, size: [f32; 2] },
-    /// The eraser's brush, `radius` in screen pixels.
+    /// The eraser's brush, `radius` in points.
     Ring { at: Pt, radius: f32 },
     /// The frame of a crop, from its top left clockwise, with its eight handles.
     Crop([Pt; 4]),
 }
 
 /// Draw `mark` for a board shown in `area`.
-pub(crate) fn paint(
-    painter: &egui::Painter,
-    area: egui::Rect,
-    view: View,
-    colors: &Colors,
-    mark: &Mark,
-) {
-    let size = [f64::from(area.width()), f64::from(area.height())];
-    let at = |p: Pt| {
-        let [x, y] = view.screen(p, size);
-        area.min + vec2(x as f32, y as f32)
+pub(crate) fn paint(painter: &egui::Painter, area: Area, view: View, colors: &Colors, mark: &Mark) {
+    let at = |p: Pt| area.at(view, p);
+    // Thin lines go through the middle of the screen's pixels.
+    let crisp = |p: egui::Pos2| {
+        pos2(
+            painter.round_to_pixel_center(p.x),
+            painter.round_to_pixel_center(p.y),
+        )
     };
     match *mark {
         Mark::Marquee([x, y, w, h]) => {
@@ -73,7 +71,7 @@ pub(crate) fn paint(
         }
         // A dark halo keeps the line visible over light pictures.
         Mark::Guide([start, end]) => {
-            let [a, b] = [at(start), at(end)].map(|p| pos2(p.x.floor() + 0.5, p.y.floor() + 0.5));
+            let [a, b] = [at(start), at(end)].map(crisp);
             let past = if a.x == b.x {
                 vec2(0., 6.)
             } else {
@@ -96,9 +94,7 @@ pub(crate) fn paint(
             );
         }
         Mark::Crop(corners) => {
-            let [a, b, c, d] = corners
-                .map(&at)
-                .map(|p| pos2(p.x.floor() + 0.5, p.y.floor() + 0.5));
+            let [a, b, c, d] = corners.map(&at).map(crisp);
             painter.add(egui::Shape::closed_line(
                 vec![a, b, c, d],
                 Stroke::new(1., colors.pale),

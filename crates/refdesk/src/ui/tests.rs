@@ -534,7 +534,7 @@ fn shift_keeps_a_move_level_or_upright_even_at_rest() {
             board,
             error: &mut error,
         };
-        let shown = widget.tools.preview(&source, [800., 600.], false, None);
+        let shown = widget.tools.preview(&source, widget.area(), false, None);
         let [x, y, ..] = shown.moved[&1].bounds;
         [x, y]
     };

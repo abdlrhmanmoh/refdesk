@@ -954,7 +954,7 @@ impl BoardApp {
         drop(board);
         let mut choice = None;
         dialog("leaving", title).show(ctx, |ui| {
-            ui.set_max_width(460.);
+            ui.set_max_width(460_f32.min(ctx.content_rect().width() - 40.));
             match &self.failed {
                 Some(error) if !saving => {
                     ui.colored_label(ui.visuals().error_fg_color, not_saved(&name, error));
@@ -1107,6 +1107,7 @@ impl eframe::App for BoardApp {
                 error: &mut self.error,
             },
         );
+        self.size_keys(ui.ctx());
         // What the AIs did meanwhile is told once it is over.
         if self.slideshow(ui, frame) {
             return;
@@ -1253,8 +1254,50 @@ fn in_field(ui: &egui::Ui, just: bool) -> bool {
     })
 }
 
-/// A dialog over the window, with a name for screen readers.
-fn dialog(id: &'static str, name: &str) -> egui::Modal {
+/// A dialog over the window.
+struct Dialog(egui::Modal);
+
+/// `name` is for screen readers.
+fn dialog(id: &'static str, name: &str) -> Dialog {
     let id = egui::Id::unique(id);
-    egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(name))
+    Dialog(egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(name)))
+}
+
+impl Dialog {
+    fn show<T>(
+        self,
+        ctx: &egui::Context,
+        contents: impl FnOnce(&mut egui::Ui) -> T,
+    ) -> egui::ModalResponse<T> {
+        let margin = if ctx.content_rect().width() < 400. {
+            8
+        } else {
+            16
+        };
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(margin);
+        let around = 16. + 2. * f32::from(margin);
+        self.0
+            .frame(frame)
+            .show(ctx, |ui| scrolled(ui, around, contents))
+    }
+}
+
+/// Contents that scroll where they are higher than the window without `room`
+/// points of it, as with large controls in a small one.
+fn scrolled<T>(ui: &mut egui::Ui, room: f32, contents: impl FnOnce(&mut egui::Ui) -> T) -> T {
+    let height = (ui.ctx().content_rect().height() - room).max(60.);
+    // Shown also at rest, or nobody would know that there is more.
+    let scroll = &mut ui.spacing_mut().scroll;
+    (
+        scroll.dormant_handle_opacity,
+        scroll.floating_allocated_width,
+    ) = (0.6, 6.);
+    egui::ScrollArea::vertical()
+        .id_salt("scrolled")
+        .max_height(height)
+        // At once, or a dialog grows with every frame and its button moves away
+        // from the pointer.
+        .min_scrolled_height(height)
+        .show(ui, contents)
+        .inner
 }

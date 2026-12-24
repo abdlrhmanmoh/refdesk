@@ -2,7 +2,7 @@
 //! the work: it takes no keys, and no clicks until the pointer has been at rest
 //! since it came up. Until then what is pressed there is meant for the board.
 
-use super::{BoardApp, Notice};
+use super::{BoardApp, Notice, scrolled};
 use crate::company::{plainly, who};
 use crate::gate::{Answer, Question};
 use crate::theme;
@@ -114,16 +114,19 @@ impl BoardApp {
                     .show(ui, |ui| {
                         ui.set_max_width(WIDTH.min(board.width() - 50.));
                         ui.style_mut().interaction.selectable_labels = false;
-                        ui.label(RichText::new(headline(&question)).strong());
-                        if occupied {
-                            ui.weak("Finish what you are doing here to answer.");
-                        } else {
-                            answer = card(ui, &question, more, ready, board.height());
-                        }
-                        if soon {
-                            let left = left.as_secs() + 1;
-                            ui.weak(format!("The AI stops waiting in {left} s."));
-                        }
+                        let room = ctx.content_rect().height() - board.height() + 60.;
+                        scrolled(ui, room, |ui| {
+                            ui.label(RichText::new(headline(&question)).strong());
+                            if occupied {
+                                ui.weak("Finish what you are doing here to answer.");
+                            } else {
+                                answer = card(ui, &question, more, ready, board.height());
+                            }
+                            if soon {
+                                let left = left.as_secs() + 1;
+                                ui.weak(format!("The AI stops waiting in {left} s."));
+                            }
+                        });
                     });
             });
         if let Some(answer) = answer {

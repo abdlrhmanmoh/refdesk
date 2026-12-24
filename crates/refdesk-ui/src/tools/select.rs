@@ -50,7 +50,7 @@ enum Gesture {
 /// drawn frames are hit on the line, so that what a frame surrounds stays
 /// reachable.
 pub(super) fn hit(cx: &Cx, world: Pt) -> Option<u64> {
-    let near = 5. / cx.source.view().zoom;
+    let near = 5. / cx.zoom();
     cx.source
         .items()
         .iter()
@@ -109,7 +109,7 @@ fn moving(cx: &Cx, ids: &[u64], from: Pointer, to: Pointer) -> (Vec<(u64, Change
                 items,
                 &chosen,
                 [x + by[0], y + by[1], w, h],
-                view.region(cx.size),
+                view.region(cx.area.size()),
                 view.zoom,
             );
             if let Some(axis) = locked {

@@ -11,7 +11,7 @@
 //! then stays, and the person's text is not lost: it becomes a new note if its
 //! own is gone or closed to them.
 
-use crate::BoardSource;
+use crate::{Area, BoardSource};
 use egui::{
     Color32, CursorIcon, Galley, Id, Key, Modifiers, Pos2, Sense, Shape as Painted, Stroke,
     TextBuffer, TextFormat,
@@ -32,7 +32,7 @@ use std::{
 
 /// The most bytes a note holds.
 const LONGEST: usize = 8192;
-/// The frame around the note: its width and distance in screen pixels.
+/// The frame around the note: its width and distance in points.
 const FRAME: f64 = 2.;
 const GAP: f64 = 4.;
 /// How near the edge of the board area the caret may come before it moves.
@@ -135,26 +135,13 @@ fn resize(item: &mut Item, bounds: Rect) {
     item.bounds[1] += anchor[1] - now[1];
 }
 
-/// Where a board point is in the board area `area`.
-fn on_screen(area: egui::Rect, view: View, p: Pt) -> Pos2 {
-    let size = [f64::from(area.width()), f64::from(area.height())];
-    let [x, y] = view.screen(p, size);
-    area.min + vec2(x as f32, y as f32)
-}
-
-fn on_board(area: egui::Rect, view: View, p: Pos2) -> Pt {
-    let size = [f64::from(area.width()), f64::from(area.height())];
-    let p = p - area.min;
-    view.world([p.x.into(), p.y.into()], size)
-}
-
-/// The corners of a note's box, `pad` screen pixels outside it.
-fn corners(item: &Item, area: egui::Rect, view: View, pad: f64) -> [Pos2; 4] {
-    let pad = pad / view.zoom;
+/// The corners of a note's box, `pad` points outside it.
+fn corners(item: &Item, area: Area, view: View, pad: f64) -> [Pos2; 4] {
+    let pad = pad / area.zoom(view);
     let [x, y, w, h] = item.bounds;
     let mut wide = item.clone();
     wide.bounds = [x - pad, y - pad, w + 2. * pad, h + 2. * pad];
-    wide.corners().map(|p| on_screen(area, view, p))
+    wide.corners().map(|p| area.at(view, p))
 }
 
 impl NoteEditor {
@@ -208,10 +195,10 @@ impl NoteEditor {
 
     /// Whether a point of the screen is on the note, so that a press there
     /// does not end the typing.
-    pub fn covers(&self, area: egui::Rect, view: View, p: Pos2) -> bool {
+    pub fn covers(&self, area: Area, view: View, p: Pos2) -> bool {
         let item = self.shown();
-        let at = rotate(on_board(area, view, p), item.center(), -item.rot);
-        area.contains(p) && inside(item.bounds, at, (GAP + FRAME) / view.zoom)
+        let at = rotate(area.world(view, p), item.center(), -item.rot);
+        area.rect.contains(p) && inside(item.bounds, at, (GAP + FRAME) / area.zoom(view))
     }
 
     /// Put what was typed on the board, as one undo step. False when the board
@@ -256,7 +243,7 @@ impl NoteEditor {
         &mut self,
         ui: &mut egui::Ui,
         source: &mut dyn BoardSource,
-        area: egui::Rect,
+        area: Area,
     ) -> Option<End> {
         let id = field();
         if std::mem::take(&mut self.fresh) {
@@ -292,7 +279,7 @@ impl NoteEditor {
         let view = source.view();
         let item = self.shown();
         let around = egui::Rect::from_points(&corners(&item, area, view, GAP));
-        self.pointer(ui, &item, around.intersect(area), area, view);
+        self.pointer(ui, &item, around.intersect(area.rect), area, view);
 
         let before = self.caret(ui.ctx());
         let typed = self.text.0.clone();
@@ -337,7 +324,7 @@ impl NoteEditor {
         ui: &mut egui::Ui,
         item: &Item,
         rect: egui::Rect,
-        area: egui::Rect,
+        area: Area,
         view: View,
     ) {
         let response = ui.interact(rect, field().with("area"), Sense::click_and_drag());
@@ -355,7 +342,7 @@ impl NoteEditor {
         }
         let text = &self.text.0;
         let layout = layout_of(item, text);
-        let [x, y] = to_layout(item, on_board(area, view, pos));
+        let [x, y] = to_layout(item, area.world(view, pos));
         let at = layout.hit([x, y]);
         let line = layout.lines.iter().rfind(|l| f64::from(l.y) <= y);
         let cursor = CCursor {
@@ -438,15 +425,15 @@ impl NoteEditor {
     }
 
     /// Move the view so that the caret is on screen.
-    fn reveal(&self, ctx: &egui::Context, source: &mut dyn BoardSource, area: egui::Rect) {
+    fn reveal(&self, ctx: &egui::Context, source: &mut dyn BoardSource, area: Area) {
         let Some(caret) = self.caret(ctx) else {
             return;
         };
         let item = self.shown();
         let mut view = source.view();
-        let [a, b] = caret.map(|p| on_screen(area, view, from_layout(&item, p)));
+        let [a, b] = caret.map(|p| area.at(view, from_layout(&item, p)));
         let caret = egui::Rect::from_two_pos(a, b);
-        let room = area.shrink(MARGIN);
+        let room = area.rect.shrink(MARGIN);
         let past =
             |low: f32, high: f32, from: f32, to: f32| (high - to).max(0.) + (low - from).min(0.);
         let by = [
@@ -454,23 +441,23 @@ impl NoteEditor {
             past(caret.top(), caret.bottom(), room.top(), room.bottom()),
         ];
         if by != [0., 0.] {
-            view.center[0] += f64::from(by[0]) / view.zoom;
-            view.center[1] += f64::from(by[1]) / view.zoom;
+            view.center[0] += f64::from(by[0]) / area.zoom(view);
+            view.center[1] += f64::from(by[1]) / area.zoom(view);
             source.set_view(view);
         }
     }
 
     /// Draw the note with what is typed, its frame, the selection and the
     /// caret, and tell the input method where the caret is.
-    pub fn paint(&mut self, ui: &egui::Ui, area: egui::Rect, view: View, mark: Color32) {
+    pub fn paint(&mut self, ui: &egui::Ui, area: Area, view: View, mark: Color32) {
         let item = self.shown();
-        let painter = ui.painter_at(area);
+        let painter = ui.painter_at(area.rect);
         self.paint_note(ui.ctx(), &painter, &item, area, view);
         painter.add(Painted::closed_line(
             corners(&item, area, view, GAP).to_vec(),
             Stroke::new(FRAME as f32, mark),
         ));
-        let at = |p: Pt| on_screen(area, view, from_layout(&item, p));
+        let at = |p: Pt| area.at(view, from_layout(&item, p));
         if let Some(range) = self.selected(ui.ctx()) {
             let [from, to] = range.sorted_cursors().map(|c| self.byte(c));
             let layout = layout_of(&item, &self.text.0);
@@ -517,23 +504,23 @@ impl NoteEditor {
         ctx: &egui::Context,
         painter: &egui::Painter,
         item: &Item,
-        area: egui::Rect,
+        area: Area,
         view: View,
     ) {
         let [x, y, w, h] = item.bounds;
         let center = item.center();
         let seen = [
-            area.left_top(),
-            area.right_top(),
-            area.right_bottom(),
-            area.left_bottom(),
+            area.rect.left_top(),
+            area.rect.right_top(),
+            area.rect.right_bottom(),
+            area.rect.left_bottom(),
         ]
-        .map(|p| rotate(on_board(area, view, p), center, -item.rot));
+        .map(|p| rotate(area.world(view, p), center, -item.rot));
         let low = |n: usize| seen.iter().map(|p| p[n]).fold(f64::MAX, f64::min);
         let high = |n: usize| seen.iter().map(|p| p[n]).fold(f64::MIN, f64::max);
-        let scale = view.zoom * f64::from(ctx.pixels_per_point());
+        let scale = area.zoom(view) * f64::from(ctx.pixels_per_point());
         // Start on a whole screen pixel, so that upright letters stay sharp.
-        let origin = on_screen(area, view, [x, y]);
+        let origin = area.at(view, [x, y]);
         let origin = [origin.x, origin.y].map(|v| f64::from(v * ctx.pixels_per_point()));
         // A clear pixel around the paper smooths the edges of a turned note.
         let edge = 1. / scale;
@@ -586,7 +573,7 @@ impl NoteEditor {
         ] {
             let world = rotate([x + p[0], y + p[1]], center, item.rot);
             mesh.vertices.push(egui::epaint::Vertex {
-                pos: on_screen(area, view, world),
+                pos: area.at(view, world),
                 uv,
                 color: Color32::WHITE,
             });

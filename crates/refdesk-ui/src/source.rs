@@ -18,7 +18,7 @@ pub trait BoardSource {
     fn apply(&mut self, edit: Edit);
     fn fit(&mut self);
     fn focus_item(&mut self, id: u64);
-    /// The board area's size in logical pixels, for fit/framing math.
+    /// The board area's size in the view's pixels, for fit/framing math.
     fn set_screen_size(&mut self, size: Pt);
     /// The view settled after a pan or double-click; persist it if wanted.
     fn on_view_settled(&mut self) {}
