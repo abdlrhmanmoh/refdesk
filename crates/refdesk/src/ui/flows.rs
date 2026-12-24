@@ -1047,3 +1047,28 @@ fn a_paste_does_not_go_to_another_board() {
     assert_eq!(w.items(), 0);
     assert!(w.shows("What you pasted was not added: another board was opened"));
 }
+
+#[test]
+fn files_chosen_for_a_board_do_not_go_to_another() {
+    let mut w = Open::new();
+    let next = other();
+    let file = w.files(&["a.png"]).remove(0);
+    let (go, wait) = mpsc::channel::<()>();
+    let mut held = Some((wait, file));
+    w.h.state_mut().pick = Box::new(move |_| {
+        let (wait, file) = held.take().unwrap();
+        Box::pin(async move {
+            let _ = wait.recv_timeout(PATIENCE);
+            vec![file]
+        })
+    });
+    w.click("Add images…");
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the other board", |w| w.items() == 0);
+    drop(go);
+    w.until("the choice", |w| w.h.state().dialog.is_none());
+    w.idle();
+    w.step();
+    assert_eq!(w.items(), 0);
+    assert!(w.shows("1 file was not added: another board was opened"));
+}

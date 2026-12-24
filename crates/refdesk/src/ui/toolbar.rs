@@ -905,8 +905,8 @@ impl BoardApp {
             Command::New => (Asked::New, Pick::New),
             Command::Open => (Asked::Open, Pick::Board),
             Command::SaveAs => (Asked::SaveAs(storage()), Pick::SaveAs(self.near("refdesk"))),
-            Command::AddImages => (Asked::Add, Pick::Files),
-            Command::AddFolder => (Asked::Folder, Pick::Folder),
+            Command::AddImages => (Asked::Add(storage()), Pick::Files),
+            Command::AddFolder => (Asked::Add(storage()), Pick::Folder),
             Command::Export if !self.files.exporting() => (
                 Asked::Export(storage(), None),
                 Pick::Export(self.near("png")),

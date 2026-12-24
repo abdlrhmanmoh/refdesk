@@ -227,11 +227,11 @@ pub struct BoardApp {
 /// What a dialog was opened for.
 enum Asked {
     Open,
-    Add,
+    /// Files or a folder, for the board with these files.
+    Add(Storage),
     /// A copy of the board with these files.
     Copy(Storage),
     New,
-    Folder,
     /// The board with these files under a new name, or as a picture: all of it
     /// or only these items.
     SaveAs(Storage),
@@ -501,7 +501,7 @@ impl BoardApp {
         };
         match asked {
             Asked::Open => self.open(first),
-            Asked::Add | Asked::Folder => self.add(files, false),
+            Asked::Add(storage) => self.add(files, storage, false),
             Asked::Copy(storage) => self.write_copy(storage, first),
             Asked::New => self.new_board(first),
             Asked::SaveAs(storage) => self.save_as(storage, first),
@@ -542,14 +542,12 @@ impl BoardApp {
         }
     }
 
-    /// Read `paths` for the board on screen, after any being read already.
-    fn add(&mut self, paths: Vec<PathBuf>, dropped: bool) {
+    /// Read `paths` for the board with these files, after any being read already.
+    fn add(&mut self, paths: Vec<PathBuf>, storage: Storage, dropped: bool) {
         if paths.is_empty() || matches!(self.leaving, Some(Leaving::Close)) || self.may_close {
             return;
         }
-        let board = lock(&self.board);
-        let (storage, at) = (board.storage.clone(), board.doc.view.center);
-        drop(board);
+        let at = lock(&self.board).doc.view.center;
         self.queue(paths, storage, at, dropped);
     }
 
