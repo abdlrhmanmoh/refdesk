@@ -6,7 +6,7 @@ use super::toolbar::{INKS, MENU_ROOM, legible_keys};
 use super::{BoardApp, lock, scrolled, width_for};
 use egui::containers::menu::menu_style;
 use egui::{Align, Button, Layout, PointerButton, Popup, PopupKind, Pos2, Ui};
-use refdesk_core::arrange::How;
+use refdesk_core::{Pt, arrange::How};
 use refdesk_engine::platform;
 use refdesk_ui::{Command, Tool};
 
@@ -33,6 +33,8 @@ pub(super) struct Menu {
     press: Option<Pos2>,
     /// Where the menu is open.
     pub(super) at: Option<Pos2>,
+    /// The spot on the board that was clicked, if it opened that way.
+    here: Option<Pt>,
     /// The locked item it is about, instead of the selection.
     locked: Option<u64>,
     /// Whether anything was selected when it opened.
@@ -53,6 +55,7 @@ impl Menu {
     /// Show the menu at a point, such as under the Edit button.
     pub(super) fn show_at(&mut self, at: Pos2) {
         self.at = Some(at);
+        self.here = None;
         self.locked = None;
         self.any = None;
         self.turn = !self.turn;
@@ -176,10 +179,7 @@ impl BoardApp {
         }
         match pick {
             None => return,
-            Some(Pick::Ask) => {
-                let here = self.board_point(at);
-                self.ask_at(at, Some(here));
-            }
+            Some(Pick::Ask) => self.ask_at(at, self.menu.here),
             Some(Pick::Command(command)) => self.command(command),
             Some(Pick::Action(action)) => self.act(action),
         }
@@ -193,6 +193,7 @@ impl BoardApp {
     fn open_menu(&mut self, at: Pos2) {
         self.menu.show_at(at);
         let world = self.board_point(at);
+        self.menu.here = Some(world);
         let mut board = lock(&self.board);
         let near = 5. / self.widget.area().zoom(board.doc.view);
         let mut items = board.doc.items.iter().rev();
@@ -844,5 +845,24 @@ mod tests {
         w.key(Modifiers::NONE, Key::Enter);
         assert_eq!(w.item(3).opacity, 0.75);
         assert!(w.entries().is_empty());
+    }
+
+    #[test]
+    fn only_a_right_click_means_a_place_when_asking_an_ai() {
+        let mut w = Window::new();
+        let agent = refdesk_mcp::Agent {
+            id: "cli".into(),
+            name: "Terminal".into(),
+        };
+        drop(w.h.state().company.enter(&agent, false));
+        w.select(&[2]);
+        w.pick("Edit");
+        w.pick("Ask AI about this… /");
+        let here = |w: &Window| w.h.query_by_label_contains("“Here” is the dot.").is_some();
+        assert!(w.h.state().ask.is_open() && !here(&w));
+        w.key(Modifiers::NONE, Key::Escape);
+        w.right_click(ON[0]);
+        w.pick("Ask AI about this… /");
+        assert!(here(&w));
     }
 }
