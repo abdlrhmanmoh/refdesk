@@ -5,13 +5,14 @@ mod failed;
 mod gate;
 mod host;
 mod left_out;
+mod others;
 mod settings;
 mod ui;
 
 use anyhow::{Context, Result, bail, ensure};
 use convert::LeftOut;
 use refdesk_core::Assets;
-use refdesk_engine::{archive, assets, board::Board, data_dir, lock};
+use refdesk_engine::{archive, assets, board::Board, data_dir, lock, platform};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -264,6 +265,9 @@ fn run_window(path: Option<PathBuf>) -> Result<()> {
     #[cfg(windows)]
     leave_own_console();
     let env = |name: &str| std::env::var_os(name);
+    if already_open(path.as_deref()) {
+        return Ok(());
+    }
     match board_window(path) {
         Ok((make, title)) => {
             if let Err(e) = native_window(title, make) {
@@ -282,6 +286,29 @@ fn run_window(path: Option<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether a window has this board, or the last one, and comes forward with it.
+fn already_open(path: Option<&Path>) -> bool {
+    let home = data_dir();
+    let board = match path {
+        Some(path) => platform::canonical(path).ok(),
+        None => ui::last_board(&home),
+    };
+    // A folder is known by itself, not by the file in it.
+    let root = board.map(|b| match b.ends_with("board.json") {
+        true => b.parent().map(Path::to_owned).unwrap_or(b),
+        false => b,
+    });
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+    // Only the program that was just started may let another one come forward.
+    #[cfg(windows)]
+    // SAFETY: a plain call. It fails when there is nothing to give away.
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        AllowSetForegroundWindow(ASFW_ANY);
+    }
+    root.is_some_and(|root| others::tell_all(&home.join("ipc"), &others::Wish::Board(root, token)))
 }
 
 /// Our own window for why the board cannot be opened. True when another board

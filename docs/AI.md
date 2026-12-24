@@ -74,4 +74,5 @@ An AI can also work on a board file by itself. Set the arguments to `["mcp", "--
 
 - **“Refdesk is not open”:** open the window, then ask again. The AI can't open it for you, on purpose: closing the window is how you end its access.
 - **“The person has AI assistants switched off”:** tick the box under **Settings…** in the menu with the board's name.
+- **It looks at the wrong board:** AIs work with one Refdesk window at a time. In the one you want, click **AI is at your other window**, then **Use AI in this window**.
 - **It worked before an update:** restart or reload the AI app. It may still run the old Refdesk.

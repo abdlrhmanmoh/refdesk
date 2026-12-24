@@ -31,10 +31,10 @@ desktop basics, then new artist features.
   Windows, not only in AppImage packaging: open, add, save and reopen.
 - [ ] Record performance budgets on a large mixed board (such as 5,000 images):
   open, zoom and save time, and peak memory, including a low-memory machine.
-- [ ] Bound ZIP and media imports: process entries one at a time, lower the total
-  decompressed limit, and add a decompression-bomb test.
-- [ ] Decide a second start: hand the board to the open window, or refuse it with a
-  clear message. A second window must not run without the live MCP socket.
+- [x] Bound ZIP imports: one entry in memory at a time, none that is not used, and no
+  ZIP inside another.
+- [x] Decide a second start: a board that is open comes forward, another one gets a
+  window of its own, and the windows share the way in for AIs and its switch.
 - [ ] Name board items and selections for screen readers, complete keyboard access
   to menus, dialogs and Find, and check UI scaling and contrast.
 - [x] Check notes, crop, Find, Save as, export, closing with unsaved work and a failed

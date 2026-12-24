@@ -15,6 +15,7 @@ use crate::company::Company;
 use crate::gate::Gate;
 use crate::host::{BoardHost, Desk, Wake, Waking, same_storage};
 use crate::left_out;
+use crate::others::{Ear, Wish};
 use crate::settings;
 use refdesk_core::{Assets, Edit, Item, Pt, View};
 use refdesk_engine::{archive::Storage, assets, board::Board, data_dir};
@@ -53,8 +54,9 @@ mod question;
 pub(super) mod tests;
 mod toast;
 mod toolbar;
+mod windows;
 
-pub use files::{remember, startup};
+pub use files::{last_board, remember, startup};
 
 use actions::Action;
 use assistants::Ask;
@@ -191,8 +193,16 @@ pub struct BoardApp {
     /// The end of the board that the AIs call.
     host: Arc<Waking>,
     socket: PathBuf,
-    /// Only while AI assistants are switched on.
+    /// Whether the person wants AI assistants.
+    ai: bool,
+    /// The way in for them, of which there is one for all windows together.
     server: Option<refdesk_mcp::Server>,
+    /// The other windows, and what they wished for since the last frame.
+    others: Option<Ear>,
+    wishes: Arc<Mutex<Vec<Wish>>>,
+    /// Until when to try for the way in that another window lets go of.
+    taking: Option<std::time::Instant>,
+    focused: bool,
 }
 
 /// What a dialog was opened for.
@@ -317,6 +327,7 @@ impl BoardApp {
         let ai = settings::ai(&home) == Some(true);
         let mut app = Self::build(board, home.join("ipc").join("live.sock"), ai);
         app.note_boards_in(home);
+        app.meet_others();
         app.notices.extend(notices.into_iter().map(Notice::Text));
         app
     }
@@ -404,7 +415,12 @@ impl BoardApp {
             may_close: false,
             host,
             socket,
+            ai: false,
             server: None,
+            others: None,
+            wishes: Arc::default(),
+            taking: None,
+            focused: true,
         };
         app.switch_ai(ai);
         app
@@ -1023,7 +1039,7 @@ impl BoardApp {
 
 impl eframe::App for BoardApp {
     /// Also runs while the window is minimized, when it can still be closed.
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Before the board is read, so no edit falls between the two unseen.
         self.window.get_or_init(|| {
             toolbar::style(ctx);
@@ -1041,6 +1057,7 @@ impl eframe::App for BoardApp {
             self.leave(ctx);
         }
         self.call_to_question(ctx);
+        self.poll_others(ctx, frame);
         let board = lock(&self.board);
         if self.leaving.is_some() {
             // Also what arrived since leaving began, such as files being added.

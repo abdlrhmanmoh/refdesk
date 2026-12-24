@@ -19,12 +19,7 @@ The five downloads are installed, used and removed on clean systems by the Downl
 ## Before the first release
 
 1. Decide where people download it: the repository is private.
-2. **A second start.** `main.rs` takes `lock::window` and drops the result, and `ui.rs` only prints a failed
-   `listen_socket`. So a second window on another board opens, but no AI reaches it. Hand the board to the open window,
-   as GTK did, or refuse where the person sees it.
-3. **ZIP imports.** `unzip` in `refdesk-engine/src/assets.rs` holds every entry in memory, up to 1 GiB, before it adds
-   anything. Take one at a time, lower the limit and test a decompression bomb.
-4. Earlier versions of a board: the engine keeps them, the window does not use that yet. A half-typed note is lost in a
+2. Earlier versions of a board: the engine keeps them, the window does not use that yet. A half-typed note is lost in a
    crash.
 
 ## Missing next to the GTK version

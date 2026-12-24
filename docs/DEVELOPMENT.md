@@ -203,7 +203,9 @@ Coordinates grow right and down.
 
 ### What the person sees
 
-`crates/refdesk/src/company.rs` keeps who called, whether it is waiting in `board_watch` or working, and what it said; `ui/assistants.rs` and `ui/comments.rs` show it. An AI counts as working until 15 s after its last call. **AI is off until the person switches it on** under **Settings…**, which writes `"ai": true` to `settings.json` in the data directory. While it is off the window has no socket and shows nothing about AIs, not even comments on the board, which stay in the file. Switching it off ends all waits and questions and forgets what was allowed. `refdesk mcp` then tells the AI why, and so do the `refdesk board_*` commands, which use the same socket. `mcp --headless` only refuses after a clear no: starting it is a choice already.
+`crates/refdesk/src/company.rs` keeps who called, whether it is waiting in `board_watch` or working, and what it said; `ui/assistants.rs` and `ui/comments.rs` show it. An AI counts as working until 15 s after its last call. **Several windows** can be open, each on a board of its own. Each also listens on `ipc/window-PID-N.sock` (`crates/refdesk/src/others.rs`), which only takes three wishes: come forward if you have this board, read the settings again, and let go of the socket for AIs. That is how a second start on an open board finds its window, how the switch for AIs holds in all of them, and how `live.sock` moves to another window.
+
+**AI is off until the person switches it on** under **Settings…**, which writes `"ai": true` to `settings.json` in the data directory. While it is off the window has no socket for them and shows nothing about AIs, not even comments on the board, which stay in the file. Switching it off ends all waits and questions and forgets what was allowed. `refdesk mcp` then tells the AI why, and so do the `refdesk board_*` commands, which use the same socket. `mcp --headless` only refuses after a clear no: starting it is a choice already.
 
 `refdesk mcp` does not open the window when a call finds none, on purpose: closing the window is how a person ends access.
 

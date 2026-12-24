@@ -30,10 +30,15 @@ tempfile.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 winit.workspace = true
 x11-dl = "2.21"
+# What winit already uses, to come forward under Wayland, which it cannot.
+wayland-client = { version = "0.31", features = ["system"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 # To let go of the console that older versions of Windows open for us.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+# As in refdesk-mcp: Windows has these sockets, the standard library not.
+uds_windows = "1"
 
 [build-dependencies]
 winresource = "0.1"

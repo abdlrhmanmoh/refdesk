@@ -82,7 +82,7 @@ But if you already use an AI app that works on your computer, such as Claude Cod
 - **Undo AI** takes back what the AI did last. Your own **Ctrl+Z** never touches its work.
 - It can use pictures from the folder your board is in. For any other file, Refdesk asks you first.
 - What it looks at on your board goes to the company behind it, like anything else you show it. Only invite one you trust.
-- **Enough of it?** Untick the same box in **Settings…** The door is closed at once, and Refdesk is a plain board again.
+- **Enough of it?** Untick the same box in **Settings…** The door is closed at once, in every Refdesk window, and Refdesk is a plain board again.
 
 An AI that you use on a website can't reach your computer, so it can't join. For Claude Desktop, [connect it by hand](docs/AI.md).
 
@@ -94,6 +94,8 @@ An AI that you use on a website can't reach your computer, so it can't join. For
 
 **Which pictures can I add?** PNG, JPG, WebP, GIF, BMP, TIFF and SVG, and ZIP files with pictures in them. Not yet: HEIC (iPhone photos) and AVIF. Save those as JPG first.
 
+**Can I have two boards open?** Yes, each in its own window: open the second `.refdesk` file from your folder. Opening one that is already open brings its window to the front.
+
 **What if saving fails?** Refdesk tells you in red at the top and lets you save a copy. It doesn't close with unsaved work without asking.
 
 **Will uninstalling delete my boards?** No.
@@ -102,7 +104,6 @@ An AI that you use on a website can't reach your computer, so it can't join. For
 
 - GIFs show a still picture, and videos and 3D models can be stored but not played or turned.
 - There is no Mac version that anyone has tried.
-- Use one Refdesk window at a time. An AI only works with the first one.
 
 Found a problem or missing something? [Tell us here](https://github.com/abdlrhmanmoh/refdesk/issues).
 

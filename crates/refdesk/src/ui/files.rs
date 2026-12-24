@@ -30,15 +30,18 @@ pub fn remember(home: &Path, board: &Path) -> Result<()> {
     platform::persist(out, &note)
 }
 
+/// The board that was opened last.
+pub fn last_board(home: &Path) -> Option<PathBuf> {
+    serde_json::from_slice(&fs::read(home.join(LAST)).ok()?).ok()
+}
+
 /// The board for a start that names none, with what to tell the person: the one
 /// opened last, or `Workspace.refdesk` in `home`. A last board that cannot be
 /// opened is left as it is and stays noted, so that it comes back once it can
 /// be. An error comes with what to say when there is no board at all.
 pub fn startup(home: &Path) -> Result<(Board, Vec<String>), (String, anyhow::Error)> {
     let default = home.join(DEFAULT);
-    let last: Option<PathBuf> = fs::read(home.join(LAST))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let last = last_board(home);
     let mut why = None;
     if let Some(last) = &last {
         // A folder that has lost its board.json is not taken for an empty board.

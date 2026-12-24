@@ -7,6 +7,7 @@ use super::icons::{dot, lamp};
 use super::toolbar::Help;
 use super::{BoardApp, Notice, lock};
 use crate::company::{Doing, News, plainly, who, whom};
+use crate::others::Wish;
 use crate::settings;
 use egui::{Color32, Pos2, RichText, Ui, vec2};
 use refdesk_core::{CORAL, Pt};
@@ -160,16 +161,17 @@ impl BoardApp {
     /// Who is there. A click goes on to a message, or first to connecting one.
     pub(super) fn who_is_there(&mut self, ui: &mut Ui, compact: bool) {
         let summary = self.company.summary();
-        let ink = match (&summary.listener, summary.working) {
-            (Some(_), _) => LISTENING,
-            (None, true) => coral(),
-            _ => QUIET,
+        let (ink, text) = match (&summary.listener, summary.working) {
+            _ if !self.has_door() => (QUIET, "AI is at your other window"),
+            (Some(_), _) => (LISTENING, &*summary.text),
+            (None, true) => (coral(), &*summary.text),
+            _ => (QUIET, &*summary.text),
         };
         let hint = match self.can_ask() {
             true => "Write to the AI   /",
             false => "AI assistants: connect one, and see what they may do",
         };
-        let lamp = dot(ui, ink, &summary.text, compact).on_hover_text(hint);
+        let lamp = dot(ui, ink, text, compact).on_hover_text(hint);
         if lamp.clicked() {
             self.ask_at(lamp.rect.left_top(), None);
         }
@@ -178,29 +180,21 @@ impl BoardApp {
     /// Whether AI assistants are switched on. Without them nothing in the window
     /// speaks of any.
     pub(super) fn ai(&self) -> bool {
-        self.server.is_some()
+        self.ai
     }
 
     /// Open or close the only door for AIs.
     pub(super) fn switch_ai(&mut self, on: bool) {
-        if on == self.ai() {
+        if on == self.ai {
             return;
         }
-        self.company.switch(on);
+        self.ai = on;
         if on {
-            let mut server = refdesk_mcp::Server::new(self.host.clone());
-            if let Err(e) = server.listen_socket(&self.socket) {
-                eprintln!("MCP socket: {e:#}");
-            }
-            self.server = Some(server);
+            self.company.switch(true);
+            self.open_door();
         } else {
-            // Nobody waits any more, so that the server ends at once.
-            self.desk.dismiss();
-            self.gate.forget();
-            self.company.forget();
-            self.ask = Ask::default();
+            self.close_door();
             self.comments = Comments::default();
-            self.server = None;
         }
     }
 
@@ -216,6 +210,9 @@ impl BoardApp {
                 && let Err(e) = settings::set_ai(home, on)
             {
                 self.error = Some(format!("{e:#}"));
+            }
+            if let Some(others) = &self.others {
+                others.tell_later(Wish::Settings);
             }
             ui.ctx().request_repaint();
         }
@@ -244,7 +241,7 @@ impl BoardApp {
 
     /// Whether there is an AI to write to.
     pub(super) fn can_ask(&self) -> bool {
-        self.ai() && !self.company.ais().is_empty()
+        self.has_door() && !self.company.ais().is_empty()
     }
 
     /// Open the box for a message with its corner `at` a point of the window.
@@ -456,8 +453,15 @@ impl BoardApp {
     /// What the dialog about the AIs shows.
     pub(super) fn assistants(&mut self, ui: &mut Ui) {
         ui.set_width(460_f32.min(ui.ctx().content_rect().width() - 60.));
+        if !self.has_door() {
+            ui.label("AIs work with one Refdesk window at a time, and now that is your other one.");
+            if ui.button("Use AI in this window").clicked() {
+                self.take_door();
+            }
+            ui.add_space(4.);
+        }
         let ais = self.company.ais();
-        if ais.is_empty() {
+        if ais.is_empty() && self.has_door() {
             ui.label("No AI has looked at this board yet.");
         }
         for (name, doing) in ais.iter().take(6) {
