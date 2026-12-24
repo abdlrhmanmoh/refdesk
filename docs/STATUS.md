@@ -54,7 +54,3 @@ The five downloads are installed, used and removed on clean systems by the Downl
 - `apps/refdesk-web` compiles and has never been seen in a browser. Nothing is kept there yet. An older web version is on
   the branch `web-app-1.2.0`.
 - The tools for AIs leave out what does not work: `figure`, `pose`, `paint`, `unpaint`, `cutout`, `labels` and `url`.
-
-## For whoever works on it here
-
-Don't run `install.sh` on the owner's computer while the GTK Refdesk is still installed there: it replaces it.
