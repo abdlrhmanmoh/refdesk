@@ -217,6 +217,19 @@ fn headless_mcp_creates_and_saves() {
     assert_eq!(json!(index.preview_revision), state["revision"]);
 }
 
+#[test]
+fn reading_a_board_lists_all_of_it() {
+    let dir = tempdir().unwrap();
+    let line = |n: usize| json!({"op": "stroke", "points": [[n, 0], [n, 9], [n + 3, 12]]});
+    let ops: Vec<Value> = (0..450).map(line).collect();
+    fs::write(dir.path().join("ops.json"), json!(ops).to_string()).unwrap();
+    ok(&dir, &["-b", BOARD, "--run", "ops.json"]);
+    let state = read(&dir, BOARD);
+    let items = state["items"].as_array().unwrap();
+    assert_eq!((items.len(), &state["total"]), (450, &json!(450)));
+    assert_eq!(items[449]["points"][2], json!([452.0, 12.0]));
+}
+
 /// One tool call to a headless server started with `args`: its answer, or why not.
 fn one_call(dir: &TempDir, args: &[&str], tool: &str, arguments: Value) -> Result<Value, String> {
     let mut child = refdesk(dir)

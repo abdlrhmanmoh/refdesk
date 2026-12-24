@@ -503,7 +503,7 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
     let company = company::Company::default();
     // A new NAME.refdesk is built privately and only packed into place once
     // every import and edit succeeded, so failures leave nothing behind.
-    let mut board = if create {
+    let board = if create {
         let stage = tempfile::tempdir()?;
         let mut fresh = Board::open(stage.path().to_path_buf())?;
         apply_job(&mut fresh, &job, &company)?;
@@ -542,10 +542,8 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
     }
     if job.read || (!editing && job.output.is_none()) {
-        let reply = host::handle(&mut board, &company, "", "board_read", &json!({}))?;
-        for text in &reply.text {
-            println!("{text}");
-        }
+        // All of it: the short pages of `board_read` are for AIs, who pay for each word.
+        println!("{}", board.state(0, usize::MAX, None));
     }
     Ok(())
 }
