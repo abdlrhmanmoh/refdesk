@@ -1,0 +1,106 @@
+name: Downloads
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, rust-native]
+    tags: ['v*']
+    paths: ['packaging/**', 'assets/**', 'crates/refdesk/build.rs', 'crates/refdesk/refdesk.exe.manifest', '.github/workflows/downloads.yml']
+
+permissions:
+  contents: read
+concurrency:
+  group: downloads-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Everything is made here, also for Windows: its runners are slow and cost twice the minutes.
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check release tag against Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          # The libraries are the ones the AppImage bundles although ldd cannot see them.
+          sudo apt-get install -y desktop-file-utils squashfs-tools dpkg-dev rpm mingw-w64 nsis \
+            libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libwayland-client0 libwayland-egl1
+          rustup update stable && rustup default stable
+          rustup target add x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            . -> target/windows
+      - if: github.ref_type == 'tag'
+        run: cargo test --locked --workspace
+      - run: python3 packaging/build.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Refdesk
+          path: target/dist
+          if-no-files-found: error
+
+  linux:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {system: 'ubuntu:24.04', file: '*.deb'}
+          - {system: 'debian:13', file: '*.deb'}
+          - {system: 'fedora:latest', file: '*.rpm'}
+          - {system: 'opensuse/tumbleweed', file: '*.rpm'}
+          - {system: 'ubuntu:24.04', file: '*.AppImage'}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Refdesk
+          path: dist
+      - run: |
+          (cd dist && sha256sum -c *.sha256)
+          docker run --rm -v "$PWD:/refdesk:ro" ${{ matrix.system }} \
+            bash -c 'bash /refdesk/packaging/packages/test.sh /refdesk/dist/${{ matrix.file }}'
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        file: ['portable.zip', 'setup.exe']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Refdesk
+          path: dist
+      - run: python packaging/windows/smoke.py (Get-Item dist/*-${{ matrix.file }}).FullName
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [build, linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Refdesk
+      - name: Prepare a draft release for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c *.sha256
+          cat *.sha256 > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --generate-notes *.AppImage *.deb *.rpm *.zip *.exe SHA256SUMS

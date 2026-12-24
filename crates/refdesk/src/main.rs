@@ -223,10 +223,27 @@ fn holds_pur(path: &Path) -> Result<bool> {
     Ok(refdesk_pur::is_pur(&header))
 }
 
+/// Close the console window that Windows opened only for us, because we were
+/// started from an icon. One that belongs to a terminal stays. Windows 11 24H2
+/// does not open one at all; see `refdesk.exe.manifest`.
+#[cfg(windows)]
+fn leave_own_console() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    let mut others = [0; 2];
+    // SAFETY: the list has the length that is given.
+    unsafe {
+        if GetConsoleProcessList(others.as_mut_ptr(), 2) == 1 {
+            FreeConsole();
+        }
+    }
+}
+
 /// The window. What keeps the board out of it is also said on stderr, in
 /// `error.log` and on screen, for someone who started it from an icon and sees
 /// no terminal.
 fn run_window(path: Option<PathBuf>) -> Result<()> {
+    #[cfg(windows)]
+    leave_own_console();
     let env = |name: &str| std::env::var_os(name);
     match board_window(path) {
         Ok((make, title)) => {

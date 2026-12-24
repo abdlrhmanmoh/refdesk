@@ -43,30 +43,44 @@ The web shell is built separately with Trunk. See [apps/refdesk-web](apps/refdes
 
 The installer puts the binary in `~/.local/bin`, over any GTK build installed there. If `refdesk` is not on your PATH, use `~/.local/bin/refdesk` in the examples below.
 
-## Linux AppImage
+## Downloads
 
-Build on **Ubuntu 24.04 x86-64** with stable Rust. This sets the glibc baseline (2.39); building on a newer host can silently raise it.
+`python3 packaging/build.py` makes all five side by side and puts them in `target/dist` with their checksums: the AppImage, the `.deb`, the `.rpm`, and the portable ZIP and installer for Windows. Each also has a script of its own: `packaging/appimage/build.py`, `packages/build.py` and `windows/build.py`.
+
+Build on **Ubuntu 24.04 x86-64** with stable Rust. This sets the glibc baseline (2.39); building on a newer host can silently raise it. The program for Windows is compiled there too, with mingw-w64, and uses only DLLs that Windows has.
 
 ```sh
-sudo apt install build-essential desktop-file-utils squashfs-tools curl ca-certificates \
-  python3 xvfb xauth weston libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 \
+sudo apt install build-essential curl ca-certificates python3 desktop-file-utils squashfs-tools \
+  dpkg-dev rpm mingw-w64 nsis libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 \
   libwayland-client0 libwayland-egl1
-python3 packaging/appimage/build.py
-(cd target/appimage && sha256sum -c *.sha256)
-APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a python3 packaging/appimage/smoke.py target/appimage/*.AppImage
+rustup target add x86_64-pc-windows-gnu
+python3 packaging/build.py
 ```
 
-The build downloads a [versioned Type 2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108), checks its SHA-256 and appends the SquashFS payload. It bundles the keyboard, pointer and Wayland libraries the window loads at run time, and what they link against. The host supplies glibc, the GCC and C++ runtimes, Fontconfig, FreeType, the core X11 libraries and graphics drivers. The AppImage does not install file associations or register MCP clients.
+Test them on clean systems. `test.sh` installs a package with the system's own package manager, checks the command line, headless MCP and the window on X11 and Wayland, and removes it again. `smoke.py` does the same on Windows, and also updates Refdesk and tries to do so while it is open.
 
-Both this build and the Windows one put the licence texts of the Rust crates, the standard library and the fonts in `share/licenses`, and stop when one is missing. `python3 packaging/licenses.py` checks that without building. A crate that is published without its text needs an entry there.
+```sh
+docker run --rm -v "$PWD:/refdesk:ro" fedora:latest \
+  bash -c 'bash /refdesk/packaging/packages/test.sh /refdesk/target/dist/*.rpm'
+```
 
-The smoke test uses a temporary home and board and checks the CLI, headless stdio MCP and a live window. It tries the window on every display server the environment names; `--both` insists on X11 and Wayland, as the workflow does. Use `--headless-only` to skip the window check; omit `APPIMAGE_EXTRACT_AND_RUN=1` to test FUSE.
+```powershell
+python packaging/windows/smoke.py Refdesk-0.4.0-windows-x64-setup.exe
+```
 
-**Actions → Linux AppImage → Run workflow** builds a test artifact without a release. Pushing a `v<version>` tag also prepares a **draft** release after the tests pass.
+Under Wine the installer and the window work, but saving over an open board and live MCP do not, so `smoke.py` needs a real Windows.
+
+- **`.deb` and `.rpm`** use the libraries of the system. winit and wgpu load some while they run, which no packaging tool can see; they are listed in `packaging/linux.py`.
+- **AppImage:** the build adds a [versioned Type 2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108) after checking its SHA-256, and bundles the libraries in that list with what they need. The host supplies glibc, the GCC and C++ runtimes, Fontconfig, FreeType, the core X11 libraries and graphics drivers. It installs no file associations.
+- **Windows installer:** `packaging/windows/installer.nsi`, for the current user, in `%LOCALAPPDATA%\Programs\Refdesk`. `/S` installs silently and returns 2 if Refdesk is open, which includes an AI app that is connected to it. Boards and settings are in `%LOCALAPPDATA%\refdesk` and are not touched.
+- **No console window:** Refdesk is one program for the window, the command line and MCP. `crates/refdesk/refdesk.exe.manifest` tells Windows 11 24H2 and newer not to open a console for it; older versions show one for a moment.
+- **Licence texts** of the Rust crates, the standard library and the fonts are in every download, and the build stops when one is missing. `python3 packaging/licenses.py` checks that without building. A crate that is published without its text needs an entry there.
+
+Pushing a change to the packaging, or **Actions → Downloads → Run workflow** once that workflow is on the default branch, builds and tests all of them on GitHub. Pushing a `v<version>` tag also prepares a **draft** release when every test has passed. Nothing is signed yet.
 
 ## Other platforms
 
-See [Windows setup](README.md#windows) for the MSYS2 UCRT64 build and [portable test build](packaging/windows/README.md) for the manual workflow. CI runs the tests on Linux and Windows; macOS is a manual job. Windows and macOS desktop behavior needs hands-on verification. The desktop file, MIME rules and `install.sh` are Linux-only.
+CI runs the tests on Linux and Windows; macOS is a manual job. Windows and macOS desktop behavior needs hands-on verification.
 
 ## Projects and imports
 

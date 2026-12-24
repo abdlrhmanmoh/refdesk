@@ -1,4 +1,11 @@
-"""Exercise the extracted portable ZIP, not the Cargo build."""
+"""Test a Windows download as a person would use it, on Windows with any Python:
+
+    python packaging/windows/smoke.py Refdesk-VERSION-windows-x64-portable.zip
+    python packaging/windows/smoke.py Refdesk-VERSION-windows-x64-setup.exe
+
+The installer is run for real, for the current user, and removed again. It stops
+if Refdesk is installed already.
+"""
 
 import argparse
 from contextlib import contextmanager
@@ -10,6 +17,11 @@ import tempfile
 from threading import Timer
 import time
 from zipfile import ZipFile
+
+try:
+    import winreg
+except ImportError:
+    raise SystemExit('Run this on Windows')
 
 IMAGE = Path(__file__).resolve().parents[2] / 'examples/camera.png'
 BOARD = 'Packed board.refdesk'
@@ -63,7 +75,7 @@ def check(state, strokes):
     assert [item['kind'] for item in state['items']] == ['image'] + ['stroke'] * strokes, state
 
 
-def smoke(app, work, env):
+def smoke(app, work, env, meanwhile=None):
     options = dict(cwd=work, env=env)
 
     def cli(*args):
@@ -106,6 +118,8 @@ def smoke(app, work, env):
                 time.sleep(0.1)
             with mcp(app, options) as call:
                 check(call(2, 'board_read'), 2)
+            if meanwhile:
+                meanwhile()
             assert gui.poll() is None, 'Refdesk exited during live MCP check'
             print('Window and live stdio MCP passed')
         finally:
@@ -113,21 +127,72 @@ def smoke(app, work, env):
             gui.wait(timeout=5)
 
 
+def registry(path, name=''):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, 'Software\\' + path) as key:
+            return winreg.QueryValueEx(key, name)[0]
+    except FileNotFoundError:
+        return None
+
+
+def installer(setup, work, env):
+    uninstall = r'Microsoft\Windows\CurrentVersion\Uninstall\Refdesk'
+    folder = Path(env['LOCALAPPDATA'], 'Programs/Refdesk')
+    menu = Path(env['APPDATA'], 'Microsoft/Windows/Start Menu/Programs/Refdesk.lnk')
+    app = folder / 'bin/refdesk.exe'
+    if registry(uninstall, 'UninstallString') or folder.exists():
+        raise SystemExit('Refdesk is installed here already')
+
+    def install():
+        return sp.run([setup, '/S'], timeout=TIMEOUT * 4).returncode
+
+    def while_open():
+        assert install() == 2 and app.is_file(), 'It has to refuse while Refdesk is open'
+
+    assert install() == 0 and app.is_file() and menu.is_file()
+    assert registry(r'Classes\.refdesk') == 'Refdesk.Board'
+    assert registry(r'Classes\Refdesk.Board\shell\open\command') == f'"{app}" "%1"'
+    print('Installed', registry(uninstall, 'DisplayVersion'), flush=True)
+    smoke(app, work, env, while_open)
+    # An update leaves nothing of the version before, and only that.
+    old, mine = folder / 'bin/old.dll', folder / 'my notes.txt'
+    old.touch()
+    mine.touch()
+    assert install() == 0 and app.is_file() and not old.exists() and mine.exists()
+    mine.unlink()
+    print('Refused while open, then updated', flush=True)
+
+    sp.run([folder / 'Uninstall.exe', '/S'], check=True)
+    # The uninstaller goes on from a copy of itself.
+    deadline = time.monotonic() + TIMEOUT
+    while folder.exists() or menu.exists() or registry(uninstall, 'UninstallString'):
+        assert time.monotonic() < deadline, f'Left behind: {[*folder.rglob("*")]}'
+        time.sleep(0.2)
+    assert registry(r'Classes\.refdesk') is None
+    assert registry(r'Classes\Refdesk.Board\shell\open\command') is None
+    assert (work / BOARD).is_file() and Path(env['REFDESK_HOME']).is_dir()
+    print('Removed, with the boards left alone')
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('zip', type=Path)
-    args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix='Refdesk test ') as tmp:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('download', type=Path)
+    download = parser.parse_args().download.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix='Refdesk test ', ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
-        with ZipFile(args.zip) as bundle:
-            bundle.extractall(work)
-        # Allowlist Windows variables: no MSYS2 PATH or XDG overrides.
+        # Allowlist Windows variables: no PATH of a developer.
         env = {k: os.environ[k] for k in ('SystemRoot', 'WINDIR', 'SystemDrive', 'USERPROFILE',
                                          'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA') if k in os.environ}
         windows = Path(env['SystemRoot'])
         env.update(PATH=os.pathsep.join([str(windows / 'System32'), str(windows)]),
                    TEMP=tmp, TMP=tmp, REFDESK_HOME=str(work / 'home'))
-        smoke(work / 'Refdesk/bin/refdesk.exe', work, env)
+        if download.suffix == '.exe':
+            installer(download, work, env)
+        else:
+            with ZipFile(download) as bundle:
+                bundle.extractall(work)
+            smoke(work / 'Refdesk/bin/refdesk.exe', work, env)
 
 
 if __name__ == '__main__':

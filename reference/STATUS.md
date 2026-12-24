@@ -38,7 +38,9 @@ Next, in this order:
 2. **What the GTK editor does and this does not:** a second launch hands its board to the open window or brings it forward;
    dropped pictures land where they are dropped; `--import` and `build` take folders with their subfolders; the messages
    "Board saved" and, after an AI's edit, that it can be undone; the words "Missing image" on a lost picture.
-3. Build the AppImage and Windows ZIP again: only CI can prove the licence step, and the older ones lack the texts.
+3. **Downloads** (DEVELOPMENT.md): all five are built by `packaging/build.py`. The Linux ones pass on clean Ubuntu 24.04,
+   Debian 13, Fedora 45 and openSUSE Tumbleweed. The Windows installer passed under Wine; saving and live MCP can only be
+   proven on a real Windows, by the Downloads workflow, which has not run yet. Then try them by hand and publish.
 4. The owner has tried dragging, dropping and pasting on Umbriel with native Wayland, and they work. The 24 Dec review
    tried notes and Find on XWayland and they worked. On Windows and macOS nothing desktop-facing has been checked yet.
 5. Later: keep a half-typed note through a crash, store the same picture once, then actions (ROADMAP.md).
@@ -105,7 +107,10 @@ The window does not show comments (MCP can create them;
 The window does not keep earlier versions.
 
 **Known problems (from reading the code; window ones not seen on a desktop):**
-- On Windows a console window opens beside the board; Microsoft's `consoleAllocationPolicy=detached` manifest is the plan.
+- On Windows older than 11 24H2 a console window shows for a moment when Refdesk starts. Neither that nor its absence on
+  newer ones has been seen on a real computer yet.
+- A `refdesk board_*` command that fails says "Open Refdesk first" above the real reason, also when Refdesk is open.
+- An AI app that still runs the GTK `refdesk mcp` gets "EOF while parsing a value" from this window until it is reloaded.
 - `--import` and `build` do not take folders (`build` is flat).
 - In a folder shared by several users, only the one whose lock file it is can edit a board.
 - `examples/study.py` expects five tools; `examples/stress.py` expects `build` to recurse.

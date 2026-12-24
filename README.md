@@ -55,7 +55,24 @@ Only one program can edit a board at a time; a second one gets an error. This bu
 
 ## Install
 
-There are no releases of this build. Download the source from the [`rust-native` branch](https://github.com/abdlrhmanmoh/refdesk/tree/rust-native) (**Code → Download ZIP**) and extract the folder containing `Cargo.toml`. You need Rust 1.95 or newer and a C compiler.
+**No version of this build is published yet**, so for now you have to [build it yourself](#build-it-yourself). These are the downloads a release will have:
+
+| Your computer | Download | How to install |
+| --- | --- | --- |
+| Windows 10 or 11 | `…-windows-x64-setup.exe` | Open it and click **Install**. It needs no administrator password. Refdesk is then in the Start menu. |
+| Windows, without installing | `…-windows-x64-portable.zip` | Extract the whole ZIP, then open `refdesk` in the `bin` folder. |
+| Ubuntu 24.04, Debian 13, Linux Mint 22 or newer | `….deb` | Open it with your software app, or run `sudo apt install ./refdesk_*.deb`. |
+| Fedora 40 or newer | `….rpm` | Open it with your software app, or run `sudo dnf install ./refdesk-*.rpm`. |
+| openSUSE Tumbleweed | `….rpm` | `sudo zypper install --allow-unsigned-rpm ./refdesk-*.rpm` |
+| Any other Linux from 2024 or newer | `….AppImage` | Allow it to run as a program in its properties, then open it. |
+
+All are for 64-bit Intel and AMD computers. Installing a newer version replaces the old one, and removing Refdesk leaves your boards alone.
+
+**Windows warns** that it “protected your PC”, because Refdesk is not signed yet. If you downloaded it from this page, choose **More info → Run anyway**.
+
+### Build it yourself
+
+Download the source from the [`rust-native` branch](https://github.com/abdlrhmanmoh/refdesk/tree/rust-native) (**Code → Download ZIP**) and extract the folder containing `Cargo.toml`. You need Rust 1.95 or newer and a C compiler.
 
 ### Windows
 
@@ -69,7 +86,7 @@ cargo build --release --locked
 ./target/release/refdesk.exe
 ```
 
-If `refdesk.exe` reports a missing DLL outside UCRT64, add `C:\msys64\ucrt64\bin` to your Windows user `Path`. There is also a [portable test build](packaging/windows/README.md) that bundles what it needs.
+If `refdesk.exe` reports a missing DLL outside UCRT64, add `C:\msys64\ucrt64\bin` to your Windows user `Path`.
 
 ### Linux
 
@@ -80,7 +97,7 @@ cargo build --release --locked
 ./target/release/refdesk
 ```
 
-`sh install.sh` also installs `~/.local/bin/refdesk` and a desktop launcher. **It replaces a GTK Refdesk installed the same way.** To build an AppImage instead, see the [technical guide](DEVELOPMENT.md#linux-appimage).
+`sh install.sh` also installs `~/.local/bin/refdesk` and a desktop launcher. **It replaces a GTK Refdesk installed the same way.** To build the downloads instead, see the [technical guide](DEVELOPMENT.md#downloads).
 
 ### macOS
 
@@ -107,7 +124,16 @@ An AI chat on a website can't reach a program on your computer. For Claude Deskt
 
 ### Claude Code and Codex CLI
 
-Run **only the line for your client**, replacing `YOU` with your username. Use the absolute path to your executable.
+Run **only the line for your client**, with the full path of your Refdesk:
+
+| Installed with | Path |
+| --- | --- |
+| Windows installer | `C:\Users\YOU\AppData\Local\Programs\Refdesk\bin\refdesk.exe` |
+| `.deb` or `.rpm` | `/usr/bin/refdesk` |
+| `install.sh` | `/home/YOU/.local/bin/refdesk` |
+| Portable ZIP or AppImage | Wherever you keep it. Connect again if you move it. |
+
+Replace `YOU` with your username. These lines are for a Refdesk you built yourself on Windows, and for `install.sh` on Linux:
 
 **Windows (PowerShell):**
 

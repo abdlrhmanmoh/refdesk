@@ -1,4 +1,6 @@
-"""Linux smoke test: xvfb-run -a python3 packaging/appimage/smoke.py PATH.AppImage
+"""Linux smoke test: xvfb-run -a python3 packaging/appimage/smoke.py PROGRAM
+
+PROGRAM is the AppImage or an installed `refdesk`.
 
 The window is tried on every display server the environment names: X11 alone,
 native Wayland alone, and with both (Wayland is chosen, an empty WAYLAND_DISPLAY
@@ -193,13 +195,13 @@ def timeout(signum, frame):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('appimage', type=Path)
+    parser.add_argument('program', type=Path)
     parser.add_argument('--headless-only', action='store_true')
     parser.add_argument('--both', action='store_true')
     args = parser.parse_args()
     if args.both and not all(os.environ.get(k) for k in ('DISPLAY', 'WAYLAND_DISPLAY')):
         parser.error('--both needs DISPLAY and WAYLAND_DISPLAY')
-    app = args.appimage.resolve(strict=True)
+    app = args.program.resolve(strict=True)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     signal.signal(signal.SIGALRM, timeout)
     with tempfile.TemporaryDirectory(prefix='refdesk-') as root, chdir(root):

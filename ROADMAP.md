@@ -111,10 +111,11 @@ each set as a picture.
 
 ## 0.6 — Platform releases
 
-- [ ] Ship a Windows portable ZIP and installer. Hide the GUI console without
-  breaking `refdesk mcp` stdio.
-- [ ] Sign the Windows build and make release builds reproducible; include the
-  third-party licence texts in every bundle.
+- [x] Build an AppImage, `.deb`, `.rpm`, Windows portable ZIP and Windows installer
+  from one machine, and test each on a clean system.
+- [ ] Publish the first release. The repository or its downloads have to be public
+  for that. Try the Windows downloads by hand first, also for the console window.
+- [ ] Sign the Windows build and the `.rpm`, and make release builds reproducible.
 - [ ] Run the manual macOS CI job (**Actions → CI → Run workflow**), test the
   application on a Mac, sign the app and distribute a DMG.
 - [ ] Package Refdesk for Flatpak.

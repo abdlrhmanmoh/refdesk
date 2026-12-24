@@ -2,20 +2,17 @@
 """Build the x86-64 AppImage on Ubuntu 24.04, our glibc baseline."""
 
 import hashlib
-import os
 from pathlib import Path
-import platform
 import shutil
 import subprocess
 import sys
 import tempfile
-import tomllib
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "packaging"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import licenses
+import linux
+from linux import APP_ID, DLOPEN, copy
 
-APP_ID = "io.refdesk.Refdesk"
 # With another version, look whether license-texts/appimage-runtime still fits.
 RUNTIME_URL = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
 RUNTIME_SHA256 = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
@@ -26,21 +23,11 @@ HOST = {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.so.1",
         "libX11.so.6", "libX11-xcb.so.1", "libxcb.so.1"}
 # Host drivers need the host's copy; AppRun uses ours only if there is none.
 FALLBACK = {"libwayland-client.so.0"}
-# winit, wgpu and our check for an X server open these with dlopen, so ldd on
-# the binary never lists them. The same set serves X11 and native Wayland.
-# libEGL, libGL and libvulkan are not here: they come with the host's GPU driver.
-DLOPEN = ("libxkbcommon.so.0", "libxkbcommon-x11.so.0", "libXcursor.so.1", "libXi.so.6",
-          "libwayland-client.so.0", "libwayland-egl.so.1")
 SYSTEM = Path("/usr/lib/x86_64-linux-gnu")
 
 
 def output(*args):
     return subprocess.check_output(args, text=True)
-
-
-def copy(source, dest):
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy(source, dest)
 
 
 def bundle_libs(usr):
@@ -88,52 +75,45 @@ def bundle_libs(usr):
 
 def stage(app, binary):
     usr = app / "usr"
-    copy(binary, usr / "bin/refdesk")
-    copy("packaging/appimage/AppRun", app / "AppRun")
-    copy("LICENSE", usr / "share/doc/refdesk/LICENSE")
-    licenses.collect("x86_64-unknown-linux-gnu", usr / "share/licenses")
+    linux.install(usr, binary, usr / "share/licenses")
+    copy("packaging/appimage/AppRun", app / "AppRun", 0o755)
     shutil.copytree(licenses.TEXTS / "appimage-runtime", usr / "share/licenses/appimage-runtime")
-    for ext, folder in [("svg", "icons/hicolor/scalable/apps"), ("desktop", "applications"),
-                        ("xml", "mime/packages")]:
+    for ext, folder in [("svg", "icons/hicolor/scalable/apps"), ("desktop", "applications")]:
         name = f"{APP_ID}.{ext}"
-        dest = usr / "share" / folder / name
-        copy(Path("assets") / name, dest)
-        if ext != "xml":
-            (app / name).symlink_to(dest.relative_to(app))
+        (app / name).symlink_to(Path("usr/share") / folder / name)
     (app / ".DirIcon").symlink_to(f"{APP_ID}.svg")
-    subprocess.run(["desktop-file-validate", app / f"{APP_ID}.desktop"], check=True)
     bundle_libs(usr)
 
 
+def runtime():
+    """The start of every AppImage, kept for the next build."""
+    kept = linux.target_dir() / f"appimage-runtime-{RUNTIME_SHA256[:12]}"
+    if not kept.exists():
+        part = kept.with_suffix(".part")
+        subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", part, RUNTIME_URL], check=True)
+        part.replace(kept)
+    found = kept.read_bytes()
+    if hashlib.sha256(found).hexdigest() != RUNTIME_SHA256:
+        kept.unlink()
+        raise SystemExit("AppImage runtime checksum mismatch")
+    return found
+
+
 def main():
-    os.chdir(ROOT)
-    distro = platform.freedesktop_os_release()
-    if (platform.machine(), distro["ID"], distro.get("VERSION_ID")) != ("x86_64", "ubuntu", "24.04"):
-        raise SystemExit("Build on Ubuntu 24.04 x86-64 (see DEVELOPMENT.md)")
-    version = tomllib.loads(Path("Cargo.toml").read_text())["workspace"]["package"]["version"]
-    target = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve()
-    dist = target / "appimage"
-    dist.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["cargo", "build", "--release", "--locked", "--target-dir", target], check=True)
+    binary = linux.build()
+    dist = linux.dist_dir()
     with tempfile.TemporaryDirectory(dir=dist) as tmp:
         app = Path(tmp) / "Refdesk.AppDir"
-        stage(app, target / "release/refdesk")
-        runtime = Path(tmp) / "runtime"
-        subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", runtime, RUNTIME_URL], check=True)
-        prefix = runtime.read_bytes()
-        if hashlib.sha256(prefix).hexdigest() != RUNTIME_SHA256:
-            raise SystemExit("AppImage runtime checksum mismatch")
+        stage(app, binary)
+        prefix = runtime()
         # Type 2 = a static ELF runtime followed immediately by a SquashFS image.
-        image = Path(tmp) / f"Refdesk-{version}-x86_64.AppImage"
+        image = Path(tmp) / f"Refdesk-{linux.version()}-x86_64.AppImage"
         subprocess.run(["mksquashfs", app, image, "-offset", str(len(prefix)), "-comp", "zstd",
                         "-noappend", "-all-root", "-no-progress"], check=True)
         with image.open("r+b") as f:
             f.write(prefix)
         image.chmod(0o755)
-        digest = hashlib.sha256(image.read_bytes()).hexdigest()
-        image.replace(dist / image.name)
-        (dist / f"{image.name}.sha256").write_text(f"{digest}  {image.name}\n")
-        print(dist / image.name)
+        linux.finish(image, dist)
 
 
 if __name__ == "__main__":
