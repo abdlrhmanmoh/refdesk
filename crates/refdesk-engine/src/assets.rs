@@ -22,8 +22,8 @@ mod video;
 
 const MEDIA_LIMIT: u64 = MAX_MEDIA;
 /// A ZIP of pictures or a model with its files.
-const ZIP_ENTRIES: usize = 10_000;
-const ZIP_BYTES: u64 = 1 << 30;
+pub const ZIP_ENTRIES: usize = 10_000;
+pub const ZIP_BYTES: u64 = 1 << 30;
 /// Width of an imported picture or video when none is asked for.
 const WIDTH: f64 = 480.;
 const MODEL_SIDE: f64 = 420.;

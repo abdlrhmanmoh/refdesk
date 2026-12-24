@@ -6,7 +6,7 @@
 //! paste is compared with what was put there.
 
 use super::jobs::Task;
-use super::{BoardApp, Landing, Leaving, Notice, discard_elsewhere, lock};
+use super::{Batch, BoardApp, Landing, Leaving, Notice, discard_elsewhere, lock};
 use crate::convert::image_dimensions;
 use anyhow::{Context, Result};
 use egui::{ColorImage, text_selection::LabelSelectionState};
@@ -610,7 +610,7 @@ impl BoardApp {
             Err(why) => return self.paste_failed(why),
             // These are still to be read, and only then have to find their board.
             Ok(Pasted::Files(files)) => {
-                return self.queue(files, pasting.storage, pasting.at, false);
+                return self.queue(Batch::of(files, false), pasting.storage, pasting.at);
             }
             Ok(Pasted::Items(items)) if items.is_empty() => {
                 return self.toast.show("There is no picture to paste");
