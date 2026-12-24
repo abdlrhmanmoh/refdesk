@@ -92,7 +92,7 @@ pub(crate) struct NoteEditor {
     picture: Option<(u64, egui::TextureHandle)>,
 }
 
-fn field() -> Id {
+pub(crate) fn field() -> Id {
     Id::unique("note_editor")
 }
 

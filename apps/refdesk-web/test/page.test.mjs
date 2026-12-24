@@ -52,6 +52,7 @@ async function menu(page, name) {
   const { mouse } = page.page;
   await mouse.click(40, 22);
   await page.settled();
+  await page.shot("menu");
   await mouse.click(60, ENTRIES[name]);
 }
 async function tool(page, n) {
@@ -92,6 +93,15 @@ person("pictures are added, moved, resized and cropped", async (page) => {
 
   await page.page.keyboard.press("Control+z");
   await page.keeps("the crop undone", (d) => !d.items[0].crop);
+
+  // With nothing selected, crop waits for a click on a picture.
+  await page.key("Escape");
+  await tool(page, 8);
+  await page.page.mouse.click(...(await page.at([sx + sw / 2, sy + sh / 2])));
+  await page.settled();
+  await page.drag(right, [right[0] - 50, right[1]]);
+  await page.key("Enter");
+  await page.keeps("another crop", (d) => d.items[0].crop);
   await page.key("Delete");
   await page.keeps("the picture deleted", (d) => d.items.length === 0);
 });
@@ -139,6 +149,51 @@ person("every tool draws, and all of it is undone and done again", async (page) 
   const picked = await page.keeps("one more", (d) => d.items.length === 6);
   assert.equal(picked.doc.items[5].kind, "stroke");
   assert.equal(picked.doc.items[5].color, "#c82828");
+});
+
+person("tools draw in the ink, size and opacity that are chosen", async (page) => {
+  const { mouse } = page.page;
+  const bottom = 700 - BAR / 2;
+  await page.key("p");
+  await page.settled();
+  await mouse.click(8 + 13 + 2 * 28, bottom);
+  // Each button and where its slider goes, which opens above it.
+  for (const [button, from, to] of [
+    [205, 262, 322],
+    [261, 430, 390],
+  ]) {
+    await mouse.click(button, bottom);
+    await page.settled();
+    await page.drag([from, bottom - 31], [to, bottom - 31]);
+    await mouse.click(button, bottom);
+    await page.settled();
+  }
+  await page.drag([150, 200], [500, 300]);
+  const { doc } = await page.keeps("a stroke", (d) => d.items.length === 1);
+  const [line] = doc.items;
+  assert.equal(line.color, "#8ae0b4");
+  const { size, opacity } = line;
+  assert.ok(size > 3 && opacity > 0.3 && opacity < 0.9, `${size} ${opacity}`);
+
+  // The eraser takes the middle of it, and two lines are left.
+  await page.key("e");
+  await page.drag([330, 180], [330, 320]);
+  await page.keeps("two parts", (d) => d.items.length === 2);
+  await page.shot("inks");
+  await page.key("Control+z");
+  await page.keeps("one again", (d) => d.items.length === 1);
+
+  // A note without its paper has the ink in its letters.
+  await page.key("n");
+  await page.settled();
+  await mouse.click(306, bottom);
+  await mouse.click(600, 400);
+  await page.typing();
+  await page.page.keyboard.type("No paper");
+  await page.key("Control+Enter");
+  const noted = await page.keeps("a note", (d) => d.items.length === 2);
+  assert.ok(noted.doc.items[1].plain);
+  await page.shot("plain");
 });
 
 person("notes are typed, in Arabic too", async (page, context) => {
@@ -249,7 +304,7 @@ person("a file of the desktop opens, and is saved with all that is in it", async
   await page.shot("desktop");
 
   await page.key("p");
-  await page.drag([100, 650], [300, 660]);
+  await page.drag([100, 620], [300, 630]);
   const drawn = await page.keeps("a stroke", (d) => d.items.length === 6);
   const download = page.page.waitForEvent("download");
   await menu(page, "Save");

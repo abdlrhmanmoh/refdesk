@@ -302,3 +302,26 @@ fn a_ctrl_drag_from_a_link_moves_the_note_without_snapping() {
     assert_eq!(h.state_mut().widget.take_link(), None);
     assert_eq!(h.state().source.selection, [1]);
 }
+
+/// The first key after typing is the board's, also when nothing else happened
+/// since: egui only forgets the field a frame later.
+#[test]
+fn keys_are_the_boards_again_as_soon_as_a_note_is_done() {
+    let mut h = harness(vec![], vec![], 1.);
+    h.state_mut().widget.tools.set_tool(Tool::Note);
+    click(&mut h, Pos2::new(300., 300.));
+    h.event(Event::Text("words".into()));
+    h.run();
+    assert!(h.state().widget.editing());
+    assert!(!h.state().widget.has_keys(&h.ctx));
+    h.event(Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    });
+    h.step();
+    assert!(!h.state().widget.editing());
+    assert!(h.state().widget.has_keys(&h.ctx));
+}

@@ -45,8 +45,8 @@ what panics there. By crate:
 The web shell (`apps/refdesk-web`, see its [README](../apps/refdesk-web/README.md)) drives the shared `refdesk-ui` widget
 from a `Document` with its files in memory (`memory.rs`), with one list of undo steps, as only one person works there. The
 browser keeps that board in IndexedDB (`kept.rs`): new files first, then the document in one transaction, so what is
-kept is always whole. A Web Lock gives the board to one tab at a time. What only the browser can do is in `page.js`. Its bar
-is a small copy of the desktop's, until the two share one.
+kept is always whole. A Web Lock gives the board to one tab at a time. What only the browser can do is in `page.js`. Its bars
+are small copies of the desktop's, until the two share them.
 
 ## Rules
 

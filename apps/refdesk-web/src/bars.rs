@@ -97,6 +97,8 @@ fn menu(ui: &mut Ui, board: &MemoryBoard, pressed: &mut Option<Command>) {
         ui.separator();
         entry(ui, board.can_undo(), "Undo", "Ctrl Z", Command::Undo);
         entry(ui, board.can_redo(), "Redo", "Ctrl Shift Z", Command::Redo);
+        ui.separator();
+        ui.label(RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).size(12.));
     });
     menu.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Board menu"));
 }

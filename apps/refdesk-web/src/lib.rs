@@ -19,3 +19,5 @@ mod look;
 mod memory;
 #[cfg(target_arch = "wasm32")]
 mod page;
+#[cfg(any(target_arch = "wasm32", test))]
+mod props;

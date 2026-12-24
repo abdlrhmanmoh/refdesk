@@ -507,6 +507,64 @@ mod tests {
         assert_eq!(again.files.names(), page.files.names());
     }
 
+    /// Of four pictures one was deleted and is still in the desktop's file, the file
+    /// of another is lost, and one is damaged.
+    #[test]
+    fn a_board_with_lost_pictures_goes_to_the_page_and_back() {
+        use refdesk_engine::{archive::create, assets::import_bytes, board::Board};
+        let dir = tempfile::tempdir().unwrap();
+        let whole = dir.path().join("whole.refdesk");
+        let new = Board::open(dir.path().join("new")).unwrap();
+        create(&whole, &new).unwrap();
+        let mut desktop = Board::open(whole.clone()).unwrap();
+        let mut keys = vec![];
+        for side in [150, 160, 170, 180] {
+            let Picture { bytes, .. } = picture("a.png", side);
+            let items = import_bytes(&desktop.storage, "a.png", &bytes, None).unwrap();
+            keys.push(items[0].asset().unwrap().1.to_owned());
+            desktop.add_new(items, None).unwrap();
+        }
+        let ids: Vec<u64> = desktop.doc.items.iter().map(|i| i.id).collect();
+        desktop.apply_edit(Edit::Remove(vec![ids[1]])).unwrap();
+        let (doc, kept) = (desktop.doc.clone(), &keys[0]);
+        let original = desktop.storage.bytes(AssetKind::Image, kept).unwrap();
+
+        let old = Index::parse(std::fs::File::open(&whole).unwrap()).unwrap();
+        assert!(old.images.contains(&keys[1]), "only the last save drops it");
+        let mut w = archive::start(Cursor::new(vec![])).unwrap();
+        for key in [&keys[0], &keys[1], &keys[3]] {
+            archive::copy_file(&mut w, &old, AssetKind::Image, key).unwrap();
+        }
+        let data = serde_json::to_vec(&doc).unwrap();
+        archive::add_tail(&mut w, &doc, &data, b"", 0).unwrap();
+        let mut bytes = w.finish().unwrap().into_inner();
+        let magic = [b"images/", keys[3].as_bytes(), b"\x89PNG"].concat();
+        let at = bytes.windows(magic.len()).position(|w| w == magic).unwrap();
+        bytes[at + magic.len()] ^= 1;
+
+        let (mut page, told) = MemoryBoard::open("a.refdesk", bytes).unwrap();
+        assert_eq!(told, ["a.refdesk: 2 damaged items could not be read."]);
+        // The damaged one keeps its place on the board, the lost one has none.
+        let there: Vec<u64> = page.doc.items.iter().map(|i| i.id).collect();
+        assert_eq!(there, [ids[0], ids[3]]);
+        page.apply(Edit::Change(vec![(ids[0], Change::Move([5., 5.]))]));
+        let (bytes, lost) = page.file().unwrap();
+        assert_eq!(lost, 1);
+        assert_eq!(page.doc.items.len(), 2, "still on the page");
+
+        let back = dir.path().join("back.refdesk");
+        std::fs::write(&back, bytes).unwrap();
+        let back = Board::open(back).unwrap();
+        assert_eq!((back.lost, back.newer), (0, 0));
+        assert_eq!(back.doc.items[..], page.doc.items[..1]);
+        assert_eq!(archive::files_of_board(&back.doc).len(), 1);
+        let bytes = back.storage.bytes(AssetKind::Image, kept).unwrap();
+        assert_eq!(bytes, original);
+        for key in &keys[1..] {
+            assert!(!back.storage.has(AssetKind::Image, key));
+        }
+    }
+
     #[test]
     fn what_is_no_picture_is_refused() {
         assert!(Picture::read("a.pdf", b"%PDF-1.4".to_vec()).is_err());

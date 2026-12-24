@@ -17,6 +17,7 @@ pub enum Icon {
     Plus,
     Minus,
     Fit,
+    Paper,
     /// Below something that opens a menu.
     Open,
 }
@@ -46,6 +47,7 @@ impl Icon {
             Self::Plus => lucide!("plus"),
             Self::Minus => lucide!("minus"),
             Self::Fit => lucide!("maximize"),
+            Self::Paper => lucide!("paint-bucket"),
             Self::Open => lucide!("chevron-down"),
         }
     }
@@ -118,6 +120,22 @@ impl Widget for IconButton {
             false => visuals.fg_stroke.color,
         };
         self.icon.paint(ui.painter(), rect.center(), SIDE, ink);
-        response.on_hover_text(format!("{name}   {}", self.keys))
+        response.on_hover_text(match self.keys {
+            "" => name.into(),
+            keys => format!("{name}   {keys}"),
+        })
     }
+}
+
+/// A round of ink, ringed when it is the one in use.
+pub fn swatch(ui: &mut Ui, color: &str, name: &str, chosen: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(26., BUTTON), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, name));
+    let ink = Color32::from_hex(color).unwrap_or(Color32::WHITE);
+    ui.painter().circle_filled(rect.center(), 8., ink);
+    if chosen || response.has_focus() {
+        let ring = egui::Stroke::new(1.5, look::PALE);
+        ui.painter().circle_stroke(rect.center(), 11., ring);
+    }
+    response.on_hover_text(name)
 }

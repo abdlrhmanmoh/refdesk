@@ -6,7 +6,7 @@ use crate::{
     kept::{self, Keeper},
     look,
     memory::{MemoryBoard, Picture, ROOM},
-    page,
+    page, props,
 };
 use egui::{Align2, Context, FontId, RichText, Ui, vec2};
 use refdesk_core::{Assets, MAX_IMAGE, Pt};
@@ -236,9 +236,11 @@ impl WebApp {
                     let list = egui::ScrollArea::vertical().max_height(120.);
                     list.max_width(room).show(ui, |ui| {
                         ui.set_width(room);
-                        for notice in &self.notices {
-                            ui.label(notice);
-                        }
+                        ui.vertical(|ui| {
+                            for notice in &self.notices {
+                                ui.label(notice);
+                            }
+                        });
                     });
                     close = ui.button("Close").clicked();
                 });
@@ -335,8 +337,13 @@ impl eframe::App for WebApp {
         // A press outside a note saves it before the control pressed acts.
         self.widget.click_out(&ctx, &mut self.board);
         let pressed = bars::bar(ui, &self.board, &self.widget.tools);
+        props::bar(ui, &mut self.widget);
         self.notices(ui);
-        let typing = self.widget.editing() || self.next.is_some();
+        // Else they are for a field, a slider or a menu.
+        let typing = self.widget.editing()
+            || self.next.is_some()
+            || egui::Popup::is_any_open(&ctx)
+            || !self.widget.has_keys(&ctx);
         for command in commands(&ctx, typing).into_iter().chain(pressed) {
             self.command(&ctx, command);
             // The bar was drawn as it was.

@@ -303,7 +303,9 @@ impl BoardWidget {
     /// Whether no other control has the keyboard.
     pub fn has_keys(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
-        focused.is_none() || focused == self.id
+        // egui forgets the field of a note that is done only a frame later.
+        let done = !self.editing() && focused == Some(editor::field());
+        focused.is_none() || focused == self.id || done
     }
 
     /// Whether Space is held to move the view, and not to type or to press a

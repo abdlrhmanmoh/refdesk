@@ -34,7 +34,7 @@ const GRAPHICS = {
   none: ["--disable-gpu", "--disable-software-rasterizer", "--disable-features=WebGPU"],
 };
 const SIZE = { width: 1100, height: 700 };
-/** How high the bar is. */
+/** How high the bars are, above and below. */
 export const BAR = 44;
 
 export async function serve() {
@@ -124,7 +124,7 @@ export class Page {
   /** Where a board point is on the page, as the board is seen now. */
   async at([x, y]) {
     const { center, zoom } = (await this.kept()).doc.view;
-    const middle = [SIZE.width / 2, BAR + (SIZE.height - BAR) / 2];
+    const middle = [SIZE.width / 2, SIZE.height / 2];
     return [(x - center[0]) * zoom + middle[0], (y - center[1]) * zoom + middle[1]];
   }
 
