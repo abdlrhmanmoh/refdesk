@@ -292,8 +292,6 @@ pub struct Adding {
     /// Where on the board they go.
     pub at: Pt,
     pub task: Task<Added>,
-    /// Read, and waiting for a drag to end.
-    pub ready: Option<Added>,
 }
 
 impl Adding {
@@ -382,7 +380,6 @@ impl Adding {
             storage,
             at,
             task,
-            ready: None,
         }
     }
 

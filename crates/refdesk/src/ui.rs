@@ -9,7 +9,8 @@
 //! - A board is left, to close or to open another, only once it is on disk or
 //!   the person says to leave it anyway. AI edits are refused meanwhile.
 //! - Files being added go to the board they were dropped or chosen for, all of
-//!   one batch as one undo step, and nowhere if another board is opened.
+//!   one batch as one undo step, and nowhere if another board is opened. So does
+//!   what is pasted (`landing`).
 
 use crate::company::Company;
 use crate::gate::Gate;
@@ -282,6 +283,15 @@ impl Notice {
     }
 }
 
+/// When something made by a worker goes on the board it was made for.
+#[derive(Clone, Copy, PartialEq)]
+enum Landing {
+    Now,
+    Later,
+    /// Another board is on screen.
+    Never,
+}
+
 /// Whom the keys of a frame are for.
 #[derive(Clone, Copy, PartialEq)]
 enum KeyOwner {
@@ -540,6 +550,10 @@ impl BoardApp {
         let board = lock(&self.board);
         let (storage, at) = (board.storage.clone(), board.doc.view.center);
         drop(board);
+        self.queue(paths, storage, at, dropped);
+    }
+
+    fn queue(&mut self, paths: Vec<PathBuf>, storage: Storage, at: Pt, dropped: bool) {
         self.queued.push_back((paths, storage, at, dropped));
         self.add_next();
         // The line that says so is drawn above where this was asked.
@@ -573,37 +587,43 @@ impl BoardApp {
         )));
     }
 
-    /// Put what has been read on the board, as one undo step.
-    fn poll_adding(&mut self) {
-        let Some(adding) = &mut self.adding else {
-            return;
-        };
-        if adding.ready.is_none() {
-            let Some(done) = adding.task.poll() else {
-                return;
-            };
-            adding.ready = Some(done.unwrap_or_else(|| Added {
-                failed: vec!["the files (reading them failed unexpectedly)".into()],
-                ..Added::default()
-            }));
-        }
+    /// Whether something that a worker made for the board with these files can be
+    /// put there.
+    fn landing(&self, storage: &Storage) -> Landing {
         let board = lock(&self.board);
-        let here = same_storage(&board.storage, &adding.storage);
-        let wanted = !adding.cancel.load(Ordering::SeqCst);
         // Not into the middle of a drag, nor into a board that is being written
         // under a new name.
         let writing = matches!(self.leaving, Some(Leaving::SaveAs { .. }));
-        if here && wanted && (board.is_live() || self.widget.busy() || writing) {
+        if !same_storage(&board.storage, storage) {
+            Landing::Never
+        } else if board.is_live() || self.widget.busy() || writing {
+            Landing::Later
+        } else {
+            Landing::Now
+        }
+    }
+
+    /// Put what has been read on the board, as one undo step.
+    fn poll_adding(&mut self) {
+        let Some(adding) = &self.adding else {
+            return;
+        };
+        let landing = self.landing(&adding.storage);
+        let wanted = !adding.cancel.load(Ordering::SeqCst);
+        if wanted && landing == Landing::Later {
             return;
         }
-        drop(board);
-        let Some(mut adding) = self.adding.take() else {
+        let Some(done) = adding.task.poll() else {
             return;
         };
-        let Some(added) = adding.ready.take() else {
+        let Some(adding) = self.adding.take() else {
             return;
         };
-        if !here {
+        let added = done.unwrap_or_else(|| Added {
+            failed: vec!["the files (reading them failed unexpectedly)".into()],
+            ..Added::default()
+        });
+        if landing == Landing::Never {
             discard_elsewhere(adding.storage, added.items);
             self.other_board(adding.total.load(Ordering::SeqCst));
         } else if !wanted {
@@ -795,6 +815,12 @@ impl BoardApp {
             && !lock(&self.board).save_pending()
     }
 
+    /// A paste that is on its way belongs to a board that is closed with it.
+    fn may_leave(&self) -> bool {
+        let pasting = self.clipboard.pasting() && matches!(self.leaving, Some(Leaving::Close));
+        self.leaving.is_some() && !pasting && self.ready()
+    }
+
     fn close_requested(&mut self, ctx: &egui::Context) {
         if self.may_close || !ctx.input(|i| i.viewport().close_requested()) {
             return;
@@ -813,7 +839,7 @@ impl BoardApp {
             self.stay();
             self.start_leaving(Leaving::Close);
         }
-        if self.leaving.is_some() && self.ready() {
+        if self.may_leave() {
             self.may_close = true;
             self.leaving = None;
         } else {
@@ -994,14 +1020,19 @@ impl BoardApp {
                     });
                 }
                 _ => {
-                    match &self.adding {
-                        Some(adding) if matches!(leaving, Leaving::Close) => {
-                            ui.label(format!("{} {wait}…", adding.progress()));
+                    let arriving = match &self.adding {
+                        _ if !matches!(leaving, Leaving::Close) => None,
+                        Some(adding) => Some(adding.progress()),
+                        None => self.clipboard.pasting().then(|| "Pasting".into()),
+                    };
+                    match arriving {
+                        Some(arriving) => {
+                            ui.label(format!("{arriving} {wait}…"));
                             if ui.button("Don’t add them").clicked() {
                                 choice = Some(Choice::DontAdd);
                             }
                         }
-                        _ => {
+                        None => {
                             ui.label(format!("Saving {wait}…"));
                         }
                     }
@@ -1031,7 +1062,10 @@ impl BoardApp {
                 self.failed = None;
                 self.leave(ctx);
             }
-            Choice::DontAdd => self.dont_add(),
+            Choice::DontAdd => {
+                self.dont_add();
+                self.dont_paste();
+            }
             Choice::Stay => self.stay(),
         }
         ctx.request_repaint();
@@ -1125,7 +1159,7 @@ impl eframe::App for BoardApp {
         self.poll_clipboard(ctx);
         self.keep_look();
         self.close_requested(ctx);
-        if self.leaving.is_some() && self.ready() {
+        if self.may_leave() {
             self.leave(ctx);
         }
         self.call_to_question(ctx);
@@ -1216,8 +1250,6 @@ impl eframe::App for BoardApp {
             drop(board);
             self.welcome(ui);
         });
-        // A batch that waited for a drag to end.
-        self.poll_adding();
         self.eyedropper(ui.ctx());
         self.links(ui.ctx());
         self.clipboard(ui.ctx(), typing || self.widget.busy());

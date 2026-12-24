@@ -501,13 +501,11 @@ fn a_batch_waits_for_a_drag_to_end() {
     w.drop_files(files);
     lock(&w.h.state().board).begin();
     drop(go);
-    w.until("the file to be read", |w| {
-        w.h.state()
-            .adding
-            .as_ref()
-            .is_some_and(|a| a.ready.is_some())
-    });
-    w.step();
+    w.until("the file to be read", |w| w.stored() == 1);
+    for _ in 0..20 {
+        w.step();
+        thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(w.items(), 3);
     lock(&w.h.state().board).cancel();
     w.idle();
@@ -913,4 +911,139 @@ fn files_dropped_during_a_slideshow_are_added() {
     w.idle();
     assert_eq!(w.items(), 5);
     assert!(w.shows("1 / 1"), "it goes on");
+}
+
+fn picture() -> clipboard::Found {
+    clipboard::Found::Picture(egui::ColorImage::filled([4, 2], egui::Color32::RED))
+}
+
+impl Open {
+    /// Ctrl+V of what `find` gives once the sender is used.
+    fn paste_held(&mut self, find: fn() -> clipboard::Found) -> mpsc::Sender<()> {
+        let (go, held) = gate();
+        self.h.state_mut().look_in_clipboard = Arc::new(move || {
+            held();
+            find()
+        });
+        self.h.event(egui::Event::Paste("x".into()));
+        self.step();
+        go
+    }
+
+    fn mouse(&mut self, pos: egui::Pos2, pressed: bool) {
+        self.h.hover_at(pos);
+        self.h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        self.step();
+    }
+}
+
+#[test]
+fn a_paste_waits_for_a_stroke_to_end() {
+    let mut w = Open::new();
+    let go = w.paste_held(picture);
+    w.press(egui::Key::P);
+    let from = w.h.state().widget.rect().center();
+    w.mouse(from, true);
+    w.h.hover_at(from + egui::vec2(40., 30.));
+    drop(go);
+    for _ in 0..50 {
+        w.step();
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(w.h.state().widget.busy(), "still drawing");
+    assert_eq!(w.items(), 3);
+    w.mouse(from + egui::vec2(60., 60.), false);
+    w.until("the picture", |w| !w.h.state().clipboard.busy());
+    assert_eq!(w.items(), 5);
+    assert_eq!(w.h.state().widget.tools.tool(), Tool::Pen);
+
+    // It comes at once also after a drag that changes nothing.
+    w.press(egui::Key::V);
+    let empty = from + egui::vec2(-200., -200.);
+    let go = w.paste_held(picture);
+    w.settled();
+    w.mouse(empty, true);
+    drop(go);
+    w.until("the picture is read", |w| w.stored() == 2);
+    thread::sleep(Duration::from_millis(100));
+    w.h.run();
+    w.mouse(empty + egui::vec2(20., 20.), false);
+    assert!(w.h.ctx.has_requested_repaint());
+    w.step();
+    assert_eq!(w.items(), 6);
+}
+
+#[test]
+fn closing_waits_for_a_paste_or_leaves_it_out() {
+    let mut w = Open::new();
+    let go = w.paste_held(picture);
+    w.ask_to_close();
+    assert!(w.held_open());
+    w.step();
+    assert!(w.shows("Pasting before closing…"));
+    drop(go);
+    w.until("the close", Open::told_to_close);
+    assert_eq!(w.on_disk(), 4);
+
+    // Another program may never hand over what it has.
+    let mut w = Open::new();
+    let go = w.paste_held(picture);
+    w.ask_to_close();
+    w.click("Don’t add them");
+    w.until("the close", Open::told_to_close);
+    assert_eq!(w.items(), 3);
+    drop(go);
+}
+
+#[test]
+fn files_pasted_before_closing_are_added() {
+    let mut w = Open::new();
+    let file = w.files(&["a.png"]).remove(0);
+    let (go, held) = gate();
+    w.h.state_mut().look_in_clipboard = Arc::new(move || {
+        held();
+        clipboard::Found::Files(vec![file.clone()])
+    });
+    w.h.event(egui::Event::Paste("a.png".into()));
+    w.step();
+    w.ask_to_close();
+    drop(go);
+    w.until("the close", Open::told_to_close);
+    assert_eq!(w.on_disk(), 4);
+}
+
+#[test]
+fn a_paste_that_fails_while_closing_keeps_the_window() {
+    let mut w = Open::new();
+    let go = w.paste_held(|| {
+        clipboard::Found::Picture(egui::ColorImage::filled([0, 0], egui::Color32::RED))
+    });
+    w.ask_to_close();
+    assert!(w.held_open());
+    drop(go);
+    w.until("the paste", |w| !w.h.state().clipboard.busy());
+    for _ in 0..5 {
+        w.step();
+    }
+    assert!(!w.told_to_close());
+    assert!(w.h.state().error.is_some());
+}
+
+#[test]
+fn a_paste_does_not_go_to_another_board() {
+    let mut w = Open::new();
+    let next = other();
+    let go = w.paste_held(picture);
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the other board", |w| w.items() == 0);
+    drop(go);
+    w.until("the paste", |w| !w.h.state().clipboard.busy());
+    w.step();
+    assert_eq!(w.items(), 0);
+    assert!(w.shows("What you pasted was not added: another board was opened"));
 }
