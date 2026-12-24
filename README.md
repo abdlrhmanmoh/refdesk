@@ -23,6 +23,7 @@ Refdesk isn't signed yet, so Windows may warn you: **More info → Run anyway**.
 - **Sketches and notes** right on the board.
 - **One `.refdesk` file** with everything in it, saved as you work.
 - **Opens PureRef boards** (`.pur`), without their drawings.
+- **Light, dark and other colors**, and controls as large as you need them, under **Settings…**.
 
 ## Shortcuts
 

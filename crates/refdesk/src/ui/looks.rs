@@ -190,12 +190,15 @@ fn the_board_and_the_pens_stay_as_they_are_in_every_set() {
     }
 }
 
-/// The window stays as it is, so there are fewer points in it.
-fn resize_controls(h: &mut Window, pixels: egui::Vec2) {
-    h.step();
-    let size = pixels * 100. / h.state().look.size as f32;
-    h.set_size(size);
+/// Give the controls a size, in a window of so many pixels.
+pub(super) fn sized(h: &mut Window, size: u32, pixels: egui::Vec2) {
+    h.state_mut().look.size = size;
+    // It holds from the next frame on, which takes no other size of the window.
+    h.run_steps(3);
+    let points = pixels * 100. / size as f32;
+    h.set_size(points);
     h.run();
+    assert!((h.ctx.content_rect().size() - points).length() < 0.1);
 }
 
 #[test]
@@ -216,8 +219,9 @@ fn the_size_is_kept_and_leaves_the_pictures_where_they_are() {
     a.run();
     click(&mut a, "Size");
     a.get_by_label("125%").click();
-    a.step();
-    resize_controls(&mut a, pixels);
+    a.run();
+    assert_eq!(a.state().look.size, 125);
+    sized(&mut a, 125, pixels);
     assert_eq!(a.ctx.zoom_factor(), 1.25);
     assert!(corner(&a).distance(at) < 0.1, "{at} and {}", corner(&a));
     assert_eq!(view(&a), seen);
@@ -319,8 +323,7 @@ fn with_the_largest_controls_everything_fits_into_a_small_window() {
                     Ok(())
                 })
                 .unwrap();
-            h.state_mut().look.size = 200;
-            resize_controls(&mut h, pixels);
+            sized(&mut h, 200, pixels);
             open(&mut h);
             h.run_steps(5);
             let screen = h.ctx.content_rect();

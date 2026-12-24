@@ -39,6 +39,7 @@ The five downloads are installed, used and removed on clean systems by the Downl
   each. A burst of them has no limit.
 - `BoardApp` in `ui.rs` does a lot: leaving and saving, dialogs, the queue of files, the clipboard. Take the state
   machines out when the next feature touches them.
+- What an AI is shown of a board, and the preview in a file, have the dark background also where the window is light.
 
 ## Built but not used
 

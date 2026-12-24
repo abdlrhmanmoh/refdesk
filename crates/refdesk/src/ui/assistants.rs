@@ -5,7 +5,7 @@
 use super::comments::Comments;
 use super::icons::{dot, lamp};
 use super::toolbar::Help;
-use super::{BoardApp, Notice, lock};
+use super::{BoardApp, Notice, lock, width_for};
 use crate::company::{Doing, News, plainly, who, whom};
 use crate::others::Wish;
 use crate::{settings, theme};
@@ -421,7 +421,7 @@ impl BoardApp {
 
     /// What the dialog about the AIs shows.
     pub(super) fn assistants(&mut self, ui: &mut Ui) {
-        ui.set_width(460_f32.min(ui.ctx().content_rect().width() - 60.));
+        ui.set_width(width_for(ui.ctx(), 460.));
         if !self.has_door() {
             ui.label("AI is connected to your other window.");
             if ui.button("Use AI in this window").clicked() {

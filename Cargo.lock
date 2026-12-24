@@ -2874,6 +2874,7 @@ dependencies = [
  "refdesk-render",
  "refdesk-text",
  "refdesk-ui",
+ "resvg",
  "rfd",
  "serde_json",
  "tempfile",

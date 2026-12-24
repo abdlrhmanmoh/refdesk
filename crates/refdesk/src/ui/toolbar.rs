@@ -1,12 +1,13 @@
 //! The bars around the board, laid out as in the GTK editor: the board and the
-//! tools above, what is going on and the view below. A narrow window leaves out
-//! what the board menu has too.
+//! tools above, what is going on and the view below. Where they get narrow they
+//! leave out what the board menu has too, and then take a row more.
 
-use super::icons::{Icon, IconButton, swatch};
-use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin, scrolled, slideshow};
+use super::icons::{BUTTON, Icon, IconButton, LEAST, SWATCH, swatch};
+use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin, scrolled, slideshow, width_for};
 use crate::company::{items, whom};
 use crate::theme::{self, Look};
 use egui::accesskit::{HasPopup, Role};
+use egui::containers::menu::MenuButton;
 use egui::{Align, Color32, Layout, RichText, Ui};
 use refdesk_core::Shape;
 use refdesk_engine::{board::Board, platform};
@@ -23,7 +24,7 @@ pub const INKS: [(&str, &str); 6] = [
     ("#f5f5f3", "White"),
 ];
 
-const TOOLS: [(Tool, &str, &str); 8] = [
+const TOOLS: [(Tool, &str, &str); 9] = [
     (Tool::Select, "Select", "V"),
     (Tool::Hand, "Hand", "H"),
     (Tool::Pen, "Pen", "P"),
@@ -32,6 +33,7 @@ const TOOLS: [(Tool, &str, &str); 8] = [
     (Tool::Note, "Note", "N"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Picker, "Color picker", "I"),
+    (Tool::Crop, "Crop", "C"),
 ];
 
 const SHORTCUTS: &[(&str, &str)] = &[
@@ -74,6 +76,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
 /// always there.
 const LIST_ROOM: f32 = 140.;
 
+const ADD: &str = "Add images…";
+const EDIT: &str = "Edit";
+const UNDO_AI: &str = "Undo AI";
+
 /// Around a menu that is as high as the window.
 pub(super) const MENU_ROOM: f32 = 60.;
 
@@ -99,60 +105,226 @@ enum Press {
     Edit(egui::Pos2),
 }
 
+/// Between two buttons, and between the parts of a bar.
+const GAP: f32 = 2.;
+const APART: f32 = 12.;
+/// The same where it is narrow.
+const NEAR: f32 = 8.;
+/// A line between two groups of buttons.
+const LINE: f32 = 13.;
+/// How wide the zoom is, whatever it says, so that the buttons around it stay
+/// put.
+const ZOOM: f32 = 50.;
+
+/// The inks, any other color and the size, beside each other.
+const PALETTE: f32 = 6. * (SWATCH + GAP) + 96.;
+
+/// What the bar above has room for.
+struct Above {
+    name: bool,
+    history: bool,
+    export: bool,
+    words: bool,
+    /// How wide the parts to the left and right of the tools are.
+    left: f32,
+    right: f32,
+    /// How wide a tool is, and the menu and adding where they are only pictures.
+    tool: f32,
+    side: f32,
+    /// The rows that the tools have for themselves. None while they are between
+    /// the others.
+    rows: usize,
+}
+
+impl Above {
+    /// `name`, `add` and `history` are how wide these are.
+    fn new(width: f32, name: f32, add: f32, history: f32) -> Self {
+        // Leaves out as little as it takes for `middle` to fit between.
+        let around = |middle: f32| {
+            let mut above = Self {
+                name: true,
+                history: true,
+                export: true,
+                words: true,
+                left: 0.,
+                right: 0.,
+                tool: BUTTON,
+                side: BUTTON,
+                rows: 0,
+            };
+            let leave: [fn(&mut Self); 5] = [
+                |_| {},
+                |a| a.export = false,
+                |a| a.history = false,
+                |a| a.words = false,
+                |a| a.name = false,
+            ];
+            for leave in leave {
+                leave(&mut above);
+                above.left = if above.name { name } else { BUTTON };
+                above.left += if above.history { history } else { 0. };
+                above.right = if above.words { add } else { BUTTON };
+                above.right += if above.export { GAP + BUTTON } else { 0. };
+                if above.left + middle + above.right <= width {
+                    return (above, true);
+                }
+            }
+            (above, false)
+        };
+        let all = TOOLS.len();
+        let (mut above, fits) = around(width_of_buttons(all, BUTTON) + 2. * APART);
+        if fits {
+            return above;
+        }
+        // Only pictures are left, which can all be narrower.
+        let room = width - 2. * NEAR - width_of_buttons(all, 0.);
+        let button = (room / (all as f32 + 2.)).floor();
+        if button >= LEAST {
+            let button = button.min(BUTTON);
+            (above.tool, above.side) = (button, button);
+            (above.left, above.right) = (button, button);
+            return above;
+        }
+        (above, _) = around(APART);
+        above.rows = all.div_ceil(((width + GAP) / (LEAST + GAP)).max(1.) as usize);
+        let each = all.div_ceil(above.rows) as f32;
+        above.tool = ((width + GAP) / each - GAP).floor().min(BUTTON);
+        above
+    }
+}
+
+/// The same bar above and below, so that the board is in the middle of the window
+/// however large they are.
+fn bar(ui: &mut Ui, panel: egui::Panel, contents: impl FnOnce(&mut Ui)) {
+    let frame = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::vec2(8., 4.));
+    panel.frame(frame).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
+        ui.spacing_mut().interact_size.y = 30.;
+        contents(ui);
+    });
+}
+
+/// The width of a button with these words.
+fn width_of(ui: &Ui, words: &str) -> f32 {
+    let font = egui::TextStyle::Body;
+    let words = egui::WidgetText::from(words);
+    let words = words.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, font);
+    (words.size().x + 2. * ui.spacing().button_padding.x).ceil()
+}
+
+/// The width of `n` buttons beside each other.
+fn width_of_buttons(n: usize, button: f32) -> f32 {
+    n as f32 * (button + GAP) - GAP
+}
+
+/// Part of a row that has been allocated, from `left` on.
+fn within(ui: &mut Ui, row: egui::Rect, left: f32) -> Ui {
+    let row = egui::Rect::from_min_max(egui::pos2(left, row.top()), row.max);
+    let layout = Layout::left_to_right(Align::Center);
+    ui.new_child(egui::UiBuilder::new().max_rect(row).layout(layout))
+}
+
+fn line(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(LINE, 20.), egui::Sense::empty());
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter().vline(rect.center().x, rect.y_range(), stroke);
+}
+
+fn help_button(ui: &mut Ui, width: f32, press: &mut Option<Press>) {
+    let button = IconButton::new(Icon::Help, "Keyboard shortcuts", "?").width(width);
+    if ui.add(button).clicked() {
+        *press = Some(Press::Help);
+    }
+}
+
 impl BoardApp {
     pub(super) fn toolbar(&mut self, ui: &mut Ui, frame: &eframe::Frame) {
         let mut press = None;
-        let width = ui.available_width();
-        egui::Panel::top("toolbar").show(ui, |ui| {
+        bar(ui, egui::Panel::top("toolbar"), |ui| {
             part(ui, Role::Toolbar, "Tools");
-            // As high as the pictures, so that all is on one line.
-            ui.spacing_mut().interact_size.y = 28.;
-            ui.horizontal(|ui| {
-                self.board_menu(ui, frame, width, &mut press);
-                if width >= 750. {
-                    ui.separator();
-                    self.history_buttons(ui, &mut press);
+            let width = ui.available_width();
+            let [name, add] = [&self.menu_name(), ADD].map(|words| width_of(ui, words));
+            let undo_ai = match lock(&self.board).can_undo_ai() {
+                true => GAP + width_of(ui, UNDO_AI),
+                false => 0.,
+            };
+            let history = LINE + width_of_buttons(2, BUTTON) + 2. * GAP + undo_ai;
+            let above = Above::new(width, name, add, history);
+
+            let size = egui::vec2(width, BUTTON);
+            let (row, _) = ui.allocate_exact_size(size, egui::Sense::empty());
+            let left = &mut within(ui, row, row.left());
+            self.board_menu(left, frame, &above, &mut press);
+            if above.history {
+                line(left);
+                self.history_buttons(left, &mut press);
+            }
+            if above.rows == 0 {
+                let middle = width_of_buttons(TOOLS.len(), above.tool);
+                // The true middle of the window, or as near to it as there is room.
+                let from = (row.center().x - middle / 2.)
+                    .min(row.right() - above.right - NEAR - middle)
+                    .max(row.left() + above.left + NEAR);
+                self.tools(&mut within(ui, row, from), &TOOLS, above.tool, &mut press);
+            } else {
+                for tools in TOOLS.chunks(TOOLS.len().div_ceil(above.rows)) {
+                    let (row, _) = ui.allocate_exact_size(size, egui::Sense::empty());
+                    let from = row.center().x - width_of_buttons(tools.len(), above.tool) / 2.;
+                    self.tools(&mut within(ui, row, from), tools, above.tool, &mut press);
                 }
-                ui.separator();
-                let tool = self.widget.tools.tool();
-                for (of, name, keys) in TOOLS {
-                    let (shown, name) = match (of, self.widget.tools.rect_or_ellipse()) {
-                        (Tool::Rect, Tool::Ellipse) => (Tool::Ellipse, "Circle"),
-                        _ => (of, name),
-                    };
-                    let button = IconButton::new(Icon::Tool(shown), name, keys);
-                    if ui.add(button.chosen(tool == shown)).clicked() {
-                        press = Some(Press::Command(Command::Tool(of)));
-                    }
-                }
-                let crop = IconButton::new(Icon::Tool(Tool::Crop), "Crop", "C");
-                if ui.add(crop.chosen(tool == Tool::Crop)).clicked() {
-                    press = Some(Press::Command(Command::Crop));
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let free = self.dialog.is_none() && self.leaving.is_none();
-                    let hint = platform::keys("Add images   Ctrl O");
-                    let add = match width >= 620. {
-                        true => egui::Button::new("Add images…"),
-                        false => egui::Button::new("+"),
-                    };
-                    let add = ui.add_enabled(free, add).accessible_name("Add images…");
-                    if add.on_hover_text(hint).clicked() {
-                        press = Some(Press::Command(Command::AddImages));
-                    }
-                    if width >= 620. {
-                        let export = IconButton::new(Icon::Export, "Export PNG", "Ctrl E");
-                        if ui
-                            .add_enabled(free && !self.files.exporting(), export)
-                            .clicked()
-                        {
-                            press = Some(Press::Command(Command::Export));
-                        }
-                    }
-                });
-            });
+            }
+            let right = &mut within(ui, row, row.right() - above.right);
+            self.adding_buttons(right, &above, &mut press);
         });
         self.press(ui.ctx(), press);
+    }
+
+    fn tools(
+        &self,
+        ui: &mut Ui,
+        tools: &[(Tool, &'static str, &'static str)],
+        width: f32,
+        press: &mut Option<Press>,
+    ) {
+        let tool = self.widget.tools.tool();
+        for &(of, name, keys) in tools {
+            let (shown, name) = match (of, self.widget.tools.rect_or_ellipse()) {
+                (Tool::Rect, Tool::Ellipse) => (Tool::Ellipse, "Circle"),
+                _ => (of, name),
+            };
+            let button = IconButton::new(Icon::Tool(shown), name, keys).width(width);
+            if ui.add(button.chosen(tool == shown)).clicked() {
+                *press = Some(Press::Command(match of {
+                    Tool::Crop => Command::Crop,
+                    _ => Command::Tool(of),
+                }));
+            }
+        }
+    }
+
+    fn adding_buttons(&self, ui: &mut Ui, above: &Above, press: &mut Option<Press>) {
+        let free = self.dialog.is_none() && self.leaving.is_none();
+        if above.export {
+            let export = IconButton::new(Icon::Export, "Export PNG", "Ctrl E");
+            let can = free && !self.files.exporting();
+            if ui.add_enabled(can, export).clicked() {
+                *press = Some(Press::Command(Command::Export));
+            }
+        }
+        let add = match above.words {
+            true => {
+                let hint = platform::keys("Add images   Ctrl O");
+                let add = ui.add_enabled(free, egui::Button::new(ADD));
+                add.on_hover_text(hint)
+            }
+            false => {
+                let add = IconButton::new(Icon::Add, ADD, "Ctrl O");
+                ui.add_enabled(free, add.width(above.side))
+            }
+        };
+        if add.clicked() {
+            *press = Some(Press::Command(Command::AddImages));
+        }
     }
 
     fn history_buttons(&mut self, ui: &mut Ui, press: &mut Option<Press>) {
@@ -169,9 +341,20 @@ impl BoardApp {
         }
         if ai {
             let hint = format!("Take back the last change by {}", self.last_ai());
-            if ui.button("Undo AI").on_hover_text(hint).clicked() {
+            if ui.button(UNDO_AI).on_hover_text(hint).clicked() {
                 *press = Some(Press::UndoAi);
             }
+        }
+    }
+
+    /// What the button of the board menu says. The spaces are the room for the
+    /// mark beside it.
+    fn menu_name(&self) -> String {
+        let name = name_of(&lock(&self.board).root);
+        let name = name.strip_suffix(".refdesk").unwrap_or(&name);
+        match name.chars().count() {
+            0..=24 => format!("{name}      "),
+            _ => format!("{}…      ", name.chars().take(23).collect::<String>()),
         }
     }
 
@@ -187,7 +370,7 @@ impl BoardApp {
         &mut self,
         ui: &mut Ui,
         frame: &eframe::Frame,
-        width: f32,
+        above: &Above,
         press: &mut Option<Press>,
     ) {
         let board = lock(&self.board);
@@ -195,19 +378,15 @@ impl BoardApp {
         let (undo, redo, ai) = (board.can_undo(), board.can_redo(), board.can_undo_ai());
         drop(board);
         let name = name.strip_suffix(".refdesk").unwrap_or(&name);
-        // The spaces are the room for the mark drawn below.
-        let compact = width < 650.;
-        let shown = match name.chars().count() {
-            _ if compact => "      ".into(),
-            0..=24 => format!("{name}      "),
-            _ => format!("{}…      ", name.chars().take(23).collect::<String>()),
-        };
         let assistants = self.ai();
         let free = self.dialog.is_none() && self.leaving.is_none();
         let other = free && self.opening.is_none();
-        let menu = ui.menu_button(RichText::new(shown).strong(), |ui| {
-            let small = ui.ctx().content_rect().width() - 40.;
-            ui.set_min_width(230_f32.min(small));
+        let button = match above.name {
+            true => egui::Button::new(RichText::new(self.menu_name()).strong()),
+            false => egui::Button::new("").min_size(egui::vec2(above.side, 30.)),
+        };
+        let (menu, shown) = MenuButton::from_button(button).ui(ui, |ui| {
+            ui.set_min_width(width_for(ui.ctx(), 230.));
             legible_keys(ui);
             scrolled(ui, MENU_ROOM, |ui| {
                 let mut entry = |ui: &mut Ui, on, name: &str, keys: &str, what| {
@@ -271,27 +450,25 @@ impl BoardApp {
                 entry(ui, true, "Keyboard shortcuts", "?", Press::Help);
             });
         });
-        if menu.inner.is_none() {
+        if shown.is_none() {
             self.on_top.seen = None;
         }
-        let ink = ui.style().interact(&menu.response).fg_stroke.color;
-        let rect = menu.response.rect;
-        if compact {
-            for y in [-5., 0., 5.] {
-                let ends = [-6., 6.].map(|x| rect.center() + egui::vec2(x, y));
-                ui.painter().line_segment(ends, (1.5, ink));
-            }
-        } else {
-            let tip = rect.right_center() + egui::vec2(-12., 2.);
-            let points = [[-4., -4.], [0., 0.], [4., -4.]].map(|p| tip + p.into());
-            ui.painter().line(points.to_vec(), (1.5, ink));
-        }
+        let ink = ui.style().interact(&menu).fg_stroke.color;
+        let (icon, at, side) = match above.name {
+            true => (
+                Icon::Open,
+                menu.rect.right_center() - egui::vec2(14., 0.),
+                16.,
+            ),
+            false => (Icon::Menu, menu.rect.center(), 24.),
+        };
+        icon.paint(ui.painter(), at, side, ink);
         // The board's name does not say that there is a menu.
-        ui.ctx().accesskit_node_builder(menu.response.id, |node| {
+        ui.ctx().accesskit_node_builder(menu.id, |node| {
             node.set_label("Board menu");
             node.set_description(name);
             node.set_has_popup(HasPopup::Menu);
-            node.set_expanded(menu.inner.is_some());
+            node.set_expanded(shown.is_some());
         });
     }
 
@@ -351,91 +528,128 @@ impl BoardApp {
 
     pub(super) fn status_bar(&mut self, ui: &mut Ui) {
         let mut press = None;
-        let width = ui.available_width();
-        egui::Panel::bottom("status").show(ui, |ui| {
+        bar(ui, egui::Panel::bottom("status"), |ui| {
             part(ui, Role::Status, "Status");
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             self.messages(ui);
-            ui.spacing_mut().interact_size.y = 28.;
-            // Too narrow for the inks beside the buttons.
-            let inks_above = width < 660. && self.palette_shown();
-            if inks_above {
-                ui.horizontal(|ui| self.palette(ui));
+            let width = ui.available_width();
+            let size = egui::vec2(width, BUTTON);
+            let row = |ui: &mut Ui| ui.allocate_exact_size(size, egui::Sense::empty()).0;
+            let inks = self.palette_shown();
+            let seeing = |b: f32| width_of(ui, EDIT) + 2. * (GAP + b);
+            let zoom = |b: f32| ZOOM + 3. * (GAP + b);
+            let help = |b: f32| 2. * GAP + LINE + b;
+            let all = |b: f32| seeing(b) + 2. * GAP + LINE + zoom(b) + help(b);
+            // To the left are the inks and who is there, or else a button and words
+            // that can go.
+            let lamp = if self.shows_who(width) { 48. } else { 0. };
+            let left = |b: f32| {
+                if inks {
+                    PALETTE + lamp + APART
+                } else {
+                    b + lamp + NEAR
+                }
+            };
+            let mut button = BUTTON;
+            while button > LEAST && left(button) + all(button) > width {
+                button -= 1.;
             }
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    self.view_buttons(ui, &mut press);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        self.status(ui, width, !inks_above);
-                    });
+            let together = left(button) + all(button) <= width;
+            let whole = all(button) <= width;
+            let [all, seeing] = [all(button), seeing(button)];
+            let help = zoom(button) + help(button) <= width;
+
+            // Those that are not together with the others come above them.
+            if inks && !together {
+                ui.horizontal_wrapped(|ui| {
+                    self.inks(ui);
+                    if width >= PALETTE {
+                        self.size_button(ui);
+                    }
                 });
-            });
+            }
+            let first = row(ui);
+            let two = if inks { !whole } else { !together };
+            let from = match two {
+                true => first.right() - seeing,
+                false => (first.right() - all).max(first.left()),
+            };
+            if inks && width < PALETTE {
+                self.size_button(&mut within(ui, first, first.left()));
+            } else if !inks || together {
+                let mut status = within(ui, first, first.left());
+                let room = first.with_max_x((from - NEAR).max(first.left()));
+                status.set_max_width(room.width());
+                // Work in progress says more than there may be room for.
+                status.shrink_clip_rect(room);
+                self.status(&mut status, button, width);
+            }
+            let mut buttons = within(ui, first, from);
+            self.seeing_buttons(&mut buttons, button, &mut press);
+            if two {
+                let second = row(ui);
+                buttons = within(ui, second, second.left());
+            } else {
+                line(&mut buttons);
+            }
+            self.zoom_buttons(&mut buttons, button, &mut press);
+            // The board menu has it too.
+            if help {
+                line(&mut buttons);
+                help_button(&mut buttons, button, &mut press);
+            }
         });
         self.press(ui.ctx(), press);
     }
 
-    /// From right to left.
-    fn view_buttons(&mut self, ui: &mut Ui, press: &mut Option<Press>) {
-        let mut command = None;
-        if ui
-            .add(IconButton::new(Icon::Help, "Keyboard shortcuts", "?"))
-            .clicked()
-        {
-            *press = Some(Press::Help);
-        }
-        ui.separator();
-        if ui
-            .add(IconButton::new(Icon::Fit, "Frame all", "F"))
-            .clicked()
-        {
-            command = Some(Command::Fit);
-        }
-        if ui
-            .add(IconButton::new(Icon::Plus, "Zoom in", "+"))
-            .clicked()
-        {
-            command = Some(Command::ZoomIn);
-        }
-        let zoom = lock(&self.board).doc.view.zoom * 100.;
-        let zoom = match zoom < 1. {
-            true => format!("{zoom:.1}%"),
-            false => format!("{zoom:.0}%"),
-        };
-        let button = egui::Button::new(RichText::new(zoom).size(12.)).frame(false);
-        // As wide for every zoom, so that the buttons around it stay put.
-        if ui
-            .add_sized([46., 28.], button)
-            .on_hover_text("Zoom to 100%   1")
-            .clicked()
-        {
-            command = Some(Command::Actual);
-        }
-        if ui
-            .add(IconButton::new(Icon::Minus, "Zoom out", "−"))
-            .clicked()
-        {
-            command = Some(Command::ZoomOut);
-        }
-        ui.separator();
-        let grid = IconButton::new(Icon::Grid, "Grid", "G").chosen(self.widget.grid);
-        if ui.add(grid).clicked() {
-            command = Some(Command::Grid);
-        }
-        let gray = IconButton::new(Icon::Gray, "Grayscale", "Shift G").chosen(self.widget.gray);
-        if ui.add(gray).clicked() {
-            command = Some(Command::Gray);
-        }
+    /// The menu of the selection, and how the board is seen.
+    fn seeing_buttons(&self, ui: &mut Ui, width: f32, press: &mut Option<Press>) {
         let cropping = self.widget.tools.tool() == Tool::Crop;
-        let edit = ui.add_enabled(!cropping, egui::Button::new("Edit"));
+        let edit = ui.add_enabled(!cropping, egui::Button::new(EDIT));
         let at = edit.rect.left_top();
         if edit.on_hover_text("Edit the selection").clicked() {
             // The menu keeps itself on the screen.
             *press = Some(Press::Edit(at));
         }
-        if let Some(command) = command {
-            *press = Some(Press::Command(command));
+        for (icon, name, keys, on, command) in [
+            (
+                Icon::Gray,
+                "Grayscale",
+                "Shift G",
+                self.widget.gray,
+                Command::Gray,
+            ),
+            (Icon::Grid, "Grid", "G", self.widget.grid, Command::Grid),
+        ] {
+            let button = IconButton::new(icon, name, keys).width(width);
+            if ui.add(button.chosen(on)).clicked() {
+                *press = Some(Press::Command(command));
+            }
+        }
+    }
+
+    fn zoom_buttons(&self, ui: &mut Ui, width: f32, press: &mut Option<Press>) {
+        let mut button = |ui: &mut Ui, icon, name, keys, command| {
+            let button = IconButton::new(icon, name, keys).width(width);
+            if ui.add(button).clicked() {
+                *press = Some(Press::Command(command));
+            }
+        };
+        button(ui, Icon::Minus, "Zoom out", "−", Command::ZoomOut);
+        let zoom = lock(&self.board).doc.view.zoom * 100.;
+        let zoom = match zoom < 1. {
+            true => format!("{zoom:.1}%"),
+            false => format!("{zoom:.0}%"),
+        };
+        let shown = egui::Button::new(RichText::new(zoom).size(13.)).frame(false);
+        let shown = ui.add_sized([ZOOM, 30.], shown);
+        let actual = shown.on_hover_text("Zoom to 100%   1").clicked();
+        button(ui, Icon::Plus, "Zoom in", "+", Command::ZoomIn);
+        button(ui, Icon::Fit, "Frame all", "F", Command::Fit);
+        if actual {
+            *press = Some(Press::Command(Command::Actual));
         }
     }
 
@@ -448,32 +662,41 @@ impl BoardApp {
             )
     }
 
-    /// The `inks` of a tool that draws, or else what is going on, and which AI
-    /// is there.
-    fn status(&mut self, ui: &mut Ui, width: f32, inks: bool) {
+    fn shows_who(&self, width: f32) -> bool {
+        width >= 420. && self.ai()
+    }
+
+    /// The inks of a tool that draws, or else what is going on, and which AI is
+    /// there.
+    fn status(&mut self, ui: &mut Ui, button: f32, width: f32) {
         let mut find = false;
         let compact = width < 900.;
-        if self.palette_shown() && inks {
-            self.palette(ui);
+        if self.palette_shown() {
+            self.inks(ui);
+            self.size_button(ui);
         } else {
-            let button = IconButton::new(Icon::Find, "Find", "Ctrl F");
-            find = ui.add(button).clicked();
+            let search = IconButton::new(Icon::Find, "Find", "Ctrl F");
+            find = ui.add(search.width(button)).clicked();
             if self.slow_to_load(ui.ctx()) {
                 ui.add(egui::Spinner::new().size(14.))
                     .on_hover_text("Loading pictures…");
             }
             let line = self.status_line();
             // Leaves room for who is there.
-            let room = ui.available_width() - if compact { 40. } else { 270. };
-            let text = egui::Label::new(RichText::new(line).size(12.)).truncate();
-            ui.scope(|ui| {
-                ui.set_max_width(room.max(0.));
-                ui.add(text);
-            });
+            let room = ui.available_width() - if compact { 52. } else { 270. };
+            if room > 40. {
+                ui.add_space(4.);
+                let text = egui::Label::new(RichText::new(line).size(13.)).truncate();
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.add(text);
+                });
+            }
         }
         self.busy(ui);
         // The board menu has it too.
-        if width >= 420. && self.ai() {
+        if self.shows_who(width) {
+            ui.add_space(NEAR);
             self.who_is_there(ui, compact);
         }
         if find {
@@ -481,7 +704,7 @@ impl BoardApp {
         }
     }
 
-    fn palette(&mut self, ui: &mut Ui) {
+    fn inks(&mut self, ui: &mut Ui) {
         let tools = &mut self.widget.tools;
         for (color, name) in INKS {
             if swatch(ui, color, name, tools.color == color).clicked() {
@@ -490,12 +713,18 @@ impl BoardApp {
         }
         let mut picked = Color32::from_hex(&tools.color).unwrap_or(Color32::WHITE);
         let alpha = egui::color_picker::Alpha::Opaque;
-        if egui::color_picker::color_edit_button_srgba(ui, &mut picked, alpha)
-            .on_hover_text("Another color")
-            .changed()
-        {
+        let other = ui.scope(|ui| {
+            ui.spacing_mut().interact_size = egui::vec2(30., 20.);
+            egui::color_picker::color_edit_button_srgba(ui, &mut picked, alpha)
+        });
+        if other.inner.on_hover_text("Another color").changed() {
             tools.color = format!("#{:02x}{:02x}{:02x}", picked.r(), picked.g(), picked.b());
         }
+    }
+
+    fn size_button(&mut self, ui: &mut Ui) {
+        let tools = &mut self.widget.tools;
+        ui.add_space(4.);
         let size = tools.weight;
         // For a note the size is that of its letters.
         let shown = match tools.tool() {
@@ -620,16 +849,17 @@ impl BoardApp {
 
     /// What the dialog with the settings shows.
     fn settings(&mut self, ui: &mut Ui) {
-        ui.set_width(340_f32.min(ui.ctx().content_rect().width() - 60.));
+        ui.set_width(width_for(ui.ctx(), 380.));
         ui.spacing_mut().interact_size.y = 28.;
         ui.add_space(8.);
-        let wide = ui.available_width() - 72.;
+        let wide = (ui.available_width() - 64.).max(0.);
         let rows = egui::Grid::new("settings").num_columns(2);
         rows.spacing([24., 10.]).show(ui, |ui| {
             let label = ui.label("Colors");
             let choice = egui::ComboBox::from_id_salt("colors")
                 .selected_text(self.look.name())
                 .width(wide)
+                .truncate()
                 .height(400_f32.min(ui.ctx().content_rect().height() - 40.))
                 // To look at one after the other.
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -649,7 +879,8 @@ impl BoardApp {
             let label = ui.label("Size");
             let choice = egui::ComboBox::from_id_salt("size")
                 .selected_text(format!("{}%", self.look.size))
-                .width(wide);
+                .width(wide)
+                .truncate();
             let choice = choice.show_ui(ui, |ui| {
                 for size in theme::SIZES {
                     ui.selectable_value(&mut self.look.size, size, format!("{size}%"));
@@ -658,7 +889,7 @@ impl BoardApp {
             choice.response.labelled_by(label.id);
             ui.end_row();
         });
-        ui.add_space(4.);
+        ui.add_space(8.);
         self.ai_switch(ui);
         ui.weak("AI apps on this computer can then see and edit your board.");
         if self.ai() && ui.button("Connect an AI…").clicked() {
@@ -690,10 +921,11 @@ impl BoardApp {
 }
 
 fn shortcuts<'a>(ui: &mut Ui, all: impl Iterator<Item = (&'a str, &'a str)>) {
-    const GAP: f32 = 32.;
-    let width = 490_f32.min(ui.ctx().content_rect().width() - 40.) - GAP;
+    let width = width_for(ui.ctx(), 490.);
+    let gap = if width < 300. { 12. } else { 32. };
+    let width = (width - gap).max(0.);
     let grid = egui::Grid::new("shortcuts").num_columns(2);
-    grid.spacing([GAP, 6.]).show(ui, |ui| {
+    grid.spacing([gap, 6.]).show(ui, |ui| {
         let cell = |ui: &mut Ui, part: f32, text: RichText| {
             ui.vertical(|ui| {
                 ui.set_max_width(width * part);
@@ -747,6 +979,8 @@ pub(super) struct OnTop {
 
 #[cfg(test)]
 mod tests {
+    use super::super::jobs::Task;
+    use super::super::looks::sized;
     use super::super::tests::{SETTLES, board};
     use super::*;
     use egui::{Key, Modifiers, vec2};
@@ -784,31 +1018,115 @@ mod tests {
 
     #[test]
     fn no_button_is_out_of_reach_or_on_another_at_any_width() {
-        for width in [360., 500., 620., 749., 750., 999., 1000., 1280., 1920.] {
-            for tool in [Tool::Select, Tool::Pen] {
-                let (_dir, mut h) = window(width);
+        let widths = [360., 500., 620., 749., 750., 999., 1000., 1280., 1920.];
+        for (width, size) in widths
+            .into_iter()
+            .flat_map(|width| [80, 100, 125, 200].map(|size| (width, size)))
+        {
+            let (_dir, mut h) = window(width);
+            sized(&mut h, size, vec2(width, 700.));
+            for (tool, undo_ai) in [
+                (Tool::Select, false),
+                (Tool::Pen, false),
+                (Tool::Hand, true),
+            ] {
                 h.state_mut().widget.tools.set_tool(tool);
+                if undo_ai {
+                    let op =
+                        serde_json::json!({"ops": [{"op": "note", "x": 0, "y": 0, "text": "a"}]});
+                    let socket = _dir.path().join("live.sock");
+                    refdesk_mcp::call(&socket, "board_edit", op).unwrap();
+                }
                 h.run();
+                let when = format!("{width} at {size}%, {tool:?}");
                 let screen = h.ctx.content_rect();
                 let buttons: Vec<_> = h
                     .query_all_by_role(Role::Button)
                     .map(|b| (b.accesskit_node().label().unwrap_or_default(), b.rect()))
                     .collect();
-                assert!(buttons.len() > 15, "{buttons:?}");
+                // The rest is in the menu too.
+                let always = ["Board menu", "Edit", "Grid", "Grayscale", "Zoom in"];
+                for name in always.into_iter().chain([ADD]).chain(TOOLS.map(|t| t.1)) {
+                    assert!(buttons.iter().any(|b| b.0 == name), "no {name}: {when}");
+                }
                 for (n, (name, rect)) in buttons.iter().enumerate() {
-                    assert!(
-                        screen.contains_rect(*rect),
-                        "{name} at {rect} of {width}, {tool:?}"
-                    );
+                    assert!(screen.contains_rect(*rect), "{name} at {rect}: {when}");
                     for (other, at) in &buttons[..n] {
                         let shared = rect.shrink(1.).intersect(at.shrink(1.));
-                        assert!(
-                            !shared.is_positive(),
-                            "{name} is on {other} at {width}, {tool:?}"
-                        );
+                        assert!(!shared.is_positive(), "{name} is on {other}: {when}");
                     }
                 }
             }
+        }
+    }
+
+    /// A tiling desktop can make a window as small as it likes.
+    #[test]
+    fn a_window_too_small_for_anything_is_no_trouble() {
+        for (width, height) in [(1., 1.), (40., 700.), (120., 90.), (200., 60.)] {
+            let (_dir, mut h) = window(1280.);
+            // Work that is under way is told beside the buttons.
+            let (_go, wait) = std::sync::mpsc::channel::<()>();
+            let copying = Task::start(&h.state().wake, move || {
+                let _ = wait.recv();
+                Err(String::new())
+            });
+            h.state_mut().copying = Some((0, copying));
+            sized(&mut h, 200, vec2(1280., 700.));
+            h.set_size(vec2(width, height));
+            for help in [None, Some(Help::Settings), Some(Help::Shortcuts)] {
+                h.state_mut().help = help;
+                for tool in [Tool::Select, Tool::Pen] {
+                    h.state_mut().widget.tools.set_tool(tool);
+                    h.run_steps(3);
+                }
+            }
+            sized(&mut h, 100, vec2(1280., 700.));
+            assert!(shows(&h, "3 items") || shows(&h, "Size: 3 px"));
+        }
+    }
+
+    #[test]
+    fn the_tools_are_in_the_middle_of_the_window_until_they_have_to_move() {
+        let middle = |h: &Window| {
+            let first = h.get_by_label("Select").rect();
+            let last = h.get_by_label("Crop").rect();
+            assert_eq!(first.top(), last.top());
+            (first.left() + last.right()) / 2. - h.ctx.content_rect().center().x
+        };
+        let named = |name: &str, width: f32| {
+            let dir = tempfile::tempdir().unwrap();
+            let board = Board::open(dir.path().join(name)).unwrap();
+            let socket = dir.path().join("live.sock");
+            let mut h = Harness::builder()
+                .with_size(vec2(width, 700.))
+                .build_eframe(|_| BoardApp::with_socket(board, &socket));
+            h.run();
+            (dir, h)
+        };
+        // Whatever the board is called.
+        for name in ["A", "Hands holding a teacup"] {
+            for (width, size) in [(1000., 100), (1280., 100), (1920., 150)] {
+                let (_dir, mut h) = named(name, width);
+                sized(&mut h, size, vec2(width, 700.));
+                let off = middle(&h);
+                assert!(off.abs() < 0.6, "{name}, {width} at {size}%: {off}");
+            }
+        }
+        // Aside, and no further than it takes.
+        let (_dir, h) = named("Hands holding a teacup", 760.);
+        assert!(middle(&h) > 1.);
+        let gap = h.get_by_label("Select").rect().left() - h.get_by_label("Redo").rect().right();
+        assert!((NEAR..=APART).contains(&gap), "{gap}");
+    }
+
+    #[test]
+    fn both_bars_are_as_high_so_that_the_board_keeps_its_middle() {
+        for size in [100, 200] {
+            let (_dir, mut h) = window(1920.);
+            sized(&mut h, size, vec2(1920., 700.));
+            let (board, screen) = (h.state().widget.rect(), h.ctx.content_rect());
+            assert_eq!(board.center(), screen.center(), "{size}%");
         }
     }
 

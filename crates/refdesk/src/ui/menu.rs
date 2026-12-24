@@ -3,7 +3,7 @@
 use super::actions::{Action, Chosen};
 use super::icons::swatch;
 use super::toolbar::{INKS, MENU_ROOM, legible_keys};
-use super::{BoardApp, lock, scrolled};
+use super::{BoardApp, lock, scrolled, width_for};
 use egui::containers::menu::menu_style;
 use egui::{Align, Button, Layout, PointerButton, Popup, PopupKind, Pos2, Ui};
 use refdesk_core::arrange::How;
@@ -139,7 +139,7 @@ impl BoardApp {
             })
             .open_bool(&mut open)
             .show(|ui| {
-                ui.set_min_width(200.);
+                ui.set_min_width(width_for(ui.ctx(), 200.));
                 legible_keys(ui);
                 scrolled(ui, MENU_ROOM, |ui| {
                     if can_ask {

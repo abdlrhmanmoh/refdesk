@@ -954,7 +954,7 @@ impl BoardApp {
         drop(board);
         let mut choice = None;
         dialog("leaving", title).show(ctx, |ui| {
-            ui.set_max_width(460_f32.min(ctx.content_rect().width() - 40.));
+            ui.set_max_width(width_for(ctx, 460.));
             match &self.failed {
                 Some(error) if !saving => {
                     ui.colored_label(ui.visuals().error_fg_color, not_saved(&name, error));
@@ -1280,6 +1280,11 @@ impl Dialog {
             .frame(frame)
             .show(ctx, |ui| scrolled(ui, around, contents))
     }
+}
+
+/// The width of a dialog's contents, or what a narrow window has for them.
+fn width_for(ctx: &egui::Context, width: f32) -> f32 {
+    width.min(ctx.content_rect().width() - 40.).max(0.)
 }
 
 /// Contents that scroll where they are higher than the window without `room`
