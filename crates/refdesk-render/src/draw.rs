@@ -4,7 +4,7 @@ use refdesk_core::{
     look::{THINNEST, flatten, premultiply, rgb},
     rotate,
 };
-use refdesk_text::{Command, Mark, Raster, note_ink};
+use refdesk_text::{Command, Mark, Raster, note_ink, words_ink};
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, IntSize, LineCap, LineJoin, Paint, Path,
     PathBuilder, Pattern, Pixmap, PixmapMut, PixmapPaint, PixmapRef, SpreadMode, Stroke, Transform,
@@ -460,11 +460,18 @@ pub(crate) fn note_as(
     let s = item.size;
     let [sx, sy] = scale;
     let board = Transform::from_row(sx as f32, 0., 0., sy as f32, at[0] as f32, at[1] as f32);
-    if let Some(paper) = rounded([0., 0., w as f32, h as f32], (s * 0.35) as f32) {
+    if !item.plain
+        && let Some(paper) = rounded([0., 0., w as f32, h as f32], (s * 0.35) as f32)
+    {
         let paint = solid(&item.color, 1.);
         canvas.fill_path(&paper, &paint, FillRule::Winding, board, None);
     }
-    let ink = note_ink(&item.color);
+    let ink = words_ink(item);
+    // On a filled box.
+    let tick_ink = match item.plain {
+        true => note_ink(&item.color),
+        false => &item.color,
+    };
     let k = s / 20.;
     let origin = [at[0] + s * sx, at[1] + s * 0.8 * sy];
     let units = Transform::from_row(
@@ -511,7 +518,7 @@ pub(crate) fn note_as(
                 p.line_to(cx - 1., line.y + 16.5);
                 p.line_to(cx + 4.5, line.y + 9.5);
                 if let Some(tick) = p.finish() {
-                    let paper = solid(&item.color, 1.);
+                    let paper = solid(tick_ink, 1.);
                     canvas.stroke_path(&tick, &paper, &round_stroke(2.2), units, None);
                 }
             }

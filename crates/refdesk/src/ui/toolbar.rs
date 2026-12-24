@@ -2,28 +2,21 @@
 //! tools above, what is going on and the view below. Where they get narrow they
 //! leave out what the board menu has too, and then take a row more.
 
-use super::icons::{BUTTON, Icon, IconButton, LEAST, SWATCH, swatch};
-use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin, scrolled, slideshow, width_for};
+use super::icons::{BUTTON, Icon, IconButton, LEAST};
+use super::{
+    Asked, BoardApp, Pick, dialog, lock, name_of, pin, props, scrolled, slideshow, width_for,
+};
 use crate::company::{items, whom};
 use crate::theme::{self, Look};
 use egui::accesskit::{HasPopup, Role};
 use egui::containers::menu::MenuButton;
-use egui::{Align, Color32, Layout, RichText, Ui};
+use egui::{Align, Layout, RichText, Ui};
 use refdesk_core::Shape;
 use refdesk_engine::{board::Board, platform};
 use refdesk_ui::{Command, Tool};
 use std::time::Duration;
 
 /// The inks of the GTK editor.
-pub const INKS: [(&str, &str); 6] = [
-    (refdesk_core::CORAL, "Coral"),
-    (refdesk_core::PAPER, "Sand"),
-    ("#8ae0b4", "Mint"),
-    ("#89bfff", "Blue"),
-    ("#c9a4ff", "Lilac"),
-    ("#f5f5f3", "White"),
-];
-
 const TOOLS: [(Tool, &str, &str); 9] = [
     (Tool::Select, "Select", "V"),
     (Tool::Hand, "Hand", "H"),
@@ -115,9 +108,6 @@ const LINE: f32 = 13.;
 /// How wide the zoom is, whatever it says, so that the buttons around it stay
 /// put.
 const ZOOM: f32 = 50.;
-
-/// The inks, any other color and the size, beside each other.
-const PALETTE: f32 = 6. * (SWATCH + GAP) + 96.;
 
 /// What the bar above has room for.
 struct Above {
@@ -537,7 +527,7 @@ impl BoardApp {
             let width = ui.available_width();
             let size = egui::vec2(width, BUTTON);
             let row = |ui: &mut Ui| ui.allocate_exact_size(size, egui::Sense::empty()).0;
-            let inks = self.palette_shown();
+            let inks = self.draws();
             let seeing = |b: f32| width_of(ui, EDIT) + 2. * (GAP + b);
             let zoom = |b: f32| ZOOM + 3. * (GAP + b);
             let help = |b: f32| 2. * GAP + LINE + b;
@@ -547,7 +537,7 @@ impl BoardApp {
             let lamp = if self.shows_who(width) { 48. } else { 0. };
             let left = |b: f32| {
                 if inks {
-                    PALETTE + lamp + APART
+                    props::ALL + lamp + APART
                 } else {
                     b + lamp + NEAR
                 }
@@ -563,22 +553,18 @@ impl BoardApp {
 
             // Those that are not together with the others come above them.
             if inks && !together {
-                ui.horizontal_wrapped(|ui| {
-                    self.inks(ui);
-                    if width >= PALETTE {
-                        self.size_button(ui);
-                    }
-                });
+                ui.horizontal_wrapped(|ui| self.properties(ui, f32::INFINITY));
             }
             let first = row(ui);
             let two = if inks { !whole } else { !together };
-            let from = match two {
+            // What is selected takes the place of the zoom where there is no more:
+            // another row would move the board under the pointer.
+            let zoomed = two || width - all >= button + NEAR + props::FEW || !self.has_properties();
+            let from = match two || !zoomed {
                 true => first.right() - seeing,
                 false => (first.right() - all).max(first.left()),
             };
-            if inks && width < PALETTE {
-                self.size_button(&mut within(ui, first, first.left()));
-            } else if !inks || together {
+            if !inks || together {
                 let mut status = within(ui, first, first.left());
                 let room = first.with_max_x((from - NEAR).max(first.left()));
                 status.set_max_width(room.width());
@@ -588,6 +574,9 @@ impl BoardApp {
             }
             let mut buttons = within(ui, first, from);
             self.seeing_buttons(&mut buttons, button, &mut press);
+            if !zoomed {
+                return;
+            }
             if two {
                 let second = row(ui);
                 buttons = within(ui, second, second.left());
@@ -653,15 +642,6 @@ impl BoardApp {
         }
     }
 
-    /// Whether the tool in use draws in the ink and size of the palette.
-    fn palette_shown(&self) -> bool {
-        !self.widget.editing()
-            && matches!(
-                self.widget.tools.tool(),
-                Tool::Pen | Tool::Arrow | Tool::Rect | Tool::Ellipse | Tool::Note
-            )
-    }
-
     fn shows_who(&self, width: f32) -> bool {
         width >= 420. && self.ai()
     }
@@ -671,9 +651,8 @@ impl BoardApp {
     fn status(&mut self, ui: &mut Ui, button: f32, width: f32) {
         let mut find = false;
         let compact = width < 900.;
-        if self.palette_shown() {
-            self.inks(ui);
-            self.size_button(ui);
+        if self.draws() {
+            self.properties(ui, props::ALL);
         } else {
             let search = IconButton::new(Icon::Find, "Find", "Ctrl F");
             find = ui.add(search.width(button)).clicked();
@@ -681,6 +660,7 @@ impl BoardApp {
                 ui.add(egui::Spinner::new().size(14.))
                     .on_hover_text("Loading pictures…");
             }
+            self.properties(ui, ui.available_width());
             let line = self.status_line();
             // Leaves room for who is there.
             let room = ui.available_width() - if compact { 52. } else { 270. };
@@ -701,45 +681,6 @@ impl BoardApp {
         }
         if find {
             self.find();
-        }
-    }
-
-    fn inks(&mut self, ui: &mut Ui) {
-        let tools = &mut self.widget.tools;
-        for (color, name) in INKS {
-            if swatch(ui, color, name, tools.color == color).clicked() {
-                tools.color = color.into();
-            }
-        }
-        let mut picked = Color32::from_hex(&tools.color).unwrap_or(Color32::WHITE);
-        let alpha = egui::color_picker::Alpha::Opaque;
-        let other = ui.scope(|ui| {
-            ui.spacing_mut().interact_size = egui::vec2(30., 20.);
-            egui::color_picker::color_edit_button_srgba(ui, &mut picked, alpha)
-        });
-        if other.inner.on_hover_text("Another color").changed() {
-            tools.color = format!("#{:02x}{:02x}{:02x}", picked.r(), picked.g(), picked.b());
-        }
-    }
-
-    fn size_button(&mut self, ui: &mut Ui) {
-        let tools = &mut self.widget.tools;
-        ui.add_space(4.);
-        let size = tools.weight;
-        // For a note the size is that of its letters.
-        let shown = match tools.tool() {
-            Tool::Note => size * 2. + 12.,
-            _ => size,
-        };
-        let button = ui.button(format!("{shown} px"));
-        let button = button.accessible_name(format!("Size: {shown} px"));
-        if button.on_hover_text("Cycle size").clicked() {
-            tools.weight = match size as i32 {
-                1 => 3.,
-                3 => 6.,
-                6 => 10.,
-                _ => 1.,
-            };
         }
     }
 

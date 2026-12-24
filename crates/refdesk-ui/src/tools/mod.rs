@@ -72,6 +72,9 @@ pub struct Cx<'a> {
     pub tool: Tool,
     pub color: &'a str,
     pub weight: f64,
+    pub letters: f64,
+    pub opacity: f64,
+    pub plain: bool,
 }
 
 impl Cx<'_> {
@@ -177,7 +180,13 @@ struct Held {
 pub struct ToolState {
     /// For drawing tools.
     pub color: String,
+    /// The width of lines on the screen, in points.
     pub weight: f64,
+    /// The size of a note's letters on the screen, in points.
+    pub letters: f64,
+    pub opacity: f64,
+    /// Notes without paper.
+    pub plain: bool,
     tool: Tool,
     handler: Box<dyn Handler>,
     pan: pan::Pan,
@@ -195,6 +204,9 @@ impl Default for ToolState {
         Self {
             color: refdesk_core::CORAL.into(),
             weight: 3.,
+            letters: 18.,
+            opacity: 1.,
+            plain: false,
             tool: Tool::default(),
             handler: Tool::default().handler(),
             pan: pan::Pan::default(),
@@ -280,6 +292,9 @@ impl ToolState {
             tool: self.tool,
             color: &self.color,
             weight: self.weight,
+            letters: self.letters,
+            opacity: self.opacity,
+            plain: self.plain,
         };
         match input {
             Input::Press(p) => {
@@ -333,6 +348,9 @@ impl ToolState {
             tool: self.tool,
             color: &self.color,
             weight: self.weight,
+            letters: self.letters,
+            opacity: self.opacity,
+            plain: self.plain,
         };
         let mut out = Preview::default();
         self.handler.preview(&cx, hover, &mut out);

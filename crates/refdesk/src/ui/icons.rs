@@ -32,6 +32,7 @@ pub(super) enum Icon {
     Find,
     Help,
     Menu,
+    Paper,
     /// Below something that opens a menu.
     Open,
 }
@@ -66,6 +67,7 @@ impl Icon {
             Self::Find => lucide!("search"),
             Self::Help => lucide!("keyboard"),
             Self::Menu => lucide!("menu"),
+            Self::Paper => lucide!("paint-bucket"),
             Self::Open => lucide!("chevron-down"),
         }
     }
@@ -221,7 +223,7 @@ pub(super) fn swatch(ui: &mut Ui, color: &str, name: &str, chosen: bool) -> Resp
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 23] = [
+    const ALL: [Icon; 24] = [
         Icon::Tool(Tool::Select),
         Icon::Tool(Tool::Hand),
         Icon::Tool(Tool::Pen),
@@ -241,6 +243,7 @@ mod tests {
         Icon::Fit,
         Icon::Grid,
         Icon::Gray,
+        Icon::Paper,
         Icon::Find,
         Icon::Help,
         Icon::Menu,

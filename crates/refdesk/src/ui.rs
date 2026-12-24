@@ -55,6 +55,7 @@ mod navigator;
 mod notes;
 mod pages;
 mod pin;
+mod props;
 mod question;
 mod slideshow;
 #[cfg(test)]
@@ -65,7 +66,7 @@ mod windows;
 
 pub use files::{last_board, remember, startup};
 #[cfg(test)]
-pub use toolbar::INKS;
+pub use props::INKS;
 
 use actions::Action;
 use assistants::Ask;
@@ -199,6 +200,8 @@ pub struct BoardApp {
     /// The list of shortcuts or other help, while it is up.
     help: Option<Help>,
     slideshow: Slideshow,
+    /// A property of the selection is being dragged to another value.
+    changing: bool,
     look: Look,
     /// The look that is in the settings, or being written there.
     kept: Look,
@@ -436,6 +439,7 @@ impl BoardApp {
             navigator: None,
             help: None,
             slideshow: Slideshow::default(),
+            changing: false,
             look: Look::default(),
             kept: Look::default(),
             keeping: None,

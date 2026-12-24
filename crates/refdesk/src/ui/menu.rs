@@ -1,8 +1,7 @@
 //! The right-click menu of the selection.
 
 use super::actions::{Action, Chosen};
-use super::icons::swatch;
-use super::toolbar::{INKS, MENU_ROOM, legible_keys};
+use super::toolbar::{MENU_ROOM, legible_keys};
 use super::{BoardApp, lock, scrolled, width_for};
 use egui::containers::menu::menu_style;
 use egui::{Align, Button, Layout, PointerButton, Popup, PopupKind, Pos2, Ui};
@@ -252,32 +251,11 @@ fn selection_entries(ui: &mut Ui, chosen: &Chosen, pick: &mut Option<Pick>) {
         }
         ui.separator();
     }
-    ui.menu_button("Opacity", |ui| {
-        for percent in [100, 75, 50, 25] {
-            let button = Button::new(format!("{percent}%"));
-            let current = chosen.opacity == Some(percent);
-            if ui.add(button.selected(current)).clicked() {
-                act(pick, Action::Opacity(percent));
-            }
-        }
-    });
     if chosen.images > 0 {
         let button = Button::new("Grayscale").shortcut_text(platform::keys("Alt G"));
         if ui.add(button.selected(chosen.gray)).clicked() {
             act(pick, Action::GrayImage);
         }
-    }
-    if chosen.inked {
-        ui.menu_button("Color", |ui| {
-            ui.horizontal(|ui| {
-                for (ink, name) in INKS {
-                    let current = chosen.color.as_deref() == Some(ink);
-                    if swatch(ui, ink, name, current).clicked() {
-                        act(pick, Action::Color(ink));
-                    }
-                }
-            });
-        });
     }
     ui.separator();
     if entry(ui, "Lock", "L") {
@@ -318,7 +296,7 @@ fn entry(ui: &mut Ui, name: &str, keys: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::tests::app;
     use super::*;
     use egui::accesskit::Role;
@@ -330,8 +308,8 @@ mod tests {
 
     /// The folder comes first, so that it goes last: the server waits for its
     /// socket when the window closes.
-    struct Window {
-        h: Harness<'static, BoardApp>,
+    pub(in crate::ui) struct Window {
+        pub(in crate::ui) h: Harness<'static, BoardApp>,
         _dir: tempfile::TempDir,
     }
 
@@ -358,12 +336,12 @@ mod tests {
 
     impl Window {
         /// A large picture behind two small ones and a note.
-        fn new() -> Self {
+        pub(in crate::ui) fn new() -> Self {
             Self::with(|_| {})
         }
 
         /// Changed by `edit`, saved and opened again.
-        fn with(edit: impl FnOnce(&mut Vec<Item>)) -> Self {
+        pub(in crate::ui) fn with(edit: impl FnOnce(&mut Vec<Item>)) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let mut board = Board::open(dir.path().to_owned()).unwrap();
             board
@@ -388,26 +366,26 @@ mod tests {
             Self { h, _dir: dir }
         }
 
-        fn board<T>(&self, look: impl FnOnce(&mut Board) -> T) -> T {
+        pub(in crate::ui) fn board<T>(&self, look: impl FnOnce(&mut Board) -> T) -> T {
             look(&mut lock(&self.h.state().board))
         }
-        fn item(&self, id: u64) -> Item {
+        pub(in crate::ui) fn item(&self, id: u64) -> Item {
             self.board(|b| b.get(id).unwrap().clone())
         }
-        fn selection(&self) -> Vec<u64> {
+        pub(in crate::ui) fn selection(&self) -> Vec<u64> {
             let mut ids = self.board(|b| b.selection.clone());
             ids.sort_unstable();
             ids
         }
-        fn select(&mut self, ids: &[u64]) {
+        pub(in crate::ui) fn select(&mut self, ids: &[u64]) {
             self.board(|b| b.selection = ids.to_vec());
             self.h.run();
         }
 
-        fn at(&self, [x, y]: [f64; 2]) -> Pos2 {
+        pub(in crate::ui) fn at(&self, [x, y]: [f64; 2]) -> Pos2 {
             self.h.state().widget.rect().center() + vec2(x as f32, y as f32)
         }
-        fn press(&self, pos: Pos2, button: PointerButton, pressed: bool) {
+        pub(in crate::ui) fn press(&self, pos: Pos2, button: PointerButton, pressed: bool) {
             self.h.event(egui::Event::PointerButton {
                 pos,
                 button,
@@ -415,7 +393,7 @@ mod tests {
                 modifiers: Modifiers::NONE,
             });
         }
-        fn click_at(&mut self, pos: Pos2, button: PointerButton) {
+        pub(in crate::ui) fn click_at(&mut self, pos: Pos2, button: PointerButton) {
             self.h.hover_at(pos);
             self.h.run();
             self.press(pos, button, true);
@@ -424,13 +402,13 @@ mod tests {
             // So that no two of them are a double click.
             self.h.run_steps(4);
         }
-        fn click(&mut self, on: [f64; 2]) {
+        pub(in crate::ui) fn click(&mut self, on: [f64; 2]) {
             self.click_at(self.at(on), PointerButton::Primary);
         }
-        fn right_click(&mut self, on: [f64; 2]) {
+        pub(in crate::ui) fn right_click(&mut self, on: [f64; 2]) {
             self.click_at(self.at(on), PointerButton::Secondary);
         }
-        fn drag(&mut self, from: [f64; 2], by: Vec2) {
+        pub(in crate::ui) fn drag(&mut self, from: [f64; 2], by: Vec2) {
             let from = self.at(from);
             self.h.hover_at(from);
             self.h.run();
@@ -440,16 +418,16 @@ mod tests {
             self.press(from + by, PointerButton::Primary, false);
             self.h.run();
         }
-        fn key(&mut self, modifiers: Modifiers, key: Key) {
+        pub(in crate::ui) fn key(&mut self, modifiers: Modifiers, key: Key) {
             self.h.key_press_modifiers(modifiers, key);
             self.h.run();
         }
-        fn undo(&mut self) {
+        pub(in crate::ui) fn undo(&mut self) {
             self.key(Modifiers::COMMAND, Key::Z);
         }
 
         /// The buttons in the menus that are open, from the top.
-        fn buttons(&self) -> Vec<(String, egui::Rect)> {
+        pub(in crate::ui) fn buttons(&self) -> Vec<(String, egui::Rect)> {
             fn walk(node: Node<'_>, inside: bool, found: &mut Vec<(String, egui::Rect)>) {
                 let here = node.accesskit_node();
                 if inside && here.role() == Role::Button {
@@ -462,22 +440,22 @@ mod tests {
             walk(self.h.root(), false, &mut found);
             found
         }
-        fn entries(&self) -> Vec<String> {
+        pub(in crate::ui) fn entries(&self) -> Vec<String> {
             self.buttons().into_iter().map(|b| b.0).collect()
         }
-        fn pick(&mut self, name: &str) {
+        pub(in crate::ui) fn pick(&mut self, name: &str) {
             self.h.get_by_label(name).click();
             self.h.run();
         }
         /// Pick from a submenu of the selection's menu.
-        fn pick_in(&mut self, menu: &str, name: &str) {
+        pub(in crate::ui) fn pick_in(&mut self, menu: &str, name: &str) {
             self.pick("Edit");
             self.pick(menu);
             self.pick(name);
             assert!(self.h.state().menu.at.is_none(), "{name} closes the menu");
         }
         /// Do something, and see that one undo takes all of it back.
-        fn one_step(&mut self, act: impl FnOnce(&mut Self)) -> Vec<Item> {
+        pub(in crate::ui) fn one_step(&mut self, act: impl FnOnce(&mut Self)) -> Vec<Item> {
             let before = self.board(|b| b.doc.items.clone());
             act(self);
             let after = self.board(|b| b.doc.items.clone());
@@ -644,22 +622,12 @@ mod tests {
     }
 
     #[test]
-    fn see_through_and_grayscale_change_all_that_is_selected() {
+    fn grayscale_changes_all_pictures_that_are_selected() {
         let mut w = Window::new();
-        w.select(&[2, 3]);
-        let after = w.one_step(|w| w.pick_in("Opacity", "50%"));
-        assert_eq!([after[1].opacity, after[2].opacity], [0.5, 0.5]);
-        w.select(&[2]);
-        w.pick_in("Opacity", "25%");
-        w.pick("Edit");
-        w.pick("Opacity");
         let on = |w: &Window, name| {
             let node = w.h.get_by_label(name).accesskit_node();
             node.toggled() == Some(egui::accesskit::Toggled::True)
         };
-        assert!(on(&w, "25%") && !on(&w, "50%"));
-        w.key(Modifiers::NONE, Key::Escape);
-
         w.select(&[2, 3, 4]);
         w.pick("Edit");
         assert!(!on(&w, "Grayscale Alt G"));
@@ -694,15 +662,6 @@ mod tests {
         w.select(&[2]);
         let after = w.one_step(|w| w.key(Modifiers::NONE, Key::M));
         assert_eq!(shape(&after[1]), (0, true));
-    }
-
-    #[test]
-    fn a_note_takes_another_ink_and_a_picture_does_not() {
-        let mut w = Window::new();
-        w.select(&[2, 3]);
-        let after = w.one_step(|w| w.pick_in("Color", "Mint"));
-        assert_eq!(after[2].color, "#8ae0b4");
-        assert_eq!(after[1].color, "#ffffff");
     }
 
     #[test]
@@ -762,17 +721,17 @@ mod tests {
         ];
         let turn = ["Rotate T", "Mirror M", "Flip upside down Shift M"];
         let gray = "Grayscale Alt G";
-        let picture = [&["Crop C"][..], &turn, &["Opacity", gray, "Lock L"], &end];
+        let picture = [&["Crop C"][..], &turn, &[gray, "Lock L"], &end];
         assert_eq!(w.entries(), picture.concat());
         w.right_click(ON[1]);
-        let note = [&["Opacity", "Color", "Lock L"][..], &end];
+        let note = [&["Lock L"][..], &end];
         assert_eq!(w.entries(), note.concat());
         w.select(&[2, 3]);
         w.pick("Edit");
         let both = [
             &["Tidy into rows Ctrl P", "Arrange"][..],
             &turn,
-            &["Opacity", gray, "Color", "Lock L", "Group Ctrl G"],
+            &[gray, "Lock L", "Group Ctrl G"],
             &end,
         ];
         assert_eq!(w.entries(), both.concat());
@@ -833,15 +792,17 @@ mod tests {
     #[test]
     fn the_menu_works_by_keyboard() {
         let mut w = Window::new();
-        w.select(&[3]);
+        w.select(&[2, 4]);
         w.h.get_by_label("Edit").focus();
         w.h.run();
         w.key(Modifiers::NONE, Key::Enter);
         w.key(Modifiers::NONE, Key::ArrowDown);
+        w.key(Modifiers::NONE, Key::ArrowDown);
         w.key(Modifiers::NONE, Key::ArrowRight);
         w.key(Modifiers::NONE, Key::ArrowDown);
+        let before = w.board(|b| b.doc.revision);
         w.key(Modifiers::NONE, Key::Enter);
-        assert_eq!(w.item(3).opacity, 0.75);
+        assert_eq!(w.board(|b| b.doc.revision), before + 1);
         assert!(w.entries().is_empty());
     }
 }

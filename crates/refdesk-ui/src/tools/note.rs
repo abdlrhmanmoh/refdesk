@@ -34,7 +34,7 @@ impl Handler for Note {
         let [x, y, w, h] = between(from.world, p.world);
         let zoom = cx.source.view().zoom;
         // Text of the chosen size on screen, at the zoom it was placed at.
-        let size = ((12. + cx.weight * 2.) / zoom).clamp(1., 300.);
+        let size = (cx.letters / zoom).clamp(1., 300.);
         let width = if w * zoom >= DRAWN {
             w.max(3.5 * size)
         } else {
@@ -44,7 +44,8 @@ impl Handler for Note {
             text: String::new(),
             min_height: (h * zoom >= DRAWN).then_some(h),
         };
-        let note = Item::new(0, shape, [x, y, width, 3. * size], cx.color, size);
+        let mut note = Item::new(0, shape, [x, y, width, 3. * size], cx.color, size);
+        (note.opacity, note.plain) = (cx.opacity, cx.plain);
         vec![Effect::Write(Box::new(note))]
     }
 

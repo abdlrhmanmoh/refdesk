@@ -71,6 +71,14 @@ pub fn note_ink(color: &str) -> &'static str {
     }
 }
 
+/// The color of a note's words.
+pub fn words_ink(item: &Item) -> &str {
+    match item.plain {
+        true => &item.color,
+        false => note_ink(&item.color),
+    }
+}
+
 /// A board point in the layout units of a note.
 pub fn to_layout(item: &Item, point: Pt) -> Pt {
     let [x, y] = rotate(point, item.center(), -item.rot);
