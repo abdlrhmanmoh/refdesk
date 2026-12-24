@@ -1,6 +1,7 @@
 mod company;
 mod convert;
 mod dialog;
+mod drawing;
 mod failed;
 mod gate;
 mod host;
@@ -9,6 +10,7 @@ mod memory;
 mod others;
 mod pdf;
 mod settings;
+mod svg;
 mod system;
 mod theme;
 mod ui;
@@ -31,6 +33,7 @@ use std::{
 static MEMORY: memory::Limited = memory::Limited;
 
 fn main() -> Result<()> {
+    assets::draw_svgs_with(svg::to_png);
     // Names of files need not be Unicode, and no command is lost in translation.
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
@@ -78,6 +81,7 @@ fn main() -> Result<()> {
             build(Path::new(&out), Path::new(&folder))
         }
         // Only for Refdesk itself.
+        Some(svg::COMMAND) => svg::draw(),
         Some(pdf::COMMAND) => pdf::draw(&text(args.next().unwrap_or_default())?),
         Some("-h" | "--help") => {
             println!(

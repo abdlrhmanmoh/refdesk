@@ -357,6 +357,7 @@ impl BoardApp {
     /// With AI assistants switched on, as most tests want it.
     #[cfg(test)]
     fn with_socket(board: Board, socket: &Path) -> Self {
+        assets::draw_svgs_with(crate::svg::to_png);
         Self::build(board, socket.to_owned(), true)
     }
 

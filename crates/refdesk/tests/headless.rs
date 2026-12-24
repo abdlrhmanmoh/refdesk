@@ -614,3 +614,28 @@ fn a_board_whose_name_is_no_utf_8_opens() {
         "{said}"
     );
 }
+
+/// Its parser follows the clip paths by calling itself until the stack is full.
+#[test]
+fn an_ai_cannot_end_refdesk_with_a_drawing() {
+    let dir = tempdir().unwrap();
+    let mut drawing = String::from("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>");
+    for n in 0..150_000 {
+        let next = n + 1;
+        drawing += &format!(
+            "<clipPath id='c{n}' clip-path='url(#c{next})'><path d='M0 0h9v9z'/></clipPath>"
+        );
+    }
+    drawing += "<rect width='9' height='9' clip-path='url(#c0)'/></svg>";
+    fs::write(dir.path().join("chain.svg"), &drawing).unwrap();
+    let add = |args| one_call(&dir, &[BOARD], "board_add_image", args);
+    for args in [
+        json!({"svg": drawing}),
+        json!({"path": dir.path().join("chain.svg")}),
+    ] {
+        let error = add(args).unwrap_err();
+        assert!(error.contains("The drawing could not be read"), "{error}");
+    }
+    let fine = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>";
+    assert_eq!(add(json!({"svg": fine})).unwrap()["ids"], json!([1]));
+}

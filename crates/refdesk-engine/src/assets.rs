@@ -14,10 +14,10 @@ use std::{
     fs,
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
+    sync::OnceLock,
 };
 
 pub(crate) mod gltf;
-mod svg;
 mod video;
 
 const MEDIA_LIMIT: u64 = MAX_MEDIA;
@@ -29,6 +29,25 @@ const WIDTH: f64 = 480.;
 const MODEL_SIDE: f64 = 420.;
 /// The most files beside a model that someone can be asked about.
 const SIDE_FILES: usize = 1000;
+
+/// The largest SVG.
+const SVG_LIMIT: usize = 16 << 20;
+
+/// Makes a PNG of an SVG. No parser of these is safe with hostile files, so the
+/// app does it in a process of its own.
+pub type DrawSvg = fn(&[u8]) -> Result<Vec<u8>>;
+static DRAW_SVG: OnceLock<DrawSvg> = OnceLock::new();
+
+/// Say once how SVGs are drawn. Without it none can be added.
+pub fn draw_svgs_with(draw: DrawSvg) {
+    let _ = DRAW_SVG.set(draw);
+}
+
+fn draw_svg(bytes: &[u8]) -> Result<Vec<u8>> {
+    ensure!(bytes.len() <= SVG_LIMIT, "The SVG drawing is over 16 MB");
+    let draw = DRAW_SVG.get();
+    draw.context("SVG drawings cannot be added here")?(bytes)
+}
 
 /// How the files named by an import are opened.
 pub type Open<'a> = dyn Fn(&Path) -> Result<fs::File> + 'a;
@@ -338,7 +357,7 @@ fn one(
         FileKind::Model(ext) => model(storage, title, ext, bytes, width)?,
         FileKind::Gltf => model(storage, title, "glb", &gltf::pack(bytes, side)?, width)?,
         FileKind::Zip => return archive(storage, bytes, width),
-        FileKind::Svg => picture(storage, title, "png", &svg::to_png(bytes)?, width)?,
+        FileKind::Svg => picture(storage, title, "png", &draw_svg(bytes)?, width)?,
         FileKind::Tiff | FileKind::Ico => {
             let image = decode(bytes)?;
             // Photos stay small as JPEG; transparency and icons need PNG.
