@@ -13,10 +13,7 @@ use refdesk_core::{Assets, MAX_IMAGE, Pt};
 use refdesk_ui::{BoardSource, BoardWidget, Command, Surface, commands};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use web_sys::File;
-use web_time::Duration;
 
-/// How long a short message stays, in seconds.
-const SHOWN: f64 = 4.;
 const PICTURES: &str = "image/png,image/jpeg,image/gif,image/webp,image/bmp";
 
 /// What reading files leads to, taken in by the next frame.
@@ -37,8 +34,6 @@ struct WebApp {
     keeper: Keeper,
     inbox: Rc<RefCell<Inbox>>,
     notices: Vec<String>,
-    /// A short message, and until when it shows.
-    toast: Option<(String, f64)>,
     /// The board that comes instead of this one, once that is settled.
     next: Option<(MemoryBoard, Vec<String>)>,
 }
@@ -105,7 +100,6 @@ impl WebApp {
             keeper,
             inbox: Rc::default(),
             notices: vec![],
-            toast: None,
             next: None,
         }
     }
@@ -155,7 +149,14 @@ impl WebApp {
     fn save(&mut self) -> bool {
         self.widget.finish(&mut self.board);
         match self.board.file() {
-            Ok(bytes) => {
+            Ok((bytes, lost)) => {
+                if lost > 0 {
+                    let what = match lost {
+                        1 => "1 picture is not in the file: it is missing".to_owned(),
+                        n => format!("{n} pictures are not in the file: they are missing"),
+                    };
+                    self.notices.push(format!("{what} or damaged."));
+                }
                 page::download(&format!("{}.refdesk", self.board.name), &bytes);
                 self.board.saved = self.board.doc.revision;
                 true
@@ -282,28 +283,14 @@ impl WebApp {
         }
     }
 
-    fn messages(&mut self, ctx: &Context) {
-        if let Some(message) = self.widget.take_message() {
-            let until = ctx.input(|i| i.time) + SHOWN;
-            self.toast = Some((message.into(), until));
-        }
-        if let Some(error) = self.board.error.take() {
-            self.notices.push(error);
-        }
-        let now = ctx.input(|i| i.time);
+    /// How far reading files is, over the board.
+    fn progress(&self, ctx: &Context) {
         let reading = self.inbox.borrow().reading;
-        let text = match &self.toast {
-            _ if reading > 0 => format!("Reading files… {reading} to go"),
-            Some((text, until)) if now < *until => {
-                ctx.request_repaint_after(Duration::from_secs_f64(until - now));
-                text.clone()
-            }
-            _ => {
-                self.toast = None;
-                return;
-            }
-        };
-        egui::Area::new(egui::Id::unique("toast"))
+        if reading == 0 {
+            return;
+        }
+        let text = format!("Reading files… {reading} to go");
+        egui::Area::new(egui::Id::unique("progress"))
             .order(egui::Order::Foreground)
             .interactable(false)
             .pivot(Align2::CENTER_TOP)
@@ -338,6 +325,9 @@ impl eframe::App for WebApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.take_in();
+        if let Some(error) = self.board.error.take() {
+            self.notices.push(error);
+        }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         let dropped = dropped.iter().filter_map(|f| f.web_file().cloned());
         read_files(&ctx, &self.inbox, dropped.collect());
@@ -375,8 +365,11 @@ impl eframe::App for WebApp {
         {
             ctx.open_url(egui::OpenUrl::new_tab(&*address));
         }
+        if self.board.error.is_some() {
+            ctx.request_repaint();
+        }
         self.question(&ctx);
-        self.messages(&ctx);
+        self.progress(&ctx);
         self.keeper.keep(&ctx, &self.board);
         if self.widget.editing() {
             page::warn(true);

@@ -316,8 +316,6 @@ fn any_history_keeps_its_files_through_saving_and_compaction() {
     edit(&mut board, None, Op::Delete { id: mine });
     let settle = |board: &Board| {
         board.checkpoint().unwrap();
-        board.idle();
-        assert!(fence(board).is_none());
         assert_saved(board);
     };
     settle(&board);

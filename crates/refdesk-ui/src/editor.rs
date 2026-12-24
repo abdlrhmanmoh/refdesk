@@ -22,7 +22,7 @@ use egui::{
     vec2,
 };
 use refdesk_core::{Change, Edit, Item, Pt, Rect, Shape, View, inside, rotate};
-use refdesk_text::{Layout, from_layout, note_bounds, note_ink, source_layout, to_layout};
+use refdesk_text::{Layout, from_layout, note_bounds, source_layout, to_layout, words_ink};
 use std::{
     any::TypeId,
     hash::{DefaultHasher, Hash, Hasher},
@@ -465,7 +465,7 @@ impl NoteEditor {
                 let [right, bottom] = [x + w, y + h];
                 if self.composing {
                     // What an input method is composing is underlined.
-                    let ink = Color32::from_hex(note_ink(&item.color)).unwrap_or(Color32::BLACK);
+                    let ink = Color32::from_hex(words_ink(&item)).unwrap_or(Color32::BLACK);
                     let under = [at([x, bottom]), at([right, bottom])];
                     painter.line_segment(under, Stroke::new(1., ink));
                 } else {
@@ -484,7 +484,7 @@ impl NoteEditor {
         }
         if let Some(caret) = self.caret(ui.ctx()) {
             let line = caret.map(at);
-            let ink = Color32::from_hex(note_ink(&item.color)).unwrap_or(Color32::BLACK);
+            let ink = Color32::from_hex(words_ink(&item)).unwrap_or(Color32::BLACK);
             painter.line_segment(line, Stroke::new(1.5, ink));
             ui.ctx().output_mut(|o| {
                 o.ime = Some(egui::output::IMEOutput {
@@ -540,7 +540,7 @@ impl NoteEditor {
         }
         let region = [left, top, pw / scale, ph / scale];
         let mut key = DefaultHasher::new();
-        (&self.text.0, &item.color).hash(&mut key);
+        (&self.text.0, &item.color, item.plain).hash(&mut key);
         for v in [w, h, item.size, scale].into_iter().chain(region) {
             v.to_bits().hash(&mut key);
         }

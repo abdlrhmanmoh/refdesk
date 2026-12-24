@@ -319,6 +319,16 @@ impl Document {
             });
     }
 
+    /// Take out the items that show one of these files. Returns how many.
+    pub fn leave_out(&mut self, lost: &HashSet<String>) -> usize {
+        let count = self.items.len();
+        if !lost.is_empty() {
+            self.retain_items(|i| i.asset().is_none_or(|(_, key)| !lost.contains(key)));
+            self.format = self.needed_format().into();
+        }
+        count - self.items.len()
+    }
+
     /// What a newer version put on the board apart from its items.
     pub fn extras(&self) -> impl Iterator<Item = &Extra> {
         let views = self.navigation.views.values().map(|v| &v.extra);

@@ -211,7 +211,6 @@ fn through_everything(pack: bool, background: bool) {
     board.history(false).unwrap();
 
     // Tidying up leaves the file alone that only an unknown field names.
-    board.idle();
     board.checkpoint().unwrap();
     assert_eq!(
         board.storage.bytes(AssetKind::Image, &mask).unwrap(),
@@ -489,24 +488,27 @@ fn a_version_1_board_packs_without_the_video_a_field_names() {
     assert_eq!(stored(&copy.root)["clip"], "clip-1.mp4");
 }
 
-/// Deleting the last video makes a version 1 board, but an earlier version that
-/// shows it still needs its file.
+/// The last save takes the files of deleted items out of the board, but an
+/// earlier version that shows them still needs them.
 #[test]
-fn an_earlier_version_keeps_the_video_that_left_the_board() {
+fn an_earlier_version_keeps_the_files_that_left_the_board() {
     let dir = tempfile::tempdir().unwrap();
     let mut board = board(&dir, true);
-    let id = add_media(&mut board, AssetKind::Video);
+    let video = add_media(&mut board, AssetKind::Video);
+    let picture = add_picture(&mut board, dir.path(), 1);
+    let files = originals(&board);
     let root = board.root.clone();
     let data = dir.path().join("data");
     Versions::new(&data, &root).keep(&board.doc).unwrap();
     board.keep_versions(&data);
     let version = board.versions()[0].id;
-    board.edit(vec![Op::Delete { id }], PERSON).unwrap();
+    let gone = [video, picture].map(|id| Op::Delete { id });
+    board.edit(gone.into(), PERSON).unwrap();
+    board.checkpoint().unwrap();
     drop(board);
-    // Without its undo steps, only the version still has the file.
+    // Without its undo steps, only the version still has the files.
     let mut board = Board::open(root).unwrap();
     board.keep_versions(&data);
     assert_eq!(board.restore_version(version).unwrap(), 0);
-    let (kind, key) = board.doc.items[0].asset().unwrap();
-    assert_eq!(board.storage.bytes(kind, key).unwrap(), b"a video");
+    assert_eq!(originals(&board), files);
 }

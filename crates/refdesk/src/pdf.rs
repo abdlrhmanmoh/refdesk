@@ -1,13 +1,8 @@
-//! The pages of a PDF as pictures. They are drawn by a second process of this
-//! program, because a hostile PDF can keep the drawing busy for ever or take all
-//! memory: that process ends itself when a page takes too much of either, and a
-//! new one goes on with the next page.
-//!
-//! It reads the PDF from its standard input. On its standard output it says how
-//! many pages there are, and then gives the pictures of those it was asked for,
-//! each part with its length before it.
+//! The pages of a PDF as pictures, drawn by a process of their own (`drawing`).
+//! It says how many pages there are, and then gives the pictures of those it was
+//! asked for. When it ends early, a new one goes on with the next page.
 
-use crate::memory;
+use crate::drawing::{self, Drawing, TIME};
 use anyhow::{Context, Result, ensure};
 use hayro::{
     PixmapSettings, RenderCache, RenderSettings,
@@ -21,20 +16,17 @@ use image::{
     DynamicImage, RgbImage,
     codecs::{jpeg::JpegEncoder, png, png::PngEncoder},
 };
-use refdesk_core::{FileKind, Item, MAX_IMAGE, sniff};
+use refdesk_core::{FileKind, Item, sniff};
 use refdesk_engine::{archive::Storage, assets};
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{self, BufRead, BufReader, Read, Seek, Write},
+    io::Read,
     path::Path,
-    process::{Child, Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, RecvTimeoutError},
     },
-    thread,
     time::{Duration, Instant},
 };
 
@@ -49,18 +41,8 @@ pub const COMMAND: &str = "pdf-pages";
 
 /// The longer side of a page, in pixels.
 const SIDE: f32 = 2000.;
-/// The largest PDF. Scanned books are large.
-const FILE_LIMIT: u64 = 1 << 30;
-/// What drawing may take besides the PDF itself.
-const MEMORY: isize = (1 << 30) + (1 << 29);
-/// PDFs can nest deeper than the usual stack.
-const STACK: usize = 64 << 20;
-/// The longest that one page may take.
-const PAGE_TIME: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 30 });
 /// How much time pages that fail may cost together before the rest is left out.
-const PATIENCE: Duration = PAGE_TIME.saturating_mul(2);
-/// Before the pages. In tests the harness prints something of its own first.
-const START: &[u8] = b"refdesk pdf\n";
+const PATIENCE: Duration = TIME.saturating_mul(2);
 
 /// The pages that `text` names, such as `1-12, 15`, in the order of the PDF.
 /// `None` when it cannot be read or names a page that is not there.
@@ -112,9 +94,12 @@ impl Pdf {
         if sniff(&head, &full) != Some(FileKind::Pdf) {
             return Ok(None);
         }
-        ensure!(file.metadata()?.len() <= FILE_LIMIT, "file is over 1 GB");
+        ensure!(
+            file.metadata()?.len() <= drawing::FILE_LIMIT,
+            "file is over 1 GB"
+        );
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let count = Drawing::start(&file, &[])?.next(cancel);
+        let count = Drawing::start([COMMAND, ""], &file)?.next(cancel);
         let count = count.context("it could not be read")?;
         ensure!(count != LOCKED.as_bytes(), LOCKED);
         let pages = str::from_utf8(&count)?.parse()?;
@@ -143,7 +128,7 @@ impl Pdf {
             progress(n);
             let since = Instant::now();
             if drawing.is_none() {
-                let mut fresh = Drawing::start(&self.file, &pages[n..])?;
+                let mut fresh = Drawing::start([COMMAND, &name(&pages[n..])], &self.file)?;
                 // The number of pages again.
                 drawing = fresh.next(cancel).map(|_| fresh);
             }
@@ -213,142 +198,27 @@ pub fn import_any(
     Ok(pages)
 }
 
-/// The process that draws.
-struct Drawing {
-    process: Child,
-    parts: mpsc::Receiver<Vec<u8>>,
-}
-
-impl Drawing {
-    fn start(pdf: &File, pages: &[usize]) -> Result<Self> {
-        let mut input = pdf.try_clone()?;
-        input.rewind()?;
-        let mut process = program(&name(pages))?
-            .stdin(input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("Refdesk could not start itself to read this PDF")?;
-        let output = process.stdout.take().context("no output")?;
-        let (tx, parts) = mpsc::sync_channel(0);
-        thread::spawn(move || {
-            let mut output = BufReader::new(output);
-            let mut line = Vec::new();
-            while !line.ends_with(START) {
-                line.clear();
-                if output.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
-                    return;
-                }
-            }
-            while let Ok(part) = read_part(&mut output)
-                && tx.send(part).is_ok()
-            {}
-        });
-        Ok(Self { process, parts })
-    }
-
-    /// `None` once it has ended or is not wanted any more.
-    fn next(&mut self, cancel: &AtomicBool) -> Option<Vec<u8>> {
-        while !cancel.load(Ordering::SeqCst) {
-            match self.parts.recv_timeout(Duration::from_millis(50)) {
-                Ok(part) => return Some(part),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        None
-    }
-}
-
-impl Drop for Drawing {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
-    }
-}
-
-fn read_part(from: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut length = [0; 4];
-    from.read_exact(&mut length)?;
-    let length = u32::from_le_bytes(length);
-    if u64::from(length) > MAX_IMAGE {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let mut part = vec![0; length as usize];
-    from.read_exact(&mut part)?;
-    Ok(part)
-}
-
-fn write_part(to: &mut impl Write, part: &[u8]) -> io::Result<()> {
-    to.write_all(&(part.len() as u32).to_le_bytes())?;
-    to.write_all(part)?;
-    to.flush()
-}
-
-/// This program again, to draw `pages`.
-#[cfg(not(test))]
-fn program(pages: &str) -> Result<Command> {
-    // Also there when an update has put another file in its place.
-    let own = match cfg!(target_os = "linux") {
-        true => "/proc/self/exe".into(),
-        false => std::env::current_exe()?,
-    };
-    let mut command = Command::new(own);
-    command.args([COMMAND, pages]);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    Ok(command)
-}
-
-/// The program is then the test harness, and one of its tests draws.
-#[cfg(test)]
-fn program(pages: &str) -> Result<Command> {
-    let mut command = Command::new(std::env::current_exe()?);
-    command.args(["pdf::tests::draws_for_the_other_tests", "--exact"]);
-    command.args(["--ignored", "--nocapture"]);
-    command.env("REFDESK_TEST_PAGES", pages);
-    Ok(command)
-}
-
 /// What the second process does: draw `pages` of the PDF on standard input.
 pub fn draw(pages: &str) -> Result<()> {
     let pages = parse(pages, usize::MAX).unwrap_or_default();
-    let mut out = io::stdout().lock();
-    out.write_all(b"\n")?;
-    out.write_all(START)?;
-    let (tx, parts) = mpsc::sync_channel(0);
-    let work = move || {
-        let mut data = Vec::new();
-        let read = io::stdin().lock().take(FILE_LIMIT).read_to_end(&mut data);
-        memory::limit(MEMORY);
-        let pdf = match read.map(|_| Parsed::new(data)) {
-            Ok(Ok(pdf)) => pdf,
-            Ok(Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected))) => {
-                return drop(tx.send(LOCKED.into()));
+    drawing::draw(move |data, parts| {
+        let pdf = match Parsed::new(data) {
+            Ok(pdf) => pdf,
+            Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected)) => {
+                return drop(parts.send(LOCKED.into()));
             }
             _ => return,
         };
         let all = pdf.pages();
-        let mut sent = tx.send(all.len().to_string().into_bytes());
+        let mut sent = parts.send(all.len().to_string().into_bytes());
         let cache = RenderCache::new();
         for page in pages.into_iter().map_while(|n| all.get(n - 1)) {
             match picture(page, &cache) {
-                Some(picture) if sent.is_ok() => sent = tx.send(picture),
+                Some(picture) if sent.is_ok() => sent = parts.send(picture),
                 _ => return,
             }
         }
-    };
-    thread::Builder::new().stack_size(STACK).spawn(work)?;
-    // Not in the hands of whoever started this, who may be gone.
-    while let Ok(part) = parts.recv_timeout(PAGE_TIME) {
-        write_part(&mut out, &part)?;
-    }
-    // Without waiting for the thread, which may never end.
-    std::process::exit(0)
+    })
 }
 
 /// The page as a PNG or JPEG, or `None` when nothing of it can be shown.
@@ -418,15 +288,6 @@ mod tests {
     use refdesk_core::{AssetKind, Assets, Shape};
     use refdesk_engine::board::Board;
     use std::fs;
-
-    /// Not a test: what [`program`] starts.
-    #[test]
-    #[ignore = "started by the other tests"]
-    fn draws_for_the_other_tests() {
-        if let Ok(pages) = std::env::var("REFDESK_TEST_PAGES") {
-            draw(&pages).unwrap();
-        }
-    }
 
     /// A PDF, and a board for its pages.
     struct Desk {
@@ -580,7 +441,7 @@ mod tests {
             pages.failed.unwrap(),
             "Not added: anatomy.pdf (pages 2-5 could not be read)"
         );
-        assert!(since.elapsed() < PAGE_TIME * 5, "{:?}", since.elapsed());
+        assert!(since.elapsed() < TIME * 5, "{:?}", since.elapsed());
     }
 
     #[test]

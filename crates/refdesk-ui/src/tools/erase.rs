@@ -1,10 +1,10 @@
-//! The eraser: a 7 px brush swept over strokes, arrows and frames, taken away
-//! as one undo step when the sweep ends.
+//! The eraser: a 7 px brush that rubs out the parts of lines it is swept over,
+//! and arrows and rectangles as a whole, as one undo step when the sweep ends.
 
 use super::{Cx, Effect, Handler, Pointer, Preview};
 use crate::Mark;
-use refdesk_core::{Edit, Pt};
-use std::collections::HashSet;
+use refdesk_core::{Edit, Item, Pt};
+use std::collections::HashMap;
 
 /// The brush's radius, in points, as in GTK.
 const RADIUS: f64 = 7.;
@@ -17,8 +17,8 @@ pub(super) struct Eraser {
 struct Sweep {
     /// Where the brush was last.
     last: Pt,
-    /// What it has already gone through.
-    erased: HashSet<u64>,
+    /// What it has left of the items that it has touched.
+    left: HashMap<u64, Vec<Item>>,
 }
 
 impl Sweep {
@@ -26,12 +26,19 @@ impl Sweep {
     fn through(&mut self, cx: &Cx, to: Pt) {
         let radius = RADIUS / cx.zoom();
         for item in cx.source.items().iter() {
-            if !self.erased.contains(&item.id)
-                && !item.hidden
-                && !item.locked
-                && item.erased_by(self.last, to, radius)
-            {
-                self.erased.insert(item.id);
+            if item.hidden || item.locked {
+                continue;
+            }
+            if let Some(left) = self.left.get_mut(&item.id) {
+                *left = std::mem::take(left)
+                    .into_iter()
+                    .flat_map(|part| match part.rubbed(self.last, to, radius) {
+                        Some(parts) => parts,
+                        None => vec![part],
+                    })
+                    .collect();
+            } else if let Some(parts) = item.rubbed(self.last, to, radius) {
+                self.left.insert(item.id, parts);
             }
         }
         self.last = to;
@@ -42,7 +49,7 @@ impl Handler for Eraser {
     fn press(&mut self, _cx: &Cx, p: Pointer) -> Vec<Effect> {
         self.sweep = Some(Sweep {
             last: p.world,
-            erased: HashSet::new(),
+            left: HashMap::new(),
         });
         vec![]
     }
@@ -60,12 +67,12 @@ impl Handler for Eraser {
         };
         // A click without a move still erases under the brush.
         sweep.through(cx, p.world);
-        if sweep.erased.is_empty() {
+        if sweep.left.is_empty() {
             return vec![];
         }
-        let mut ids: Vec<u64> = sweep.erased.into_iter().collect();
-        ids.sort_unstable();
-        vec![Effect::Apply(Edit::Remove(ids))]
+        vec![Effect::Apply(Edit::Replace(
+            sweep.left.into_iter().collect(),
+        ))]
     }
 
     fn cancel(&mut self) {
@@ -85,7 +92,8 @@ impl Handler for Eraser {
             });
         }
         if let Some(sweep) = &self.sweep {
-            out.removed.extend(sweep.erased.iter().copied());
+            out.removed.extend(sweep.left.keys());
+            out.top.extend(sweep.left.values().flatten().cloned());
         }
     }
 }

@@ -2,28 +2,21 @@
 //! tools above, what is going on and the view below. Where they get narrow they
 //! leave out what the board menu has too, and then take a row more.
 
-use super::icons::{BUTTON, Icon, IconButton, LEAST, SWATCH, swatch};
-use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin, scrolled, slideshow, width_for};
+use super::icons::{BUTTON, Icon, IconButton, LEAST, logo};
+use super::{
+    Asked, BoardApp, Pick, dialog, lock, name_of, pin, props, scrolled, slideshow, width_for,
+};
 use crate::company::{items, whom};
 use crate::theme::{self, Look};
 use egui::accesskit::{HasPopup, Role};
 use egui::containers::menu::MenuButton;
-use egui::{Align, Color32, Layout, RichText, Ui};
+use egui::{Align, Layout, RichText, Ui};
 use refdesk_core::Shape;
 use refdesk_engine::{board::Board, platform};
 use refdesk_ui::{Command, Tool};
 use std::time::Duration;
 
 /// The inks of the GTK editor.
-pub const INKS: [(&str, &str); 6] = [
-    (refdesk_core::CORAL, "Coral"),
-    (refdesk_core::PAPER, "Sand"),
-    ("#8ae0b4", "Mint"),
-    ("#89bfff", "Blue"),
-    ("#c9a4ff", "Lilac"),
-    ("#f5f5f3", "White"),
-];
-
 const TOOLS: [(Tool, &str, &str); 9] = [
     (Tool::Select, "Select", "V"),
     (Tool::Hand, "Hand", "H"),
@@ -89,6 +82,7 @@ pub(super) enum Help {
     Shortcuts,
     Assistants,
     Settings,
+    About,
 }
 
 /// What a button or menu entry asks for, done once the bars are drawn.
@@ -101,6 +95,7 @@ enum Press {
     OnTop,
     Assistants,
     Settings,
+    About,
     /// The selection's menu, below this point.
     Edit(egui::Pos2),
 }
@@ -110,14 +105,13 @@ const GAP: f32 = 2.;
 const APART: f32 = 12.;
 /// The same where it is narrow.
 const NEAR: f32 = 8.;
+/// The icon beside the board's name.
+const LOGO: f32 = 24.;
 /// A line between two groups of buttons.
 const LINE: f32 = 13.;
 /// How wide the zoom is, whatever it says, so that the buttons around it stay
 /// put.
 const ZOOM: f32 = 50.;
-
-/// The inks, any other color and the size, beside each other.
-const PALETTE: f32 = 6. * (SWATCH + GAP) + 96.;
 
 /// What the bar above has room for.
 struct Above {
@@ -161,7 +155,11 @@ impl Above {
             ];
             for leave in leave {
                 leave(&mut above);
-                above.left = if above.name { name } else { BUTTON };
+                above.left = if above.name {
+                    LOGO + GAP + name
+                } else {
+                    BUTTON
+                };
                 above.left += if above.history { history } else { 0. };
                 above.right = if above.words { add } else { BUTTON };
                 above.right += if above.export { GAP + BUTTON } else { 0. };
@@ -381,6 +379,9 @@ impl BoardApp {
         let assistants = self.ai();
         let free = self.dialog.is_none() && self.leaving.is_none();
         let other = free && self.opening.is_none();
+        if above.name {
+            logo(ui, LOGO);
+        }
         let button = match above.name {
             true => egui::Button::new(RichText::new(self.menu_name()).strong()),
             false => egui::Button::new("").min_size(egui::vec2(above.side, 30.)),
@@ -448,6 +449,7 @@ impl BoardApp {
                 }
                 entry(ui, true, "Settings…", "", Press::Settings);
                 entry(ui, true, "Keyboard shortcuts", "?", Press::Help);
+                entry(ui, true, "About Refdesk", "", Press::About);
             });
         });
         if shown.is_none() {
@@ -487,6 +489,7 @@ impl BoardApp {
             Some(Press::Help) => self.help = Some(Help::Shortcuts),
             Some(Press::Assistants) => self.help = Some(Help::Assistants),
             Some(Press::Settings) => self.help = Some(Help::Settings),
+            Some(Press::About) => self.help = Some(Help::About),
             Some(Press::OnTop) => {
                 use egui::viewport::WindowLevel;
                 let on = self.on_top.seen.take().flatten() == Some(true);
@@ -537,7 +540,7 @@ impl BoardApp {
             let width = ui.available_width();
             let size = egui::vec2(width, BUTTON);
             let row = |ui: &mut Ui| ui.allocate_exact_size(size, egui::Sense::empty()).0;
-            let inks = self.palette_shown();
+            let inks = self.draws();
             let seeing = |b: f32| width_of(ui, EDIT) + 2. * (GAP + b);
             let zoom = |b: f32| ZOOM + 3. * (GAP + b);
             let help = |b: f32| 2. * GAP + LINE + b;
@@ -547,7 +550,7 @@ impl BoardApp {
             let lamp = if self.shows_who(width) { 48. } else { 0. };
             let left = |b: f32| {
                 if inks {
-                    PALETTE + lamp + APART
+                    props::ALL + lamp + APART
                 } else {
                     b + lamp + NEAR
                 }
@@ -563,22 +566,18 @@ impl BoardApp {
 
             // Those that are not together with the others come above them.
             if inks && !together {
-                ui.horizontal_wrapped(|ui| {
-                    self.inks(ui);
-                    if width >= PALETTE {
-                        self.size_button(ui);
-                    }
-                });
+                ui.horizontal_wrapped(|ui| self.properties(ui, f32::INFINITY));
             }
             let first = row(ui);
             let two = if inks { !whole } else { !together };
-            let from = match two {
+            // What is selected takes the place of the zoom where there is no more:
+            // another row would move the board under the pointer.
+            let zoomed = two || width - all >= button + NEAR + props::FEW || !self.has_properties();
+            let from = match two || !zoomed {
                 true => first.right() - seeing,
                 false => (first.right() - all).max(first.left()),
             };
-            if inks && width < PALETTE {
-                self.size_button(&mut within(ui, first, first.left()));
-            } else if !inks || together {
+            if !inks || together {
                 let mut status = within(ui, first, first.left());
                 let room = first.with_max_x((from - NEAR).max(first.left()));
                 status.set_max_width(room.width());
@@ -588,6 +587,9 @@ impl BoardApp {
             }
             let mut buttons = within(ui, first, from);
             self.seeing_buttons(&mut buttons, button, &mut press);
+            if !zoomed {
+                return;
+            }
             if two {
                 let second = row(ui);
                 buttons = within(ui, second, second.left());
@@ -653,15 +655,6 @@ impl BoardApp {
         }
     }
 
-    /// Whether the tool in use draws in the ink and size of the palette.
-    fn palette_shown(&self) -> bool {
-        !self.widget.editing()
-            && matches!(
-                self.widget.tools.tool(),
-                Tool::Pen | Tool::Arrow | Tool::Rect | Tool::Ellipse | Tool::Note
-            )
-    }
-
     fn shows_who(&self, width: f32) -> bool {
         width >= 420. && self.ai()
     }
@@ -671,9 +664,8 @@ impl BoardApp {
     fn status(&mut self, ui: &mut Ui, button: f32, width: f32) {
         let mut find = false;
         let compact = width < 900.;
-        if self.palette_shown() {
-            self.inks(ui);
-            self.size_button(ui);
+        if self.draws() {
+            self.properties(ui, props::ALL);
         } else {
             let search = IconButton::new(Icon::Find, "Find", "Ctrl F");
             find = ui.add(search.width(button)).clicked();
@@ -681,6 +673,7 @@ impl BoardApp {
                 ui.add(egui::Spinner::new().size(14.))
                     .on_hover_text("Loading pictures…");
             }
+            self.properties(ui, ui.available_width());
             let line = self.status_line();
             // Leaves room for who is there.
             let room = ui.available_width() - if compact { 52. } else { 270. };
@@ -704,45 +697,6 @@ impl BoardApp {
         }
     }
 
-    fn inks(&mut self, ui: &mut Ui) {
-        let tools = &mut self.widget.tools;
-        for (color, name) in INKS {
-            if swatch(ui, color, name, tools.color == color).clicked() {
-                tools.color = color.into();
-            }
-        }
-        let mut picked = Color32::from_hex(&tools.color).unwrap_or(Color32::WHITE);
-        let alpha = egui::color_picker::Alpha::Opaque;
-        let other = ui.scope(|ui| {
-            ui.spacing_mut().interact_size = egui::vec2(30., 20.);
-            egui::color_picker::color_edit_button_srgba(ui, &mut picked, alpha)
-        });
-        if other.inner.on_hover_text("Another color").changed() {
-            tools.color = format!("#{:02x}{:02x}{:02x}", picked.r(), picked.g(), picked.b());
-        }
-    }
-
-    fn size_button(&mut self, ui: &mut Ui) {
-        let tools = &mut self.widget.tools;
-        ui.add_space(4.);
-        let size = tools.weight;
-        // For a note the size is that of its letters.
-        let shown = match tools.tool() {
-            Tool::Note => size * 2. + 12.,
-            _ => size,
-        };
-        let button = ui.button(format!("{shown} px"));
-        let button = button.accessible_name(format!("Size: {shown} px"));
-        if button.on_hover_text("Cycle size").clicked() {
-            tools.weight = match size as i32 {
-                1 => 3.,
-                3 => 6.,
-                6 => 10.,
-                _ => 1.,
-            };
-        }
-    }
-
     /// Whether pictures have been on their way for longer than a blink.
     fn slow_to_load(&mut self, ctx: &egui::Context) -> bool {
         if !self.widget.loading() {
@@ -759,8 +713,9 @@ impl BoardApp {
             return platform::keys("Ctrl+Enter saves · Esc cancels");
         }
         match self.widget.tools.tool() {
+            _ if self.widget.crop_waits() => return "Click a picture to crop".into(),
             Tool::Crop => return "Drag the edges · Enter to crop · Esc to cancel".into(),
-            Tool::Eraser => return "Erase whole strokes, rectangles or arrows".into(),
+            Tool::Eraser => return "Rub out lines · Arrows and rectangles go whole".into(),
             Tool::Picker => return "Click to pick the original color".into(),
             _ => {}
         }
@@ -770,8 +725,8 @@ impl BoardApp {
             board.doc.items.len() - board.doc.unknown_items(),
         ) {
             (_, 0) => "Space + drag to pan · Scroll to zoom".into(),
-            (&[id], n) => picture_line(&board, id).unwrap_or_else(|| items(n)),
             ([], n) => items(n),
+            (&[id], _) => picture_line(&board, id).unwrap_or_else(|| "1 selected".into()),
             (several, _) => format!("{} selected", several.len()),
         }
     }
@@ -815,6 +770,7 @@ impl BoardApp {
             Help::Shortcuts => "Keyboard shortcuts",
             Help::Assistants => "AI assistants",
             Help::Settings => "Settings",
+            Help::About => "About Refdesk",
         };
         let shown = dialog("help", name).show(ctx, |ui| {
             let mut close = false;
@@ -835,6 +791,7 @@ impl BoardApp {
                     ui.heading(name);
                     self.settings(ui);
                 }
+                Help::About => self.about(ui),
             }
             ui.add_space(8.);
             close |= ui.button("Close").clicked();
@@ -845,6 +802,24 @@ impl BoardApp {
             self.copied = None;
             ctx.request_repaint();
         }
+    }
+
+    fn about(&mut self, ui: &mut Ui) {
+        ui.set_width(width_for(ui.ctx(), 260.));
+        ui.horizontal(|ui| {
+            logo(ui, 48.);
+            ui.add_space(8.);
+            ui.vertical(|ui| {
+                ui.heading("Refdesk");
+                ui.label(format!("Version {}", crate::VERSION));
+            });
+        });
+        ui.add_space(8.);
+        let page = "https://github.com/abdlrhmanmoh/refdesk";
+        if ui.link("Website").on_hover_text(page).clicked() {
+            self.open_link(page.into());
+        }
+        ui.weak("Free and open source, MIT license");
     }
 
     /// What the dialog with the settings shows.
@@ -905,8 +880,8 @@ impl BoardApp {
             Command::New => (Asked::New, Pick::New),
             Command::Open => (Asked::Open, Pick::Board),
             Command::SaveAs => (Asked::SaveAs(storage()), Pick::SaveAs(self.near("refdesk"))),
-            Command::AddImages => (Asked::Add, Pick::Files),
-            Command::AddFolder => (Asked::Folder, Pick::Folder),
+            Command::AddImages => (Asked::Add(storage()), Pick::Files),
+            Command::AddFolder => (Asked::Add(storage()), Pick::Folder),
             Command::Export if !self.files.exporting() => (
                 Asked::Export(storage(), None),
                 Pick::Export(self.near("png")),
@@ -1114,7 +1089,7 @@ mod tests {
             }
         }
         // Aside, and no further than it takes.
-        let (_dir, h) = named("Hands holding a teacup", 760.);
+        let (_dir, h) = named("Hands holding a teacup", 790.);
         assert!(middle(&h) > 1.);
         let gap = h.get_by_label("Select").rect().left() - h.get_by_label("Redo").rect().right();
         assert!((NEAR..=APART).contains(&gap), "{gap}");
@@ -1167,7 +1142,12 @@ mod tests {
 
     #[test]
     fn a_dialog_keeps_its_size_so_that_its_button_can_be_clicked() {
-        for help in [Help::Shortcuts, Help::Assistants, Help::Settings] {
+        for help in [
+            Help::Shortcuts,
+            Help::Assistants,
+            Help::Settings,
+            Help::About,
+        ] {
             let (_dir, mut h) = window(1280.);
             h.state_mut().help = Some(help);
             // Measured, then drawn.
@@ -1201,7 +1181,7 @@ mod tests {
         h.run();
         assert!(shows(&h, "2 selected"));
         click(&mut h, "Eraser");
-        assert!(shows(&h, "Erase whole strokes"));
+        assert!(shows(&h, "Rub out lines"));
         click(&mut h, "Color picker");
         assert!(shows(&h, "Click to pick"));
         click(&mut h, "Pen");

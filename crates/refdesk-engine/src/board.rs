@@ -168,11 +168,17 @@ impl Board {
     pub fn index(&self, id: u64) -> Result<usize> {
         let at = self.doc.items.iter().position(|i| i.id == id);
         let at = at.ok_or(Unknown::Item(id))?;
-        ensure!(
-            !self.doc.items[at].is_unknown(),
-            "item {id} was made by a newer Refdesk. This one keeps it but cannot show or change it."
-        );
+        self.check_known(at)?;
         Ok(at)
+    }
+    fn check_known(&self, at: usize) -> Result<()> {
+        let item = &self.doc.items[at];
+        ensure!(
+            !item.is_unknown(),
+            "item {} was made by a newer Refdesk. This one keeps it but cannot show or change it.",
+            item.id
+        );
+        Ok(())
     }
     /// An item, unless it is of a kind this version does not know.
     pub fn get(&self, id: u64) -> Option<&Item> {
@@ -517,8 +523,10 @@ impl Board {
             .collect();
         let mut state = json!({
             "format": self.doc.format, "storage": if packed {"zip"} else {"directory"},
-            "project_path": self.root, "project_dir": (!packed).then_some(&self.root),
-            "images_dir": (!packed).then(|| self.root.join("images")), "image_prefix": "images/",
+            "project_path": self.root.to_string_lossy(),
+            "project_dir": (!packed).then(|| self.root.to_string_lossy()),
+            "images_dir": (!packed).then(|| self.root.join("images").to_string_lossy().into_owned()),
+            "image_prefix": "images/",
             "total": total, "offset": first,
             "items": self.doc.items.iter().filter(matches).skip(first).take(last-first).collect::<Vec<_>>(),
             "revision": self.doc.revision, "selected": self.selected(), "selection": self.selection,

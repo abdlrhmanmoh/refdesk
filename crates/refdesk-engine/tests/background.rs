@@ -159,11 +159,10 @@ fn a_read_only_board_is_not_tidied_in_the_background() {
     add_picture(&mut board, dir.path(), 1);
     let root = board.root.clone();
     drop(board);
-    // The preview is stale, so there is something to tidy.
+    // The preview is stale, so there is something to do.
     let before = fs::read(&root).unwrap();
     let mut reader = Board::open_read_only(&root).unwrap();
     reader.background_saves().unwrap();
-    reader.idle();
-    reader.flush_saves().unwrap();
+    assert!(reader.checkpoint().is_err());
     assert!(fs::read(&root).unwrap() == before);
 }

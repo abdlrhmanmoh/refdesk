@@ -108,7 +108,9 @@ fn default_board(home: &Path) -> Result<(Board, Vec<String>)> {
             ));
         }
         notices.extend(crate::left_out::dropped(&old, &home.display().to_string()));
-        archive::create(&default, &old)?;
+        notices.extend(crate::left_out::unreadable(archive::create(
+            &default, &old,
+        )?));
     }
     Ok((Board::open_locked(lock)?, notices))
 }
@@ -147,12 +149,16 @@ fn create(
     }
     releases.wait();
     match write_new(path, from) {
-        Ok(board) => Opened::Ready(Box::new(board), None),
+        Ok((board, left)) => Opened::Ready(Box::new(board), left),
         Err(why) => Opened::Failed(why),
     }
 }
 
-fn write_new(path: &Path, from: Option<(Storage, Document)>) -> Result<Board, String> {
+/// The new board, and what could not be brought along.
+fn write_new(
+    path: &Path,
+    from: Option<(Storage, Document)>,
+) -> Result<(Board, Option<String>), String> {
     let shown = path.display();
     let failed = |e: anyhow::Error| format!("Could not save to {shown}: {e:#}");
     // Taken before the file is there, so nobody else can get in between.
@@ -173,11 +179,11 @@ fn write_new(path: &Path, from: Option<(Storage, Document)>) -> Result<Board, St
         Some((storage, doc)) => Board::from_document(storage, doc),
         None => Board::open(stage.path().to_owned()).map_err(failed)?,
     };
-    archive::create(path, &source).map_err(failed)?;
+    let lost = archive::create(path, &source).map_err(failed)?;
     Board::open_locked(lock)
         .and_then(|mut board| {
             board.background_saves()?;
-            Ok(board)
+            Ok((board, crate::left_out::unreadable(lost)))
         })
         .map_err(failed)
 }
@@ -359,7 +365,8 @@ impl BoardApp {
             has_extension(p, "refdesk") || has_extension(p, "pur") || p.ends_with("board.json")
         };
         if !paths.iter().any(board) {
-            self.add(paths, true);
+            let storage = lock(&self.board).storage.clone();
+            self.add(paths, storage, true);
         } else if let [path] = &paths[..] {
             self.open(path.clone());
         } else {
@@ -531,7 +538,7 @@ impl BoardApp {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Pick,
+        Batch, Pick,
         tests::{app, board},
     };
     use super::*;
@@ -1157,6 +1164,50 @@ mod tests {
         drop_files(&mut h, &[&folder]);
         idle(&mut h);
         assert_eq!(count(&h), 5);
+    }
+
+    #[test]
+    fn files_without_a_path_are_added_and_leave_nothing_behind() {
+        let (mut h, _dir, _home) = window();
+        let mut png = std::io::Cursor::new(Vec::new());
+        let picture = image::RgbaImage::new(8, 6);
+        picture.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let read = Arc::new(Mutex::new(Vec::new()));
+        let seen = read.clone();
+        h.state_mut().importer = Arc::new(move |storage, path| {
+            lock(&seen).push(path.to_owned());
+            refdesk_engine::assets::import(storage, path, None)
+        });
+        let names = [
+            r"..\..\x.png",
+            "/etc/x.png",
+            "../..",
+            "a:b\n.png",
+            "NUL.png",
+        ];
+        let mut loose: Vec<_> = names
+            .iter()
+            .map(|name| (name.to_string(), Ok(png.get_ref().clone())))
+            .collect();
+        loose.push(("gone.png".into(), Err("it could not be read".into())));
+        let storage = lock(&h.state().board).storage.clone();
+        let batch = Batch {
+            loose,
+            ..Batch::of(Vec::new(), false)
+        };
+        h.state_mut().add_batch(batch, storage);
+        idle(&mut h);
+        assert_eq!(count(&h), 8);
+        assert!(shows(&h, "Not added: gone.png (it could not be read)"));
+        let read = std::mem::take(&mut *lock(&read));
+        let root = read[0].parent().unwrap().parent().unwrap();
+        let safe = ["x.png", "x.png", "Picture", "a_b_.png", "NUL.png"];
+        for (n, name) in safe.iter().enumerate() {
+            assert_eq!(read[n], root.join(n.to_string()).join(name));
+        }
+        assert!(!root.exists());
+        lock(&h.state().board).history(false).unwrap();
+        assert_eq!(count(&h), 3, "one step");
     }
 
     #[test]

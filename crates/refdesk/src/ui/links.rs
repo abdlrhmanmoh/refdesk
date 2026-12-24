@@ -83,7 +83,7 @@ impl BoardApp {
         self.link_hint(ctx);
     }
 
-    fn open_link(&mut self, address: Arc<str>) {
+    pub(super) fn open_link(&mut self, address: Arc<str>) {
         if !is_web(&address) {
             self.toast.show("Only web addresses can be opened.");
             return;

@@ -221,30 +221,16 @@ impl MemoryBoard {
         Ok((board, told))
     }
 
-    /// The board as a `.refdesk` file.
-    pub fn file(&self) -> Result<Vec<u8>> {
-        let doc = &self.doc;
-        let mut files = archive::files_of_board(doc);
-        archive::keep_available(&mut files, doc, |kind, key| {
-            let name = format!("{}{key}", kind.folder());
-            self.files.lock().contains_key(&name)
-        });
-        // A board is saved even when it cannot be drawn.
-        let preview = refdesk_render::preview(doc, &*self.files).unwrap_or_default();
-        let data = serde_json::to_vec(doc)?;
+    /// The board as a `.refdesk` file, and how many pictures are not in it because
+    /// they are missing.
+    pub fn file(&self) -> Result<(Vec<u8>, usize)> {
         // Grown bit by bit it would need twice the memory.
-        let room = self.files.size() + 2 * data.len() + preview.len() + 4096;
+        let room = self.files.size() + (16 << 20);
         let out = Cursor::new(Vec::with_capacity(room));
-        let out = archive::write(
-            out,
-            &*self.files,
-            doc,
-            &data,
-            &files,
-            &preview,
-            doc.revision,
-        )?;
-        Ok(out.into_inner())
+        // A board is saved even when it cannot be drawn.
+        let draw = |doc: &Document| refdesk_render::preview(doc, &*self.files).unwrap_or_default();
+        let (out, lost) = archive::create(out, &*self.files, self.doc.clone(), draw)?;
+        Ok((out.into_inner(), lost))
     }
 
     /// Whether there is something here that no file has.
@@ -475,7 +461,8 @@ mod tests {
         let mut board = MemoryBoard::new();
         board.add(vec![picture("a.png", 200)]);
         assert!(board.unsaved());
-        let bytes = board.file().unwrap();
+        let (bytes, lost) = board.file().unwrap();
+        assert_eq!(lost, 0);
         let (again, told) = MemoryBoard::open("My board.refdesk", bytes).unwrap();
         assert_eq!((again.name.as_str(), told.len()), ("My board", 0));
         assert_eq!(json(&again), json(&board));
@@ -500,7 +487,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("page.refdesk");
-        std::fs::write(&path, page.file().unwrap()).unwrap();
+        std::fs::write(&path, page.file().unwrap().0).unwrap();
         let mut desktop = Board::open(path.clone()).unwrap();
         assert_eq!((desktop.lost, desktop.newer), (0, 0));
         assert_eq!(whole(&desktop.doc), whole(&page.doc));

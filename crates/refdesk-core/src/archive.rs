@@ -27,15 +27,16 @@ pub const MIME: &[u8] = b"application/x-refdesk";
 pub const FORMAT: &str = "refdesk-zip/1";
 /// Adds `videos/`, `models/` and `posters/<id>.png`. Holds `refdesk/2` boards.
 pub const FORMAT_2: &str = "refdesk-zip/2";
+pub const CLOSED: &str = "the board's file cannot be read any more";
 pub const MAX_THUMB: u64 = 2 << 20;
 /// Largest video or model file.
 pub const MAX_MEDIA: u64 = 256 << 20;
 pub const MAX_POSTER: u64 = 16 << 20;
 pub const MAX_DOC: u64 = 128 << 20;
 /// Where an archive is read from: a file, or memory on the web, which has none.
-trait Source: Read + Seek + Send {}
+pub trait Source: Read + Seek + Send {}
 impl<T: Read + Seek + Send> Source for T {}
-type Reader = ZipArchive<Box<dyn Source>>;
+pub type Reader = ZipArchive<Box<dyn Source>>;
 
 /// A read-only snapshot. Image bytes are read on demand from the same open file,
 /// even if the editor replaces the project while a background load is running.
@@ -169,7 +170,8 @@ fn member(zip: &mut Reader, name: &str, limit: u64) -> Result<Vec<u8>> {
 
 /// Archive metadata retained by the editor for incremental saves.
 pub struct Index {
-    reader: Mutex<Reader>,
+    /// `None` when the file had to be let go of and did not come back.
+    pub reader: Mutex<Option<Reader>>,
     /// Of the file as it was opened. None when it was read from memory.
     pub metadata: Option<Metadata>,
     pub images: HashSet<String>,
@@ -201,7 +203,7 @@ impl Index {
 
     /// The same for a file that is in memory.
     pub fn read_loose(bytes: Vec<u8>) -> Result<(Self, Document, Lost)> {
-        Self::scan(Box::new(Cursor::new(bytes)), None)?.loose()
+        Self::scan(Self::reader_of(Cursor::new(bytes))?, None)?.loose()
     }
 
     fn loose(self) -> Result<(Self, Document, Lost)> {
@@ -228,14 +230,20 @@ impl Index {
         }
     }
 
+    pub fn reader(f: File) -> Result<Reader> {
+        Self::reader_of(BufReader::new(f))
+    }
+    fn reader_of(source: impl Source + 'static) -> Result<Reader> {
+        ZipArchive::new(Box::new(source) as Box<dyn Source>).context("Not a readable Refdesk ZIP")
+    }
+
     /// Check the container without deserializing a document just written by the editor.
     pub fn parse(f: File) -> Result<Self> {
         let metadata = f.metadata()?;
-        Self::scan(Box::new(BufReader::new(f)), Some(metadata))
+        Self::scan(Self::reader(f)?, Some(metadata))
     }
 
-    fn scan(source: Box<dyn Source>, metadata: Option<Metadata>) -> Result<Self> {
-        let mut zip = ZipArchive::new(source).context("Not a readable Refdesk ZIP")?;
+    fn scan(mut zip: Reader, metadata: Option<Metadata>) -> Result<Self> {
         ensure!(
             zip.len() >= 5
                 && zip.len() <= 1_000_005
@@ -334,7 +342,7 @@ impl Index {
         );
         let document = member(&mut zip, TAIL[1], MAX_DOC)?;
         Ok(Self {
-            reader: Mutex::new(zip),
+            reader: Mutex::new(Some(zip)),
             metadata,
             images,
             tail,
@@ -376,6 +384,7 @@ impl Index {
     }
 
     pub fn read(&self, name: &str, limit: u64) -> Result<Vec<u8>> {
-        member(&mut self.reader.lock().unwrap(), name, limit)
+        let mut reader = self.reader.lock().unwrap();
+        member(reader.as_mut().context(CLOSED)?, name, limit)
     }
 }

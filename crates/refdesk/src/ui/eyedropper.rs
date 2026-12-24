@@ -47,9 +47,6 @@ impl Eyedropper {
 impl BoardApp {
     /// Take in what the widget asks for, and what a worker has read for it.
     pub(super) fn eyedropper(&mut self, ctx: &egui::Context) {
-        if let Some(message) = self.widget.take_message() {
-            self.toast.show(message);
-        }
         if let Some(at) = self.widget.take_sample() {
             let board = lock(&self.board);
             self.eyedropper.next = Some(Click {

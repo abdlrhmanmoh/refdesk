@@ -3044,7 +3044,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3069,6 +3069,8 @@ dependencies = [
  "uds_windows",
  "wayland-client",
  "wayland-protocols",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
  "winit",
  "winresource",
@@ -3078,7 +3080,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk-canvas"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3094,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "crc32fast",
@@ -3107,7 +3109,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk-cutout"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "image",
@@ -3118,7 +3120,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk-engine"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3127,7 +3129,6 @@ dependencies = [
  "refdesk-core",
  "refdesk-render",
  "refdesk-text",
- "resvg",
  "rustix 1.1.7",
  "serde",
  "serde_json",
@@ -3138,7 +3139,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk-figure"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "libm",
  "refdesk-core",
@@ -3147,7 +3148,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk-mcp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3159,26 +3160,27 @@ dependencies = [
 
 [[package]]
 name = "refdesk-media"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "refdesk-model"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "refdesk-pur"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "memchr",
  "refdesk-core",
  "rusqlite",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
 name = "refdesk-render"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "fast_image_resize",
@@ -3190,7 +3192,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk-text"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "cosmic-text",
  "refdesk-core",
@@ -3202,7 +3204,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk-ui"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "egui",
@@ -3218,7 +3220,7 @@ dependencies = [
 
 [[package]]
 name = "refdesk-web"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "eframe",
@@ -4195,7 +4197,6 @@ dependencies = [
  "base64 0.23.1",
  "data-url",
  "filtra_types",
- "flate2",
  "fontdb 0.24.0",
  "harfrust 0.16.2",
  "imagesize",
@@ -5060,7 +5061,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde_json",
 ]

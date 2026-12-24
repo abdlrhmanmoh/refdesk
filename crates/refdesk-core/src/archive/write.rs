@@ -1,6 +1,6 @@
 //! Writing the container, to a file or to memory: the immutable files first and
 //! the four entries of [`TAIL`] at the end.
-use super::{FORMAT, FORMAT_2, MAX_DOC, MIME, TAIL};
+use super::{CLOSED, FORMAT, FORMAT_2, Index, MAX_DOC, MIME, TAIL};
 use crate::{
     AssetKind, Assets, Extra, Item, Shape, decode,
     document::{Document, V2},
@@ -72,23 +72,48 @@ fn put<W: Write + Seek>(w: &mut ZipWriter<W>, name: &str, data: &[u8]) -> Result
     Ok(())
 }
 
-pub fn add_files<W: Write + Seek>(
+/// A new archive with only its type in it.
+pub fn start<W: Write + Seek>(out: W) -> Result<ZipWriter<W>> {
+    let mut w = ZipWriter::new(out);
+    put(&mut w, "mimetype", MIME)?;
+    Ok(w)
+}
+
+/// Add a file, and the preview of a picture.
+pub fn add_file<W: Write + Seek>(
     w: &mut ZipWriter<W>,
     src: &dyn Assets,
-    files: &Files,
+    kind: AssetKind,
+    key: &str,
+    original: &[u8],
 ) -> Result<()> {
-    for (kind, key) in files {
-        let original = src
-            .bytes(*kind, key)
-            .with_context(|| format!("reading {key}"))?;
-        put(w, &format!("{}{key}", kind.folder()), &original)?;
-        // A picture that cannot be decoded must not stop the board from saving.
-        if *kind == AssetKind::Image
-            && let Some(t) = src
-                .thumb(key)
-                .or_else(|| thumbnail(&decode(&original).ok()?).ok())
-        {
-            put(w, &format!("thumbnails/{key}.png"), &t)?;
+    put(w, &format!("{}{key}", kind.folder()), original)?;
+    // A picture that cannot be decoded must not stop the board from saving.
+    if kind == AssetKind::Image
+        && let Some(t) = src
+            .thumb(key)
+            .or_else(|| thumbnail(&decode(original).ok()?).ok())
+    {
+        put(w, &format!("thumbnails/{key}.png"), &t)?;
+    }
+    Ok(())
+}
+
+/// Copy a file and its preview as they are stored in `old`. A damaged picture then
+/// does not stop the board from saving, and stays for whoever can repair it.
+pub fn copy_file<W: Write + Seek>(
+    w: &mut ZipWriter<W>,
+    old: &Index,
+    kind: AssetKind,
+    key: &str,
+) -> Result<()> {
+    let mut reader = old.reader.lock().unwrap();
+    let zip = reader.as_mut().context(CLOSED)?;
+    let file = format!("{}{key}", kind.folder());
+    let preview = (kind == AssetKind::Image).then(|| format!("thumbnails/{key}.png"));
+    for name in [Some(file), preview].into_iter().flatten() {
+        if let Some(n) = zip.index_for_name(&name) {
+            w.raw_copy_file(zip.by_index_raw(n)?)?;
         }
     }
     Ok(())
@@ -130,20 +155,27 @@ pub fn add_tail<W: Write + Seek>(
     put(w, TAIL[3], png)
 }
 
-/// A whole new archive holding `files`.
-pub fn write<W: Write + Seek>(
+/// A whole new archive with only the files the board uses, and `preview` of what
+/// is on it. Items whose file is missing or damaged are left out, and how many is
+/// returned.
+pub fn create<W: Write + Seek>(
     out: W,
     src: &dyn Assets,
-    doc: &Document,
-    data: &[u8],
-    files: &Files,
-    png: &[u8],
-    preview_revision: u64,
-) -> Result<W> {
-    let mut w = ZipWriter::new(out);
-    put(&mut w, "mimetype", MIME)?;
-    add_files(&mut w, src, files)?;
-    add_posters(&mut w, src, doc, &poster_ids(doc))?;
-    add_tail(&mut w, doc, data, png, preview_revision)?;
-    Ok(w.finish()?)
+    mut doc: Document,
+    preview: impl FnOnce(&Document) -> Vec<u8>,
+) -> Result<(W, usize)> {
+    let mut w = start(out)?;
+    let mut lost = HashSet::new();
+    for (kind, key) in files_of_board(&doc) {
+        match src.bytes(kind, &key) {
+            Ok(original) => add_file(&mut w, src, kind, &key, &original)?,
+            Err(_) => drop(lost.insert(key)),
+        }
+    }
+    let lost = doc.leave_out(&lost);
+    doc.format = doc.needed_format().into();
+    add_posters(&mut w, src, &doc, &poster_ids(&doc))?;
+    let data = serde_json::to_vec(&doc)?;
+    add_tail(&mut w, &doc, &data, &preview(&doc), doc.revision)?;
+    Ok((w.finish()?, lost))
 }

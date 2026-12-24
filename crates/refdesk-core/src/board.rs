@@ -169,6 +169,9 @@ pub struct Item {
     pub opacity: f64,
     #[serde(default, skip_serializing_if = "is_false")]
     pub gray: bool,
+    /// A note without its paper: only its words, in `color`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub plain: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub locked: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -215,6 +218,7 @@ impl Item {
             rot: 0.,
             opacity: 1.,
             gray: false,
+            plain: false,
             locked: false,
             hidden: false,
             group: None,

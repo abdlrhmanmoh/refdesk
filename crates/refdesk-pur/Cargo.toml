@@ -14,10 +14,12 @@ memchr = "2"
 # enough to trust with damaged files; SQLite is, and is built here from source.
 # The bundled C build does not compile for wasm32, where v2 reads fail cleanly.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "serialize", "limits", "hooks"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "limits", "hooks"] }
+tempfile.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
+rusqlite = { version = "0.44", default-features = false, features = ["serialize"] }
 
 [lints]
 workspace = true

@@ -129,6 +129,7 @@ impl Handler for Draw {
         };
         let size = (cx.weight / cx.source.view().zoom).clamp(0.05, 1000.);
         let mut item = Item::new(0, shape, [p.world[0], p.world[1], 0., 0.], cx.color, size);
+        item.opacity = cx.opacity;
         item.rebound();
         self.drawing = Some(Drawing {
             tool: cx.tool,

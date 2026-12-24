@@ -34,6 +34,8 @@ struct Fields {
     #[serde(default)]
     gray: bool,
     #[serde(default)]
+    plain: bool,
+    #[serde(default)]
     locked: bool,
     #[serde(default)]
     hidden: bool,
@@ -87,7 +89,7 @@ fn fields_of(kind: &str) -> Option<&'static [&'static str]> {
             "asset", "name", "camera", "light", "look", "figure", "pose", "ink", "clip", "time",
             "shadow",
         ],
-        "note" => &["text", "min_height"],
+        "note" => &["text", "min_height", "plain"],
         "stroke" => &["points", "pressure"],
         "arrow" => &["points"],
         "rect" => &[],
@@ -132,7 +134,7 @@ impl Fields {
                     || self.clip.is_some()
                     || self.time.is_some()
                     || self.shadow.is_some())
-            || !note && (self.text.is_some() || self.min_height.is_some())
+            || !note && (self.text.is_some() || self.min_height.is_some() || self.plain)
             || !(stroke || matches!(self.kind, Kind::Arrow)) && self.points.is_some()
             || !stroke && !self.pressure.is_empty()
     }
@@ -196,6 +198,7 @@ impl Fields {
             rot: f.rot,
             opacity: f.opacity,
             gray: f.gray,
+            plain: f.plain,
             locked: f.locked,
             hidden: f.hidden,
             group: f.group,
@@ -260,7 +263,7 @@ mod tests {
             "camera": {"yaw": 1.0}, "light": {"yaw": 1.0}, "look": "clay", "figure": "man",
             "pose": {"joints": {"a": [1.0, 2.0, 3.0]}}, "clip": 1, "time": 1.0, "shadow": false,
             "ink": [{"color": "#ff855e", "size": 0.1, "at": [0.0, 0.0, 0.0, 0.0]}],
-            "text": "t", "min_height": 5.0, "points": [[0.0, 0.0], [1.0, 1.0]], "pressure": [1.0, 1.0]});
+            "text": "t", "min_height": 5.0, "plain": true, "points": [[0.0, 0.0], [1.0, 1.0]], "pressure": [1.0, 1.0]});
         let all = all.as_object().unwrap();
         for kind in KINDS {
             let mut raw = all.clone();

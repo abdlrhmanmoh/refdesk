@@ -85,21 +85,27 @@ jobs:
           path: dist
       - run: python packaging/windows/smoke.py (Get-Item dist/*-${{ matrix.file }}).FullName
 
-  draft:
+  release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build, linux, windows]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: Refdesk
-      - name: Prepare a draft release for review
+          path: dist
+      - name: Publish the version with what CHANGELOG.md says of it
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          awk -v v="## ${GITHUB_REF_NAME#v}" '$0 ~ /^## / {on = index($0, v) == 1; next} on' CHANGELOG.md > notes.md
+          grep -q . notes.md
+          cd dist
           sha256sum -c *.sha256
           cat *.sha256 > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --generate-notes *.AppImage *.deb *.rpm *.zip *.exe SHA256SUMS
+          # A test version, until Refdesk is announced.
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
+            --notes-file ../notes.md *.AppImage *.deb *.rpm *.zip *.exe SHA256SUMS

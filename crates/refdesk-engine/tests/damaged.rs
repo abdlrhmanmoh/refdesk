@@ -53,9 +53,8 @@ fn copied_before_the_first_save(pack: bool, background: bool) {
     assert_eq!(board.lost, 1);
     if background {
         board.background_saves().unwrap();
-        // Tidying up is not a save and must not touch the damaged file.
-        board.idle();
-        board.flush_saves().unwrap();
+        // Leaving it is no reason to touch the damaged file.
+        assert!(!board.holds_unused());
     }
     assert!(board.rescue_copy().is_none());
     assert!(fs::read(&file).unwrap() == original);

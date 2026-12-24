@@ -32,6 +32,7 @@ pub(super) enum Icon {
     Find,
     Help,
     Menu,
+    Paper,
     /// Below something that opens a menu.
     Open,
 }
@@ -66,6 +67,7 @@ impl Icon {
             Self::Find => lucide!("search"),
             Self::Help => lucide!("keyboard"),
             Self::Menu => lucide!("menu"),
+            Self::Paper => lucide!("paint-bucket"),
             Self::Open => lucide!("chevron-down"),
         }
     }
@@ -98,7 +100,35 @@ impl Icon {
     }
 }
 
+/// The program's own icon, `side` points large, in its colors.
+pub(super) fn logo(ui: &mut Ui, side: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::empty());
+    let pixels = (side * ui.pixels_per_point()).round() as u32;
+    let id = Id::unique(("logo", pixels));
+    let kept = ui.data(|d| d.get_temp(id));
+    let texture: TextureHandle = kept.unwrap_or_else(|| {
+        let svg = include_bytes!("../../../../assets/io.refdesk.Refdesk.svg");
+        let image = colored(svg, pixels);
+        let options = egui::TextureOptions::LINEAR;
+        let texture = ui.ctx().load_texture("logo", image, options);
+        ui.data_mut(|d| d.insert_temp(id, texture.clone()));
+        texture
+    });
+    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1., 1.));
+    ui.painter()
+        .image(texture.id(), rect, whole, Color32::WHITE);
+}
+
 fn draw(svg: &[u8], side: u32) -> egui::ColorImage {
+    let image = colored(svg, side);
+    let white = |p: &Color32| Color32::from_white_alpha(p.a());
+    egui::ColorImage::new(
+        image.resolution(),
+        image.pixels().iter().map(white).collect(),
+    )
+}
+
+fn colored(svg: &[u8], side: u32) -> egui::ColorImage {
     use resvg::{tiny_skia, usvg};
     let tree = usvg::Tree::from_data(svg, &usvg::Options::default(), &usvg::Resolvers::default());
     let mut pixels = tiny_skia::Pixmap::new(side, side);
@@ -108,7 +138,8 @@ fn draw(svg: &[u8], side: u32) -> egui::ColorImage {
         resvg::render(tree, scale, &mut pixels.as_mut());
     }
     let pixels = pixels.iter().flat_map(|p| p.pixels());
-    let pixels = pixels.map(|p| Color32::from_white_alpha(p.alpha()));
+    let pixels =
+        pixels.map(|p| Color32::from_rgba_premultiplied(p.red(), p.green(), p.blue(), p.alpha()));
     egui::ColorImage::new([side as usize; 2], pixels.collect())
 }
 
@@ -221,7 +252,7 @@ pub(super) fn swatch(ui: &mut Ui, color: &str, name: &str, chosen: bool) -> Resp
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 23] = [
+    const ALL: [Icon; 24] = [
         Icon::Tool(Tool::Select),
         Icon::Tool(Tool::Hand),
         Icon::Tool(Tool::Pen),
@@ -241,6 +272,7 @@ mod tests {
         Icon::Fit,
         Icon::Grid,
         Icon::Gray,
+        Icon::Paper,
         Icon::Find,
         Icon::Help,
         Icon::Menu,

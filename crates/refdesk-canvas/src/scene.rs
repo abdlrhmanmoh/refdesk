@@ -110,6 +110,7 @@ impl Encoder<'_> {
                     min_height.map(f64::to_bits),
                     [w, h, item.size].map(f64::to_bits),
                     &item.color,
+                    item.plain,
                 );
                 let source = self
                     .store

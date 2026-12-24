@@ -2,11 +2,12 @@
 //! their own, which wake the window when they are done.
 
 use super::{files, lock, pages::Reading};
-use crate::{convert::LeftOut, dialog, host::Wake, pdf};
+use crate::{convert::LeftOut, dialog, host::Wake, left_out, pdf};
 use anyhow::Result;
 use refdesk_core::{Item, Pt, Shape, document::Document};
 use refdesk_engine::{archive, archive::Storage, assets, board::Board, platform};
 use std::{
+    fs,
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
@@ -18,6 +19,7 @@ use std::{
     },
     task::{Context, Poll, Waker},
     thread,
+    time::{Duration, Instant},
 };
 
 /// The answer of a thread that is at work.
@@ -267,6 +269,75 @@ pub fn open(path: &Path, current: &Path, releases: &Releases, opener: &Opener) -
     }
 }
 
+/// Files that came without a path, as from a browser: what each is called, and
+/// what is in it or why that is not known.
+pub type Loose = Vec<(String, Result<Vec<u8>, String>)>;
+
+/// Files that are added together, as one undo step.
+pub struct Batch {
+    pub paths: Vec<PathBuf>,
+    /// Whether `paths` were dropped, and may be a board to open.
+    pub dropped: bool,
+    pub loose: Loose,
+}
+
+impl Batch {
+    pub fn of(paths: Vec<PathBuf>, dropped: bool) -> Self {
+        Self {
+            paths,
+            dropped,
+            loose: Loose::new(),
+        }
+    }
+    pub fn len(&self) -> usize {
+        self.paths.len() + self.loose.len()
+    }
+}
+
+/// What is left of a name that a stranger chose: one that stays in the folder it
+/// is put in.
+fn safe_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let odd = |c: char| c.is_control() || "<>:\"|?*".contains(c);
+    let safe = last.replace(odd, "_");
+    match safe.trim_end_matches(['.', ' ']) {
+        "" => "Picture".into(),
+        safe => safe.into(),
+    }
+}
+
+/// Give each of `loose` a path, in a folder that is gone when this is dropped.
+fn lay_out(loose: Loose, found: &mut files::Found) -> Option<tempfile::TempDir> {
+    if loose.is_empty() {
+        return None;
+    }
+    let folder = match tempfile::tempdir() {
+        Ok(folder) => folder,
+        Err(e) => {
+            found.failed.push(format!("the files ({e})"));
+            return None;
+        }
+    };
+    // On Windows a path in this form takes every name as it is, also `NUL.png`.
+    let root = folder.path().canonicalize();
+    let root = root.unwrap_or_else(|_| folder.path().to_owned());
+    for (n, (name, bytes)) in loose.into_iter().enumerate() {
+        let name = safe_name(&name);
+        // Two may have the same name.
+        let path = root.join(n.to_string()).join(&name);
+        let written = bytes.and_then(|bytes| {
+            fs::create_dir(root.join(n.to_string()))
+                .and_then(|()| fs::write(&path, bytes))
+                .map_err(|e| e.to_string())
+        });
+        match written {
+            Ok(()) => found.files.push((path, None)),
+            Err(why) => found.failed.push(format!("{name} ({why})")),
+        }
+    }
+    Some(folder)
+}
+
 /// What a batch of files came to.
 #[derive(Default)]
 pub struct Added {
@@ -292,20 +363,28 @@ pub struct Adding {
     /// Where on the board they go.
     pub at: Pt,
     pub task: Task<Added>,
-    /// Read, and waiting for a drag to end.
-    pub ready: Option<Added>,
+    /// When they were no longer wanted.
+    stopped: Option<Instant>,
 }
+
+/// How long to wait for a thread that was told to stop and may have to take back
+/// files. One that hangs in a file does not hear it.
+pub const STOPS: Duration = Duration::from_millis(500);
 
 impl Adding {
     pub fn start(
         wake: &Arc<Wake>,
         importer: Importer,
         storage: Storage,
-        paths: Vec<PathBuf>,
+        batch: Batch,
         at: Pt,
-        dropped: bool,
     ) -> Self {
-        let total = Arc::new(AtomicUsize::new(paths.len()));
+        let total = Arc::new(AtomicUsize::new(batch.len()));
+        let Batch {
+            paths,
+            dropped,
+            loose,
+        } = batch;
         let found_total = total.clone();
         let done = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
@@ -327,7 +406,8 @@ impl Adding {
                 found_total.store(0, Ordering::SeqCst);
                 progress.now();
             }
-            let found = files::find(&paths, &unwanted);
+            let mut found = files::find(&paths, &unwanted);
+            let _folder = lay_out(loose, &mut found);
             (added.failed, added.folder) = (found.failed, found.folder);
             found_total.store(found.files.len(), Ordering::SeqCst);
             progress.now();
@@ -382,14 +462,20 @@ impl Adding {
             storage,
             at,
             task,
-            ready: None,
+            stopped: None,
         }
     }
 
     /// Read no further, and add nothing of it.
-    pub fn stop(&self) {
+    pub fn stop(&mut self) {
+        self.stopped.get_or_insert_with(Instant::now);
         self.cancel.store(true, Ordering::SeqCst);
         self.pdf.dismiss();
+    }
+
+    /// It was told to stop and does not come back.
+    pub fn hangs(&self) -> bool {
+        self.stopped.is_some_and(|since| since.elapsed() >= STOPS)
     }
 
     /// Such as "Adding 3 of 12".
@@ -407,8 +493,13 @@ impl Adding {
     }
 }
 
-/// Write the board as it was to a new `.refdesk` file and return its path.
-pub fn save_copy(storage: Storage, doc: Document, mut path: PathBuf) -> Result<PathBuf, String> {
+/// Write the board as it was to a new `.refdesk` file. Returns its path, and what
+/// could not be brought along.
+pub fn save_copy(
+    storage: Storage,
+    doc: Document,
+    mut path: PathBuf,
+) -> Result<(PathBuf, Option<String>), String> {
     if !path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("refdesk"))
@@ -421,7 +512,7 @@ pub fn save_copy(storage: Storage, doc: Document, mut path: PathBuf) -> Result<P
             "{shown} already exists. Refdesk never overwrites a file: choose another name."
         ));
     }
-    archive::create(&path, &Board::from_document(storage, doc))
+    let lost = archive::create(&path, &Board::from_document(storage, doc))
         .map_err(|e| format!("Could not save a copy to {shown}: {e:#}"))?;
-    Ok(path)
+    Ok((path, left_out::unreadable(lost)))
 }

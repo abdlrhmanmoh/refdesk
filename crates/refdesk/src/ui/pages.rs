@@ -175,9 +175,8 @@ impl BoardApp {
 
     /// Whether Escape would stop the pages that are on their way.
     pub(super) fn escape_stops_pages(&self) -> bool {
-        let reading = |a: &super::Adding| {
-            a.pdf.progress().is_some() && !a.cancel.load(Ordering::SeqCst) && a.ready.is_none()
-        };
+        let reading =
+            |a: &super::Adding| a.pdf.progress().is_some() && !a.cancel.load(Ordering::SeqCst);
         self.adding.as_ref().is_some_and(reading)
             && !self.hidden
             && !self.leaving()
@@ -188,9 +187,8 @@ impl BoardApp {
     /// Escape, before the board takes it.
     pub(super) fn stop_pages(&mut self, ctx: &egui::Context) {
         if self.escape_stops_pages()
-            && !egui::Popup::is_any_open(ctx)
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-            && let Some(adding) = &self.adding
+            && let Some(adding) = &mut self.adding
         {
             adding.stop();
             self.toast.show("Stopped. Nothing was added");

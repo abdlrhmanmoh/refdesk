@@ -501,13 +501,11 @@ fn a_batch_waits_for_a_drag_to_end() {
     w.drop_files(files);
     lock(&w.h.state().board).begin();
     drop(go);
-    w.until("the file to be read", |w| {
-        w.h.state()
-            .adding
-            .as_ref()
-            .is_some_and(|a| a.ready.is_some())
-    });
-    w.step();
+    w.until("the file to be read", |w| w.stored() == 1);
+    for _ in 0..20 {
+        w.step();
+        thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(w.items(), 3);
     lock(&w.h.state().board).cancel();
     w.idle();
@@ -546,6 +544,27 @@ fn closing_waits_for_files_on_the_way_or_leaves_them_out() {
     drop(go);
     w.until("the close", Open::told_to_close);
     assert_eq!((w.items(), w.stored()), (3, 0));
+}
+
+/// As a file on a network drive that does not answer.
+#[test]
+fn a_file_that_is_never_read_does_not_keep_the_window_open() {
+    let mut w = Open::new();
+    let (_go, never) = mpsc::channel::<()>();
+    let never = Mutex::new(never);
+    let (begun, begins) = mpsc::channel();
+    w.h.state_mut().importer = Arc::new(move |_, _| {
+        begun.send(()).unwrap();
+        let _ = lock(&never).recv();
+        anyhow::bail!("let go of when the test is over")
+    });
+    let files = w.files(&["a.png", "b.png"]);
+    w.drop_files(files);
+    begins.recv_timeout(PATIENCE).unwrap();
+    w.ask_to_close();
+    w.click("Don’t add them");
+    w.until("the close", Open::told_to_close);
+    assert_eq!((w.items(), w.on_disk()), (3, 3));
 }
 
 #[test]
@@ -897,4 +916,307 @@ fn leaving_ends_the_pause_also_for_what_arrives_meanwhile() {
     w.h.state_mut().save_as(storage, path.clone());
     w.until("the new name", |w| w.root().ends_with("copy.refdesk"));
     assert_eq!(w.items(), 1);
+}
+
+#[test]
+fn files_dropped_during_a_slideshow_are_added() {
+    let mut w = Open::new();
+    let files = w.files(&["a.png"]);
+    w.drop_files(files);
+    w.idle();
+    w.h.state_mut().ask_slideshow();
+    w.click("Start");
+    assert!(w.shows("1 / 1"));
+    let files = w.files(&["b.png"]);
+    w.drop_files(files);
+    w.idle();
+    assert_eq!(w.items(), 5);
+    assert!(w.shows("1 / 1"), "it goes on");
+}
+
+fn picture() -> clipboard::Found {
+    clipboard::Found::Picture(egui::ColorImage::filled([4, 2], egui::Color32::RED))
+}
+
+impl Open {
+    /// Ctrl+V of what `find` gives once the sender is used.
+    fn paste_held(&mut self, find: fn() -> clipboard::Found) -> mpsc::Sender<()> {
+        let (go, held) = gate();
+        self.h.state_mut().look_in_clipboard = Arc::new(move || {
+            held();
+            find()
+        });
+        self.h.event(egui::Event::Paste("x".into()));
+        self.step();
+        go
+    }
+
+    fn mouse(&mut self, pos: egui::Pos2, pressed: bool) {
+        self.h.hover_at(pos);
+        self.h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        self.step();
+    }
+}
+
+#[test]
+fn a_paste_waits_for_a_stroke_to_end() {
+    let mut w = Open::new();
+    let go = w.paste_held(picture);
+    w.press(egui::Key::P);
+    let from = w.h.state().widget.rect().center();
+    w.mouse(from, true);
+    w.h.hover_at(from + egui::vec2(40., 30.));
+    drop(go);
+    for _ in 0..50 {
+        w.step();
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(w.h.state().widget.busy(), "still drawing");
+    assert_eq!(w.items(), 3);
+    w.mouse(from + egui::vec2(60., 60.), false);
+    w.until("the picture", |w| !w.h.state().clipboard.busy());
+    assert_eq!(w.items(), 5);
+    assert_eq!(w.h.state().widget.tools.tool(), Tool::Pen);
+
+    // It comes at once also after a drag that changes nothing.
+    w.press(egui::Key::V);
+    let empty = from + egui::vec2(-200., -200.);
+    let go = w.paste_held(picture);
+    w.settled();
+    w.mouse(empty, true);
+    drop(go);
+    w.until("the picture is read", |w| w.stored() == 2);
+    thread::sleep(Duration::from_millis(100));
+    w.h.run();
+    w.mouse(empty + egui::vec2(20., 20.), false);
+    assert!(w.h.ctx.has_requested_repaint());
+    w.step();
+    assert_eq!(w.items(), 6);
+}
+
+#[test]
+fn closing_waits_for_a_paste_or_leaves_it_out() {
+    let mut w = Open::new();
+    let go = w.paste_held(picture);
+    w.ask_to_close();
+    assert!(w.held_open());
+    w.step();
+    assert!(w.shows("Pasting before closing…"));
+    drop(go);
+    w.until("the close", Open::told_to_close);
+    assert_eq!(w.on_disk(), 4);
+
+    // Another program may never hand over what it has.
+    let mut w = Open::new();
+    let go = w.paste_held(picture);
+    w.ask_to_close();
+    w.click("Don’t add them");
+    w.until("the close", Open::told_to_close);
+    assert_eq!(w.items(), 3);
+    drop(go);
+}
+
+#[test]
+fn files_pasted_before_closing_are_added() {
+    let mut w = Open::new();
+    let file = w.files(&["a.png"]).remove(0);
+    let (go, held) = gate();
+    w.h.state_mut().look_in_clipboard = Arc::new(move || {
+        held();
+        clipboard::Found::Files(vec![file.clone()])
+    });
+    w.h.event(egui::Event::Paste("a.png".into()));
+    w.step();
+    w.ask_to_close();
+    drop(go);
+    w.until("the close", Open::told_to_close);
+    assert_eq!(w.on_disk(), 4);
+}
+
+#[test]
+fn a_paste_that_fails_while_closing_keeps_the_window() {
+    let mut w = Open::new();
+    let go = w.paste_held(|| {
+        clipboard::Found::Picture(egui::ColorImage::filled([0, 0], egui::Color32::RED))
+    });
+    w.ask_to_close();
+    assert!(w.held_open());
+    drop(go);
+    w.until("the paste", |w| !w.h.state().clipboard.busy());
+    for _ in 0..5 {
+        w.step();
+    }
+    assert!(!w.told_to_close());
+    assert!(w.h.state().error.is_some());
+}
+
+#[test]
+fn a_paste_does_not_go_to_another_board() {
+    let mut w = Open::new();
+    let next = other();
+    let go = w.paste_held(picture);
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the other board", |w| w.items() == 0);
+    drop(go);
+    w.until("the paste", |w| !w.h.state().clipboard.busy());
+    w.step();
+    assert_eq!(w.items(), 0);
+    assert!(w.shows("What you pasted was not added: another board was opened"));
+}
+
+#[test]
+fn files_chosen_for_a_board_do_not_go_to_another() {
+    let mut w = Open::new();
+    let next = other();
+    let file = w.files(&["a.png"]).remove(0);
+    let (go, wait) = mpsc::channel::<()>();
+    let mut held = Some((wait, file));
+    w.h.state_mut().pick = Box::new(move |_| {
+        let (wait, file) = held.take().unwrap();
+        Box::pin(async move {
+            let _ = wait.recv_timeout(PATIENCE);
+            vec![file]
+        })
+    });
+    w.click("Add images…");
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the other board", |w| w.items() == 0);
+    drop(go);
+    w.until("the choice", |w| w.h.state().dialog.is_none());
+    w.idle();
+    w.step();
+    assert_eq!(w.items(), 0);
+    assert!(w.shows("1 file was not added: another board was opened"));
+}
+
+#[test]
+fn a_copy_that_could_not_be_saved_after_another_board_was_opened_is_told() {
+    let mut w = Open::new();
+    let next = other();
+    let storage = lock(&w.h.state().board).storage.clone();
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the other board", |w| w.items() == 0);
+    // The dialog was still up.
+    let path = w.dir.path().join("copy.refdesk");
+    w.choose_file(path.clone());
+    let pick = Pick::Copy {
+        folder: w.dir.path().to_owned(),
+        name: "copy.refdesk".into(),
+    };
+    w.h.state_mut().ask_for(Asked::Copy(storage), pick);
+    w.until("the choice", |w| w.h.state().dialog.is_none());
+    w.step();
+    assert!(!path.exists());
+    assert!(w.shows("The copy was not saved: another board was opened"));
+}
+
+/// How many pictures the packed board at `root` holds, and in how many bytes.
+fn pictures_in(root: &Path) -> (usize, u64) {
+    let index = refdesk_core::archive::Index::open(root).unwrap().0;
+    (index.images.len(), fs::metadata(root).unwrap().len())
+}
+
+#[test]
+fn a_deleted_picture_is_out_of_the_file_once_the_board_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Study.refdesk");
+    let board = crate::open_or_create(&root).unwrap();
+    let mut w = Open::of(board, dir);
+    let files = w.files(&["a.png", "b.png"]);
+    w.drop_files(files);
+    w.idle();
+    assert_eq!(pictures_in(&root).0, 2);
+    w.delete(1);
+    w.settled();
+    lock(&w.h.state().board).history(false).unwrap();
+    assert_eq!(w.items(), 2, "it can be brought back");
+    w.settled();
+    w.delete(1);
+    // Changed their mind about closing: it still can.
+    w.ask_to_close();
+    w.h.state_mut().stay();
+    w.settled();
+    lock(&w.h.state().board).history(false).unwrap();
+    w.settled();
+    assert_eq!((w.items(), pictures_in(&root).0), (2, 2));
+    let storage = lock(&w.h.state().board).storage.clone();
+    let items = lock(&w.h.state().board).doc.items.clone();
+    for (kind, key) in items.iter().filter_map(Item::asset) {
+        storage.bytes(kind, key).unwrap();
+    }
+    w.delete(1);
+    w.ask_to_close();
+    w.until("the close", Open::told_to_close);
+    assert_eq!(pictures_in(&root).0, 1);
+}
+
+/// As after a crash, or from a version that never took any out.
+#[test]
+fn closing_takes_out_what_an_earlier_session_left_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Study.refdesk");
+    let board = crate::open_or_create(&root).unwrap();
+    let mut w = Open::of(board, dir);
+    let files = w.files(&["a.png", "b.png"]);
+    w.drop_files(files);
+    w.idle();
+    w.delete(1);
+    w.settled();
+    // The window is killed here.
+    let killed = w.dir.path().join("Killed.refdesk");
+    fs::copy(&root, &killed).unwrap();
+    assert_eq!(pictures_in(&killed).0, 2);
+
+    let mut w = Open::of(Board::open(killed.clone()).unwrap(), w.dir);
+    w.ask_to_close();
+    w.until("the close", |w| w.told_to_close() || !w.held_open());
+    assert_eq!(pictures_in(&killed).0, 1);
+    // And then there is nothing to do for the next one.
+    let before = fs::metadata(&killed).unwrap().modified().unwrap();
+    let Open { h, dir, .. } = w;
+    drop(h);
+    let mut w = Open::of(Board::open(killed.clone()).unwrap(), dir);
+    w.ask_to_close();
+    assert!(!w.held_open());
+    assert_eq!(fs::metadata(&killed).unwrap().modified().unwrap(), before);
+}
+
+#[test]
+fn a_lost_picture_is_told_when_the_board_is_saved_under_another_name() {
+    let mut w = Open::new();
+    let files = w.files(&["a.png", "b.png", "c.png"]);
+    w.drop_files(files);
+    w.idle();
+    let images = w.dir.path().join("images");
+    let mut stored = fs::read_dir(images).unwrap();
+    fs::remove_file(stored.next().unwrap().unwrap().path()).unwrap();
+
+    // Nothing else is left when the board itself cannot be saved.
+    let put_back = w.change_outside();
+    w.delete(1);
+    w.until("the failure", |w| w.shows("Not saved:"));
+    let copy = w.dir.path().join("rescued.refdesk");
+    w.choose_file(copy.clone());
+    w.click("Save a copy…");
+    w.until("the copy", |w| w.shows("A copy with these changes is at"));
+    assert!(w.shows("1 picture could not be saved: its file is missing or damaged."));
+    let copy = Board::open_read_only(&copy).unwrap();
+    assert_eq!((copy.lost, copy.doc.items.len()), (0, 4));
+    put_back();
+    w.click("Try again");
+    w.until("the success", |w| !w.shows("Not saved:"));
+
+    fs::remove_file(stored.next().unwrap().unwrap().path()).unwrap();
+    let storage = lock(&w.h.state().board).storage.clone();
+    let path = w.dir.path().join("other.refdesk");
+    w.h.state_mut().save_as(storage, path);
+    w.until("the new name", |w| w.root().ends_with("other.refdesk"));
+    w.step();
+    assert!(w.shows("2 pictures could not be saved: their files are missing or damaged."));
+    assert_eq!(w.items(), 3);
 }

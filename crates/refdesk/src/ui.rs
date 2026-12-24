@@ -9,7 +9,8 @@
 //! - A board is left, to close or to open another, only once it is on disk or
 //!   the person says to leave it anyway. AI edits are refused meanwhile.
 //! - Files being added go to the board they were dropped or chosen for, all of
-//!   one batch as one undo step, and nowhere if another board is opened.
+//!   one batch as one undo step, and nowhere if another board is opened. So does
+//!   what is pasted (`landing`).
 
 use crate::company::Company;
 use crate::gate::Gate;
@@ -38,6 +39,8 @@ mod clipboard;
 mod comments;
 #[cfg(test)]
 mod crop_pick;
+#[cfg(windows)]
+mod drops;
 mod eyedropper;
 mod files;
 #[cfg(test)]
@@ -55,6 +58,7 @@ mod navigator;
 mod notes;
 mod pages;
 mod pin;
+mod props;
 mod question;
 mod slideshow;
 #[cfg(test)]
@@ -65,7 +69,7 @@ mod windows;
 
 pub use files::{last_board, remember, startup};
 #[cfg(test)]
-pub use toolbar::INKS;
+pub use props::INKS;
 
 use actions::Action;
 use assistants::Ask;
@@ -73,7 +77,9 @@ use clipboard::Clipboard;
 use comments::Comments;
 use eyedropper::Eyedropper;
 use files::Files;
-use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Releases, Task, block_on};
+use jobs::{
+    Added, Adding, Batch, Importer, Opened, Opener, Pick, Picking, Releases, Task, block_on,
+};
 use links::Links;
 use menu::Menu;
 use navigator::Navigator;
@@ -167,8 +173,9 @@ pub struct BoardApp {
     failed: Option<String>,
     /// Revision and view as they are on disk since the board was opened.
     opened_as: (u64, [f64; 3]),
-    /// The last copy asked for: where it is and of which revision, or why not.
-    copy: Option<Result<(PathBuf, u64), String>>,
+    /// The last copy asked for: what to say of it and of which revision it is, or
+    /// why there is none.
+    copy: Option<Result<(String, u64), String>>,
     notices: Vec<Notice>,
     /// A dialog that is up.
     dialog: Option<(Asked, Task<Vec<PathBuf>>)>,
@@ -180,9 +187,11 @@ pub struct BoardApp {
     hidden: bool,
     adding: Option<Adding>,
     /// Files waiting for the ones before them, each batch with its board and
-    /// place, and whether it was dropped.
-    queued: VecDeque<(Vec<PathBuf>, Storage, Pt, bool)>,
-    copying: Option<(u64, Task<Result<PathBuf, String>>)>,
+    /// place.
+    queued: VecDeque<(Batch, Storage, Pt)>,
+    #[cfg(windows)]
+    drops: drops::Drops,
+    copying: Option<(u64, Task<Result<(PathBuf, Option<String>), String>>)>,
     /// Copied items and pasted pictures, through the system clipboard.
     clipboard: Clipboard,
     look_in_clipboard: clipboard::Look,
@@ -199,6 +208,8 @@ pub struct BoardApp {
     /// The list of shortcuts or other help, while it is up.
     help: Option<Help>,
     slideshow: Slideshow,
+    /// A property of the selection is being dragged to another value.
+    changing: bool,
     look: Look,
     /// The look that is in the settings, or being written there.
     kept: Look,
@@ -226,11 +237,11 @@ pub struct BoardApp {
 /// What a dialog was opened for.
 enum Asked {
     Open,
-    Add,
+    /// Files or a folder, for the board with these files.
+    Add(Storage),
     /// A copy of the board with these files.
     Copy(Storage),
     New,
-    Folder,
     /// The board with these files under a new name, or as a picture: all of it
     /// or only these items.
     SaveAs(Storage),
@@ -280,6 +291,26 @@ impl Notice {
             ),
         }
     }
+}
+
+/// When something made by a worker goes on the board it was made for.
+#[derive(Clone, Copy, PartialEq)]
+enum Landing {
+    Now,
+    Later,
+    /// Another board is on screen.
+    Never,
+}
+
+/// Whom the keys of a frame are for.
+#[derive(Clone, Copy, PartialEq)]
+enum KeyOwner {
+    /// Text being typed or a dialog, which have all of them.
+    Text,
+    /// A menu, or a button reached by keyboard. It has Escape, Enter and Tab;
+    /// the others still act on the board.
+    Control,
+    Board,
 }
 
 /// Leaving the board on screen, which first has to be on disk.
@@ -356,6 +387,7 @@ impl BoardApp {
     /// With AI assistants switched on, as most tests want it.
     #[cfg(test)]
     fn with_socket(board: Board, socket: &Path) -> Self {
+        assets::draw_svgs_with(crate::svg::to_png);
         Self::build(board, socket.to_owned(), true)
     }
 
@@ -402,6 +434,8 @@ impl BoardApp {
             assets,
             error,
             window,
+            #[cfg(windows)]
+            drops: drops::Drops::new(wake.clone()),
             wake,
             refuse,
             pick: Box::new(jobs::system_dialog),
@@ -436,6 +470,7 @@ impl BoardApp {
             navigator: None,
             help: None,
             slideshow: Slideshow::default(),
+            changing: false,
             look: Look::default(),
             kept: Look::default(),
             keeping: None,
@@ -480,7 +515,7 @@ impl BoardApp {
         };
         match asked {
             Asked::Open => self.open(first),
-            Asked::Add | Asked::Folder => self.add(files, false),
+            Asked::Add(storage) => self.add(files, storage, false),
             Asked::Copy(storage) => self.write_copy(storage, first),
             Asked::New => self.new_board(first),
             Asked::SaveAs(storage) => self.save_as(storage, first),
@@ -521,15 +556,21 @@ impl BoardApp {
         }
     }
 
-    /// Read `paths` for the board on screen, after any being read already.
-    fn add(&mut self, paths: Vec<PathBuf>, dropped: bool) {
-        if paths.is_empty() || matches!(self.leaving, Some(Leaving::Close)) || self.may_close {
+    /// Read `paths` for the board with these files, after any being read already.
+    fn add(&mut self, paths: Vec<PathBuf>, storage: Storage, dropped: bool) {
+        self.add_batch(Batch::of(paths, dropped), storage);
+    }
+
+    fn add_batch(&mut self, batch: Batch, storage: Storage) {
+        if batch.len() == 0 || matches!(self.leaving, Some(Leaving::Close)) || self.may_close {
             return;
         }
-        let board = lock(&self.board);
-        let (storage, at) = (board.storage.clone(), board.doc.view.center);
-        drop(board);
-        self.queued.push_back((paths, storage, at, dropped));
+        let at = lock(&self.board).doc.view.center;
+        self.queue(batch, storage, at);
+    }
+
+    fn queue(&mut self, batch: Batch, storage: Storage, at: Pt) {
+        self.queued.push_back((batch, storage, at));
         self.add_next();
         // The line that says so is drawn above where this was asked.
         self.wake.now();
@@ -537,16 +578,14 @@ impl BoardApp {
 
     fn add_next(&mut self) {
         while self.adding.is_none() {
-            let Some((paths, storage, at, dropped)) = self.queued.pop_front() else {
+            let Some((batch, storage, at)) = self.queued.pop_front() else {
                 return;
             };
             if same_storage(&lock(&self.board).storage, &storage) {
                 let importer = self.importer.clone();
-                self.adding = Some(Adding::start(
-                    &self.wake, importer, storage, paths, at, dropped,
-                ));
+                self.adding = Some(Adding::start(&self.wake, importer, storage, batch, at));
             } else {
-                self.other_board(paths.len());
+                self.other_board(batch.len());
             }
         }
     }
@@ -562,37 +601,43 @@ impl BoardApp {
         )));
     }
 
-    /// Put what has been read on the board, as one undo step.
-    fn poll_adding(&mut self) {
-        let Some(adding) = &mut self.adding else {
-            return;
-        };
-        if adding.ready.is_none() {
-            let Some(done) = adding.task.poll() else {
-                return;
-            };
-            adding.ready = Some(done.unwrap_or_else(|| Added {
-                failed: vec!["the files (reading them failed unexpectedly)".into()],
-                ..Added::default()
-            }));
-        }
+    /// Whether something that a worker made for the board with these files can be
+    /// put there.
+    fn landing(&self, storage: &Storage) -> Landing {
         let board = lock(&self.board);
-        let here = same_storage(&board.storage, &adding.storage);
-        let wanted = !adding.cancel.load(Ordering::SeqCst);
         // Not into the middle of a drag, nor into a board that is being written
         // under a new name.
         let writing = matches!(self.leaving, Some(Leaving::SaveAs { .. }));
-        if here && wanted && (board.is_live() || self.widget.busy() || writing) {
+        if !same_storage(&board.storage, storage) {
+            Landing::Never
+        } else if board.is_live() || self.widget.busy() || writing {
+            Landing::Later
+        } else {
+            Landing::Now
+        }
+    }
+
+    /// Put what has been read on the board, as one undo step.
+    fn poll_adding(&mut self) {
+        let Some(adding) = &self.adding else {
+            return;
+        };
+        let landing = self.landing(&adding.storage);
+        let wanted = !adding.cancel.load(Ordering::SeqCst);
+        if wanted && landing == Landing::Later {
             return;
         }
-        drop(board);
-        let Some(mut adding) = self.adding.take() else {
+        let Some(done) = adding.task.poll() else {
             return;
         };
-        let Some(added) = adding.ready.take() else {
+        let Some(adding) = self.adding.take() else {
             return;
         };
-        if !here {
+        let added = done.unwrap_or_else(|| Added {
+            failed: vec!["the files (reading them failed unexpectedly)".into()],
+            ..Added::default()
+        });
+        if landing == Landing::Never {
             discard_elsewhere(adding.storage, added.items);
             self.other_board(adding.total.load(Ordering::SeqCst));
         } else if !wanted {
@@ -643,7 +688,7 @@ impl BoardApp {
 
     fn dont_add(&mut self) {
         self.queued.clear();
-        if let Some(adding) = &self.adding {
+        if let Some(adding) = &mut self.adding {
             adding.stop();
         }
     }
@@ -667,12 +712,19 @@ impl BoardApp {
     }
 
     fn unsaved(&self, board: &Board) -> bool {
-        self.failed.is_some() || board.save_pending() || revision_and_view(board) != self.opened_as
+        self.failed.is_some()
+            || board.save_pending()
+            || revision_and_view(board) != self.opened_as
+            || board.holds_unused()
     }
 
     /// Ask for the board to be written, also the preview; used again to retry.
     fn save_now(&mut self, board: &Board) {
-        if let Err(e) = board.request_save() {
+        let asked = match self.leaving {
+            Some(_) => board.request_last_save(),
+            None => board.request_save(),
+        };
+        if let Err(e) = asked {
             self.failed = Some(format!("{e:#}"));
         }
         self.wake.after_save(board);
@@ -703,6 +755,11 @@ impl BoardApp {
                 revision,
                 Task::start(&self.wake, move || jobs::save_copy(storage, doc, path)),
             ));
+        } else {
+            drop(board);
+            self.notices.push(Notice::Text(
+                "The copy was not saved: another board was opened meanwhile.".into(),
+            ));
         }
     }
 
@@ -714,7 +771,14 @@ impl BoardApp {
             return;
         };
         self.copy = Some(match done {
-            Some(result) => result.map(|path| (path, revision)),
+            Some(result) => result.map(|(path, left)| {
+                let line = format!("A copy with these changes is at {}", path.display());
+                let line = match left {
+                    Some(left) => format!("{line}. {left}"),
+                    None => line,
+                };
+                (line, revision)
+            }),
             None => Err("Saving the copy failed unexpectedly.".into()),
         });
         self.copying = None;
@@ -745,10 +809,10 @@ impl BoardApp {
         }
         self.refuse.store(true, Ordering::SeqCst);
         self.gate.end_questions();
+        self.leaving = Some(leaving);
         if self.unsaved(&board) {
             self.save_now(&board);
         }
-        self.leaving = Some(leaving);
     }
 
     fn stay(&mut self) {
@@ -773,7 +837,8 @@ impl BoardApp {
     fn ready(&self) -> bool {
         // Files already on the way belong to a board that is closed with them,
         // and not to one that is being swapped for another.
-        let adding = self.adding.is_some() || !self.queued.is_empty();
+        let reading = self.adding.as_ref().is_some_and(|adding| !adding.hangs());
+        let adding = reading || !self.queued.is_empty();
         self.failed.is_none()
             && self.copying.is_none()
             // Ends by itself, in `poll_files`.
@@ -782,6 +847,12 @@ impl BoardApp {
                 && matches!(self.leaving, Some(Leaving::Close)))
             && !(adding && matches!(self.leaving, Some(Leaving::Close)))
             && !lock(&self.board).save_pending()
+    }
+
+    /// A paste that is on its way belongs to a board that is closed with it.
+    fn may_leave(&self) -> bool {
+        let pasting = self.clipboard.pasting() && matches!(self.leaving, Some(Leaving::Close));
+        self.leaving.is_some() && !pasting && self.ready()
     }
 
     fn close_requested(&mut self, ctx: &egui::Context) {
@@ -802,7 +873,7 @@ impl BoardApp {
             self.stay();
             self.start_leaving(Leaving::Close);
         }
-        if self.leaving.is_some() && self.ready() {
+        if self.may_leave() {
             self.may_close = true;
             self.leaving = None;
         } else {
@@ -830,7 +901,7 @@ impl BoardApp {
         self.failed = None;
         self.copy = None;
         self.error = None;
-        if let Some(adding) = &self.adding {
+        if let Some(adding) = &mut self.adding {
             adding.stop();
         }
         // Its ids are those of the board being left.
@@ -859,11 +930,8 @@ impl BoardApp {
             ui.label("Saving a copy…");
         }
         match &self.copy {
-            Some(Ok((path, of))) if *of == revision => {
-                ui.label(format!(
-                    "A copy with these changes is at {}",
-                    path.display()
-                ));
+            Some(Ok((line, of))) if *of == revision => {
+                ui.label(line);
             }
             Some(Err(why)) => {
                 ui.colored_label(ui.visuals().error_fg_color, why);
@@ -983,14 +1051,24 @@ impl BoardApp {
                     });
                 }
                 _ => {
-                    match &self.adding {
-                        Some(adding) if matches!(leaving, Leaving::Close) => {
-                            ui.label(format!("{} {wait}…", adding.progress()));
+                    let arriving = match &self.adding {
+                        _ if !matches!(leaving, Leaving::Close) => None,
+                        Some(adding) => Some(adding.progress()),
+                        None => self.clipboard.pasting().then(|| "Pasting".into()),
+                    };
+                    match arriving {
+                        Some(arriving) => {
+                            ui.label(format!("{arriving} {wait}…"));
+                            let stopped = |a: &Adding| a.cancel.load(Ordering::SeqCst);
+                            if self.adding.as_ref().is_some_and(stopped) {
+                                // To see whether it hangs.
+                                ctx.request_repaint_after(jobs::STOPS);
+                            }
                             if ui.button("Don’t add them").clicked() {
                                 choice = Some(Choice::DontAdd);
                             }
                         }
-                        _ => {
+                        None => {
                             ui.label(format!("Saving {wait}…"));
                         }
                     }
@@ -1020,7 +1098,10 @@ impl BoardApp {
                 self.failed = None;
                 self.leave(ctx);
             }
-            Choice::DontAdd => self.dont_add(),
+            Choice::DontAdd => {
+                self.dont_add();
+                self.dont_paste();
+            }
             Choice::Stay => self.stay(),
         }
         ctx.request_repaint();
@@ -1052,6 +1133,26 @@ impl BoardApp {
         for line in busy {
             ui.separator();
             ui.label(line);
+        }
+    }
+
+    /// Asked once in each frame, before anything in it acts on a key.
+    fn key_owner(&self, ctx: &egui::Context) -> KeyOwner {
+        let typing = self.widget.editing()
+            || self.navigator.is_some()
+            || self.help.is_some()
+            || self.slideshow.asking()
+            || self.asks_pages()
+            || self.ask.is_open()
+            || self.leaving()
+            || ctx.text_edit_focused();
+        let menu = self.menu.at.is_some() || egui::Popup::is_any_open(ctx);
+        if typing {
+            KeyOwner::Text
+        } else if menu || !self.widget.has_keys(ctx) {
+            KeyOwner::Control
+        } else {
+            KeyOwner::Board
         }
     }
 
@@ -1094,7 +1195,7 @@ impl eframe::App for BoardApp {
         self.poll_clipboard(ctx);
         self.keep_look();
         self.close_requested(ctx);
-        if self.leaving.is_some() && self.ready() {
+        if self.may_leave() {
             self.leave(ctx);
         }
         self.call_to_question(ctx);
@@ -1119,34 +1220,36 @@ impl eframe::App for BoardApp {
             },
         );
         self.size_keys(ui.ctx());
+        let dropped: Vec<PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter(|&f| !f.path().as_os_str().is_empty())
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        self.dropped(dropped);
+        #[cfg(windows)]
+        self.take_drops(frame);
         // What the AIs did meanwhile is told once it is over.
         if self.slideshow(ui, frame) {
             return;
         }
         self.poll_assistants(ui.ctx());
         self.find_key(ui.ctx());
-        // Also the frame in which Enter or Escape takes the focus from the field.
-        // The dialogs have all keys while they are up.
-        let typing = self.widget.editing()
-            || self.navigator.is_some()
-            || self.help.is_some()
-            || self.slideshow.asking()
-            || self.asks_pages()
-            || self.ask.is_open()
-            || in_field(ui, true);
-        if !typing
-            && !self.leaving()
-            && !self.widget.busy()
-            && ui.input(|i| i.key_pressed(egui::Key::Tab))
-        {
-            self.hidden = !self.hidden;
-        }
-        if !typing {
+        let keys = self.key_owner(ui.ctx());
+        if keys == KeyOwner::Board {
+            if !self.widget.busy() && ui.input(|i| i.key_pressed(egui::Key::Tab)) {
+                self.hidden = !self.hidden;
+                // Or egui takes it to a button, which Space then presses.
+                ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+            }
             self.stop_pages(ui.ctx());
-        }
-        // Escape also leaves the clean view, as in GTK.
-        if self.hidden && !typing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.hidden = false;
+            self.close_comment(ui.ctx());
+            // Escape also leaves the clean view, as in GTK.
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.hidden = false;
+            }
         }
         self.widget.hidden = self.hidden;
         if !self.hidden {
@@ -1159,16 +1262,18 @@ impl eframe::App for BoardApp {
             self.status_bar(ui);
         }
 
-        // Keys typed into the message field are not meant for the board.
-        let typing = typing || in_field(ui, false);
-        if !typing && !self.leaving() && !self.widget.busy() {
+        let typing = keys == KeyOwner::Text;
+        if !typing && !self.widget.busy() {
             self.help_key(ui.ctx());
             if self.ai() {
                 self.ask_key(ui.ctx());
             }
         }
-        for command in commands(ui.ctx(), typing || self.leaving()) {
-            self.command(command);
+        for command in commands(ui.ctx(), typing) {
+            let control = matches!(command, Command::Escape | Command::Enter);
+            if keys == KeyOwner::Board || !control {
+                self.command(command);
+            }
         }
         let behind = egui::Frame::new().fill(self.widget.colors.board);
         let board_panel = egui::CentralPanel::default().frame(behind);
@@ -1183,36 +1288,16 @@ impl eframe::App for BoardApp {
             drop(board);
             self.welcome(ui);
         });
-        let dropped: Vec<PathBuf> = ui.input(|i| {
-            i.raw
-                .dropped_files
-                .iter()
-                .filter(|&f| !f.path().as_os_str().is_empty())
-                .map(|f| f.path().to_path_buf())
-                .collect()
-        });
-        self.dropped(dropped);
-        // A batch that waited for a drag to end.
-        self.poll_adding();
         self.eyedropper(ui.ctx());
         self.links(ui.ctx());
-        let off = typing || self.leaving.is_some() || self.may_close || self.widget.busy();
-        self.clipboard(ui.ctx(), off);
+        self.clipboard(ui.ctx(), typing || self.widget.busy());
         self.menu(
             ui.ctx(),
-            typing
-                || self.leaving.is_some()
-                || self.may_close
-                || self.hidden
-                || self.widget.tools.tool() == Tool::Crop,
+            typing || self.hidden || self.widget.tools.tool() == Tool::Crop,
             self.widget.busy(),
         );
-        let quiet = self.widget.busy()
-            || self.widget.editing()
-            || self.leaving.is_some()
-            || self.widget.tools.tool() == Tool::Crop;
         if self.ai() {
-            self.comments(ui.ctx(), quiet);
+            self.comments(ui.ctx());
         }
         self.ask_box(ui.ctx());
         self.navigator_dialog(ui.ctx());
@@ -1257,14 +1342,6 @@ fn shell_command(board: &mut Board, command: Command) -> anyhow::Result<()> {
         _ => {}
     }
     Ok(())
-}
-
-/// Whether the person types to an AI, or `just` did.
-fn in_field(ui: &egui::Ui, just: bool) -> bool {
-    ui.memory(|m| {
-        let mut fields = [assistants::field(), comments::field()].into_iter();
-        fields.any(|f| m.has_focus(f) || just && m.had_focus_last_frame(f))
-    })
 }
 
 /// A dialog over the window.

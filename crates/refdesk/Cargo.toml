@@ -29,8 +29,8 @@ tempfile.workspace = true
 # Draws the pages of PDFs. Its default features are the fonts and character maps
 # that a PDF may expect to find.
 hayro = "0.10"
-# What the engine reads drawings with, for the icons.
-resvg = { version = "0.51", default-features = false }
+# Draws SVGs, and the icons. Without svgz: a small file could unpack to any size.
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
 
 # What eframe's X11 backend already loads, to ask whether the window is on top.
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -46,6 +46,10 @@ zbus = "5"
 # open links.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+# What wgpu already uses, to take what browsers let go of over the window. The
+# second is what the `implement` macro of the first refers to.
+windows = { version = "0.62", features = ["Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell"] }
+windows-core = "0.62"
 # As in refdesk-mcp: Windows has these sockets, the standard library not.
 uds_windows = "1"
 

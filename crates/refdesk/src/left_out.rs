@@ -38,6 +38,17 @@ pub fn dropped(board: &Board, name: &str) -> Option<String> {
     (n > 0).then(|| format!("{details} in {name} {comes} from a newer Refdesk and cannot be kept."))
 }
 
+/// Pictures whose files could not be read when a board was written to a new file.
+pub fn unreadable(lost: usize) -> Option<String> {
+    match lost {
+        0 => None,
+        1 => Some("1 picture could not be saved: its file is missing or damaged.".into()),
+        n => Some(format!(
+            "{n} pictures could not be saved: their files are missing or damaged."
+        )),
+    }
+}
+
 /// For the command line and headless MCP: all of the above on stderr, as stdout
 /// is for results.
 pub fn report(board: &Board) {

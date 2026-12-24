@@ -22,11 +22,8 @@ pub(super) enum Action {
     Unlock(u64),
     /// Group the selection, or take it apart if it is one group.
     Group,
-    /// How much of it shows, in percent.
-    Opacity(u8),
     /// Grayscale on, or off if all selected images have it.
     GrayImage,
-    Color(&'static str),
 }
 
 /// What of the selection decides which entries the menu has.
@@ -37,12 +34,6 @@ pub(super) struct Chosen {
     pub(super) media: usize,
     /// All of its images are in grayscale.
     pub(super) gray: bool,
-    /// The opacity of all of it in percent, if that is one.
-    pub(super) opacity: Option<u8>,
-    /// Some of it is drawn or written in a color.
-    pub(super) inked: bool,
-    /// That color, if it is one.
-    pub(super) color: Option<String>,
     /// It is one group.
     pub(super) group: bool,
 }
@@ -57,9 +48,6 @@ impl Chosen {
             images: images().count(),
             media: items().filter(|i| i.is_media()).count(),
             gray: images().all(|i| i.gray),
-            opacity: common(items().map(|i| (i.opacity * 100.).round() as u8)),
-            inked: items().any(is_inked),
-            color: common(items().filter(|i| is_inked(i)).map(|i| &i.color)).cloned(),
             group: board.chosen_group().is_some(),
         }
     }
@@ -69,13 +57,8 @@ fn is_image(item: &Item) -> bool {
     matches!(item.shape, Shape::Image(_))
 }
 
-/// Notes and what is drawn: the rest has colors of its own.
-fn is_inked(item: &Item) -> bool {
-    !item.is_media()
-}
-
 /// What all of them are, if they are all the same.
-fn common<T: PartialEq>(mut all: impl Iterator<Item = T>) -> Option<T> {
+pub(super) fn common<T: PartialEq>(mut all: impl Iterator<Item = T>) -> Option<T> {
     let first = all.next()?;
     all.all(|other| other == first).then_some(first)
 }
@@ -196,16 +179,11 @@ impl Action {
                 };
                 board.edit(vec![op], By::PERSON).map(drop)
             }
-            Self::Opacity(percent) => {
-                let opacity = f64::from(percent) / 100.;
-                set(board, |_| true, |i| i.opacity = opacity)
-            }
             Self::GrayImage => {
                 let chosen = Chosen::of(board);
                 anyhow::ensure!(chosen.images > 0, "Select an image first");
                 set(board, is_image, |i| i.gray = !chosen.gray)
             }
-            Self::Color(ink) => set(board, is_inked, |i| i.color = ink.into()),
         }
     }
 }
