@@ -1288,3 +1288,33 @@ fn escape_in_a_menu_only_closes_the_menu() {
     assert!(!egui::Popup::is_any_open(&h.ctx));
     assert_eq!(h.state().widget.tools.tool(), Tool::Pen);
 }
+
+#[test]
+fn a_click_on_a_message_does_not_take_ctrl_c_from_the_items() {
+    let (mut board, dir) = board();
+    board.selection = vec![1];
+    let mut h = app_fast(board, &dir.path().join("live.sock"));
+    let line = "Exported";
+    h.state_mut().notices.push(Notice::Text(line.into()));
+    h.run();
+    let at = h.get_by_label(line).rect().center();
+    let copy = |h: &mut Harness<BoardApp>| {
+        h.event(egui::Event::Copy);
+        h.step();
+        let commands = &h.output().platform_output.commands;
+        let words = commands
+            .iter()
+            .any(|c| matches!(c, egui::OutputCommand::CopyText(_)));
+        (words, h.state().clipboard.putting())
+    };
+    h.hover_at(at);
+    h.run();
+    mouse(&h, at, true);
+    mouse(&h, at, false);
+    h.run();
+    assert_eq!(copy(&mut h), (false, true));
+    until(&mut h, |app| !app.clipboard.putting());
+    h.run_steps(60);
+    double_click(&mut h, at);
+    assert_eq!(copy(&mut h), (true, false));
+}

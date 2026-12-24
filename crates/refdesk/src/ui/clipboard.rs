@@ -9,7 +9,7 @@ use super::jobs::Task;
 use super::{BoardApp, discard_elsewhere, lock};
 use crate::{convert::image_dimensions, host::same_storage};
 use anyhow::{Context, Result};
-use egui::ColorImage;
+use egui::{ColorImage, text_selection::LabelSelectionState};
 use image::RgbaImage;
 use refdesk_core::{AssetKind, Assets, Item, Pt, Shape, View, document::Document};
 use refdesk_engine::{archive::Storage, assets, board::Clip};
@@ -299,6 +299,11 @@ impl Order {
     }
 }
 
+fn words_selected(ctx: &egui::Context) -> bool {
+    let labels = ctx.plugin_opt::<LabelSelectionState>();
+    labels.is_some_and(|labels| labels.lock().has_selection())
+}
+
 /// What a paste came to.
 enum Pasted {
     /// Our own copy has come back.
@@ -354,8 +359,21 @@ impl BoardApp {
         if off {
             return;
         }
+        // A single click on a message selects nothing that can be seen, but egui
+        // would copy all of it.
+        let clicked = ctx.input(|i| {
+            let left = egui::PointerButton::Primary;
+            let more =
+                i.pointer.button_double_clicked(left) || i.pointer.button_triple_clicked(left);
+            i.pointer.primary_clicked() && !more && !i.modifiers.shift
+        });
+        if clicked && let Some(labels) = ctx.plugin_opt::<LabelSelectionState>() {
+            labels.lock().clear_selection();
+        }
         for event in ctx.input(|i| i.events.clone()) {
             match event {
+                // egui copies the words that are selected in a message.
+                egui::Event::Copy if words_selected(ctx) => {}
                 egui::Event::Copy => self.copy_selection(),
                 egui::Event::Paste(text) => {
                     if !self.paste_own(Some(&text)) {
@@ -923,5 +941,45 @@ mod tests {
         assert!((shape - 1.5).abs() < 0.02, "{shape}");
         assert_eq!(small.get_pixel(small.width() - 1, 0).0, [0; 4]);
         assert_eq!(within(noise.clone(), 300 * 200 * 4).unwrap(), noise);
+    }
+
+    #[test]
+    fn words_selected_in_a_message_are_copied_instead_of_items() {
+        let mut w = Window::new(|_| {});
+        lock(&w.h.state().board).selection = vec![4];
+        let line = "Exported to /pictures/study.png";
+        let notice = super::super::Notice::Text(line.into());
+        w.h.state_mut().notices.push(notice);
+        w.h.run();
+        // Over all of its words.
+        let words = w.h.get_by_label(line).rect();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (from, to) = (words.left_center(), words.right_center());
+        w.h.hover_at(from);
+        w.h.event(button(from, true));
+        w.h.step();
+        w.h.hover_at(to);
+        w.h.step();
+        w.h.event(button(to, false));
+        w.h.step();
+        w.h.event(egui::Event::Copy);
+        w.h.step();
+        let commands = &w.h.output().platform_output.commands;
+        let copied = |c: &egui::OutputCommand| matches!(c, egui::OutputCommand::CopyText(text) if text == line);
+        assert!(commands.iter().any(copied), "{commands:?}");
+        assert!(!w.h.state().clipboard.putting());
+
+        // A click on the board, and it is about the items again.
+        let empty = w.h.state().widget.rect().left_bottom() + egui::vec2(20., -20.);
+        w.h.hover_at(empty);
+        w.h.event(button(empty, true));
+        w.h.event(button(empty, false));
+        w.h.step();
+        assert!(matches!(w.copy(&[4]), Out::Picture(_)));
     }
 }
