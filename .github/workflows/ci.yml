@@ -18,13 +18,16 @@ env:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Without a cache it takes over 20 minutes.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       # Software Vulkan for the canvas pixel tests, which pass without drawing when there is no adapter.
       - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1
       - run: rustup update stable && rustup default stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo fmt --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo xtask layers
