@@ -10,6 +10,7 @@ use refdesk_core::{
     exif_orientation, sniff,
 };
 use std::{
+    cell::{Cell, RefCell},
     fs,
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
@@ -174,41 +175,62 @@ fn model(
     item(storage, Shape::Model(Box::new(model)), [side, side])
 }
 
-/// The files of a dropped ZIP, decompressed within limits.
-fn unzip(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context("This ZIP file is damaged")?;
-    ensure!(zip.len() <= ZIP_ENTRIES, "This ZIP has too many files");
-    ensure!(
-        zip.index_for_name("board.json").is_none(),
-        "This is a Refdesk board. Open it instead of adding it to a board"
-    );
-    let mut out = Vec::new();
-    let mut total = 0;
-    for n in 0..zip.len() {
-        let mut entry = zip.by_index(n).context("This ZIP file is damaged")?;
-        let name = entry
-            .name()
-            .context("This ZIP file is damaged")?
-            .into_owned();
-        let hidden = name
-            .split('/')
-            .any(|part| part.starts_with('.') || part == "__MACOSX");
-        if !entry.is_file() || hidden {
-            continue;
+/// The files of a dropped ZIP. Each is only decompressed when it is asked for, so
+/// that one is in memory at a time and what is not used costs nothing.
+struct Zipped<'a> {
+    zip: RefCell<zip::ZipArchive<Cursor<&'a [u8]>>>,
+    /// Names and places, without what an operating system hides in there.
+    files: Vec<(String, usize)>,
+    /// Bytes decompressed so far.
+    total: Cell<u64>,
+}
+
+impl<'a> Zipped<'a> {
+    fn new(bytes: &'a [u8]) -> Result<Self> {
+        let damaged = "This ZIP file is damaged";
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context(damaged)?;
+        ensure!(zip.len() <= ZIP_ENTRIES, "This ZIP has too many files");
+        ensure!(
+            zip.index_for_name("board.json").is_none(),
+            "This is a Refdesk board. Open it instead of adding it to a board"
+        );
+        let mut files = Vec::new();
+        for n in 0..zip.len() {
+            let entry = zip.by_index(n).context(damaged)?;
+            let name = entry.name().context(damaged)?.into_owned();
+            let hidden = name
+                .split('/')
+                .any(|part| part.starts_with('.') || part == "__MACOSX");
+            if entry.is_file() && !hidden {
+                files.push((name, n));
+            }
         }
+        Ok(Self {
+            zip: RefCell::new(zip),
+            files,
+            total: Cell::new(0),
+        })
+    }
+
+    /// The file at `n`, of at most `limit` bytes. What the ZIP says about its
+    /// size is not believed.
+    fn read(&self, n: usize, limit: u64) -> Result<Vec<u8>> {
         let mut data = Vec::new();
-        (&mut entry)
-            .take(MEDIA_LIMIT + 1)
+        self.zip
+            .borrow_mut()
+            .by_index(n)
+            .context("This ZIP file is damaged")?
+            .take(limit + 1)
             .read_to_end(&mut data)
             .context("This ZIP file is damaged")?;
-        total += data.len() as u64;
+        let read = data.len() as u64;
+        self.total.set(self.total.get() + read);
         ensure!(
-            data.len() as u64 <= MEDIA_LIMIT && total <= ZIP_BYTES,
+            read <= limit && self.total.get() <= ZIP_BYTES,
             "This ZIP is too large"
         );
-        out.push((name, data));
+        Ok(data)
     }
-    Ok(out)
 }
 
 fn extension(name: &str) -> String {
@@ -223,7 +245,7 @@ fn base_name(name: &str) -> &str {
 
 /// The file that the model `name` in a ZIP calls `uri`: where it says, or else
 /// the only one of that name, as when folders were lost in packing.
-fn in_zip<'a>(files: &'a [(String, Vec<u8>)], name: &str, uri: &str) -> Option<&'a [u8]> {
+fn in_zip(files: &[(String, usize)], name: &str, uri: &str) -> Option<usize> {
     let mut path: Vec<&str> = name.split(['/', '\\']).collect();
     path.pop();
     for part in uri.split(['/', '\\']) {
@@ -238,41 +260,48 @@ fn in_zip<'a>(files: &'a [(String, Vec<u8>)], name: &str, uri: &str) -> Option<&
             .filter(|p| !matches!(*p, "" | "."))
             .eq(path.iter().copied())
     };
-    if let Some((_, data)) = files.iter().find(|(n, _)| at(n)) {
-        return Some(data);
+    if let Some((_, n)) = files.iter().find(|(n, _)| at(n)) {
+        return Some(*n);
     }
     let mut same = files.iter().filter(|(n, _)| base_name(n) == base_name(uri));
     match (same.next(), same.next()) {
-        (Some((_, data)), None) => Some(data),
+        (Some((_, n)), None) => Some(*n),
         _ => None,
     }
 }
 
 /// A model in a ZIP, otherwise every picture in it.
 fn archive(storage: &Storage, bytes: &[u8], width: Option<f64>) -> Result<Vec<Item>> {
-    let files = unzip(bytes)?;
+    let zip = Zipped::new(bytes)?;
+    let named = |kinds: &[&str], name: &str| kinds.contains(&extension(name).as_str());
     let models = ["glb", "gltf", "fbx", "obj", "stl", "ply"];
-    if let Some((name, data)) = files
-        .iter()
-        .find(|(name, _)| models.contains(&extension(name).as_str()))
-    {
+    // Named like a picture or model, one could go on inside itself without end.
+    let add = |name: &str, data: &[u8], side: &gltf::Side| {
+        ensure!(
+            sniff(data, name) != Some(FileKind::Zip),
+            "This ZIP has another ZIP inside. Extract it first"
+        );
+        one(storage, base_name(name), data, width, side)
+    };
+    if let Some((name, n)) = zip.files.iter().find(|(name, _)| named(&models, name)) {
         let side = |uri: &str| {
-            in_zip(&files, name, uri)
-                .map(<[u8]>::to_vec)
-                .with_context(|| format!("This model needs another file: {}", base_name(uri)))
+            let n = in_zip(&zip.files, name, uri)
+                .with_context(|| format!("This model needs another file: {}", base_name(uri)))?;
+            zip.read(n, MEDIA_LIMIT)
         };
-        return one(storage, base_name(name), data, width, &side);
+        return add(name, &zip.read(*n, MEDIA_LIMIT)?, &side);
     }
     let pictures = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
     let mut out = Vec::new();
-    for (name, data) in &files {
-        if pictures.contains(&extension(name).as_str()) {
-            match one(storage, base_name(name), data, width, &no_side) {
-                Ok(items) => out.extend(items),
-                Err(e) => {
-                    discard(storage, &out);
-                    return Err(e);
-                }
+    for (name, n) in zip.files.iter().filter(|(name, _)| named(&pictures, name)) {
+        let added = zip
+            .read(*n, MAX_IMAGE)
+            .and_then(|data| add(name, &data, &no_side));
+        match added {
+            Ok(items) => out.extend(items),
+            Err(e) => {
+                discard(storage, &out);
+                return Err(e);
             }
         }
     }

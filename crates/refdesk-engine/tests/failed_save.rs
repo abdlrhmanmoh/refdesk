@@ -245,6 +245,53 @@ fn a_model_in_a_zip_gets_the_files_it_names_and_no_others() {
     );
 }
 
+/// Files made to fill the memory or to never end.
+#[test]
+fn a_hostile_zip_is_refused_or_costs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = common::board(&dir, false);
+    let add = |bytes: &[u8]| assets::import_bytes(&board.storage, "x.zip", bytes, None);
+    let stored = |files: &[(&str, Vec<u8>)]| zip(files);
+    let squeezed = |files: &[(String, usize)]| {
+        use std::io::Write;
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut out);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("a.png", options).unwrap();
+        zip.write_all(&png(1)).unwrap();
+        let zeros = vec![0; 1 << 20];
+        for (name, megabytes) in files {
+            zip.start_file(name.as_str(), options).unwrap();
+            for _ in 0..*megabytes {
+                zip.write_all(&zeros).unwrap();
+            }
+        }
+        zip.finish().unwrap();
+        out.into_inner()
+    };
+    // 3 GB of what is no picture is never looked at.
+    let texts: Vec<_> = (0..30).map(|n| (format!("{n}.txt"), 100)).collect();
+    let bomb = squeezed(&texts);
+    assert!(bomb.len() < 5 << 20);
+    assert_eq!(add(&bomb).unwrap().len(), 1);
+    // One picture that is too large, whatever its ZIP says.
+    let why = add(&squeezed(&[("b.png".into(), 100)])).unwrap_err();
+    assert!(why.to_string().contains("too large"), "{why:#}");
+
+    // ZIPs that call themselves pictures or models, some levels deep.
+    for name in ["a.png", "a.gltf", "a.glb"] {
+        let mut inner = stored(&[(name, png(1))]);
+        for _ in 0..50 {
+            inner = stored(&[(name, inner)]);
+        }
+        let why = add(&inner).unwrap_err();
+        assert!(why.to_string().contains("another ZIP inside"), "{why:#}");
+    }
+    let before = files_in(&board.root.join("images"));
+    assert_eq!(before, 1, "only the picture that was added");
+}
+
 #[test]
 fn a_zip_of_pictures_that_fails_halfway_leaves_no_files() {
     let dir = tempfile::tempdir().unwrap();
