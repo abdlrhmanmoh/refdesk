@@ -712,8 +712,8 @@ impl BoardApp {
             board.doc.items.len() - board.doc.unknown_items(),
         ) {
             (_, 0) => "Space + drag to pan · Scroll to zoom".into(),
-            (&[id], n) => picture_line(&board, id).unwrap_or_else(|| items(n)),
             ([], n) => items(n),
+            (&[id], _) => picture_line(&board, id).unwrap_or_else(|| "1 selected".into()),
             (several, _) => format!("{} selected", several.len()),
         }
     }

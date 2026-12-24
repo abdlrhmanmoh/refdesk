@@ -30,8 +30,10 @@ const COLORS: f32 = 6. * (SWATCH + 2.);
 const COLOR: f32 = 34.;
 const VALUE: f32 = 58.;
 const PAPER: f32 = 30.;
+/// The word that tells the opacity from the zoom, where there is room for it.
+const WORD: f32 = 46.;
 /// All of them, so that the bar is laid out alike for every tool.
-pub(super) const ALL: f32 = COLORS + FEW;
+pub(super) const ALL: f32 = COLORS + FEW + WORD;
 /// Without the colors to choose at once.
 pub(super) const FEW: f32 = COLOR + 2. * VALUE + PAPER;
 
@@ -153,12 +155,18 @@ impl BoardApp {
             && room >= values
         {
             let range = if props.letters { LETTERS } else { LINES };
-            if let Some(size) = value(ui, "Size", " px", size, range) {
+            if let Some(size) = value(ui, "Size", " px", size, range, false) {
                 chosen = Some(Change::Size(size));
             }
         }
+        let colors = if props.color.is_some() {
+            COLORS + COLOR
+        } else {
+            0.
+        };
+        let word = room >= colors + values + WORD;
         if room >= VALUE
-            && let Some(opacity) = value(ui, "Opacity", "%", props.opacity, OPACITY)
+            && let Some(opacity) = value(ui, "Opacity", "%", props.opacity, OPACITY, word)
         {
             chosen = Some(Change::Opacity(opacity / 100.));
         }
@@ -245,9 +253,14 @@ fn value(
     unit: &str,
     current: Option<f64>,
     range: RangeInclusive<f64>,
+    word: bool,
 ) -> Option<f64> {
     let shown = current.map_or("Mixed".into(), |v| format!("{v}{unit}"));
-    let button = ui.add_sized([VALUE - 4., 28.], Button::new(&shown));
+    let (width, text) = match word {
+        true => (VALUE + WORD, format!("{name} {shown}")),
+        false => (VALUE, shown.clone()),
+    };
+    let button = ui.add_sized([width - 4., 28.], Button::new(text));
     let button = button.accessible_name(format!("{name}: {shown}"));
     let button = button.on_hover_text(name);
     // From the middle, if they differ, and from the nearest end where it is out of
