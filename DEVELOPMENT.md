@@ -47,6 +47,14 @@ The installer puts the binary in `~/.local/bin`, over any GTK build installed th
 
 `python3 packaging/build.py` makes all five side by side and puts them in `target/dist` with their checksums: the AppImage, the `.deb`, the `.rpm`, and the portable ZIP and installer for Windows. Each also has a script of its own: `packaging/appimage/build.py`, `packages/build.py` and `windows/build.py`.
 
+On any other x86-64 Linux, run this instead. It needs neither Docker nor root, only Rust from rustup and user namespaces with `newuidmap`:
+
+```sh
+packaging/local.sh
+```
+
+The first run sets up an Ubuntu 24.04 in `target/ubuntu` (about 5 GB with the build) and takes some minutes. After that a change to the code takes about a minute on a fast computer. `cargo clean` cannot remove it; `packaging/local.sh --reset` does.
+
 Build on **Ubuntu 24.04 x86-64** with stable Rust. This sets the glibc baseline (2.39); building on a newer host can silently raise it. The program for Windows is compiled there too, with mingw-w64, and uses only DLLs that Windows has.
 
 ```sh

@@ -37,7 +37,10 @@ case "$package" in
     tools=(apt-get install -qy --no-install-recommends python3 xvfb weston) ;;
 esac
 if [ ${#remove[@]} = 0 ]; then
-    program=$package
+    # A download may not run as a program until someone allows it.
+    program=$(mktemp -d)/$(basename "$package")
+    cp "$package" "$program"
+    chmod +x "$program"
     "$program" --help >/dev/null
     libraries=()
 else

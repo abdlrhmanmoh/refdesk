@@ -38,9 +38,10 @@ Next, in this order:
 2. **What the GTK editor does and this does not:** a second launch hands its board to the open window or brings it forward;
    dropped pictures land where they are dropped; `--import` and `build` take folders with their subfolders; the messages
    "Board saved" and, after an AI's edit, that it can be undone; the words "Missing image" on a lost picture.
-3. **Downloads** (DEVELOPMENT.md): all five are built by `packaging/build.py`. The Linux ones pass on clean Ubuntu 24.04,
-   Debian 13, Fedora 45 and openSUSE Tumbleweed. The Windows installer passed under Wine; saving and live MCP can only be
-   proven on a real Windows, by the Downloads workflow, which has not run yet. Then try them by hand and publish.
+3. **Downloads** (DEVELOPMENT.md): `packaging/local.sh` builds all five on the owner's computer, and the Downloads workflow
+   on GitHub. They pass on clean Ubuntu 24.04, Debian 13, Fedora and openSUSE Tumbleweed, and both Windows ones on
+   GitHub's Windows, with saving and live MCP. Left: try them by hand on a Windows computer, decide where people
+   download them (the repository is private), and publish.
 4. The owner has tried dragging, dropping and pasting on Umbriel with native Wayland, and they work. The 24 Dec review
    tried notes and Find on XWayland and they worked. On Windows and macOS nothing desktop-facing has been checked yet.
 5. Later: keep a half-typed note through a crash, store the same picture once, then actions (ROADMAP.md).
