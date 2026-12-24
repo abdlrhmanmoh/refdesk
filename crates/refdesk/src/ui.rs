@@ -35,6 +35,7 @@ use std::{
 
 mod actions;
 mod assistants;
+mod chat;
 mod clipboard;
 mod comments;
 #[cfg(test)]
@@ -1143,7 +1144,7 @@ impl BoardApp {
             || self.help.is_some()
             || self.slideshow.asking()
             || self.asks_pages()
-            || self.ask.is_open()
+            || self.ask.is_open() && !self.ask.is_chat()
             || self.leaving()
             || ctx.text_edit_focused();
         let menu = self.menu.at.is_some() || egui::Popup::is_any_open(ctx);

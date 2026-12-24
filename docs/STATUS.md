@@ -50,10 +50,7 @@ The five downloads are installed, used and removed on clean systems by the Downl
 `apps/refdesk-web` runs in Chromium with WebGL 2 and with WebGPU, both tested in CI on the processor. Not tried: Firefox,
 Safari, a phone, a real graphics card. It is not hosted anywhere. An older web version is on the branch `web-app-1.2.0`.
 
-- Missing next to the desktop: pasting and copying, the right-click menu and its keys (duplicate, turn, mirror, group, lock,
-  arrange, front and back), changing the color, size and opacity of what is selected, colors other than the six inks and
-  what the picker finds, export, search, slideshow, comments, other sets of colors than Dark, and files other than PNG,
-  JPG, GIF, WebP, BMP and `.refdesk`.
+- What is missing or different next to the desktop is listed in [WEB.md](WEB.md).
 - Notes in scripts other than Latin, Greek, Cyrillic and Arabic are kept but shown without their letters.
 - One board at a time, of at most 1 GB, all of it in memory. Reading and saving large ones stops the page for a while.
 - Undo starts empty after a reload, and nothing is known of whether a download that was begun ended well.

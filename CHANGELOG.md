@@ -2,6 +2,11 @@
 
 Every build that is given to someone has a number of its own. It is under **About Refdesk** in the board menu.
 
+## 0.4.3 - 2026-12-24
+
+- The chat with an AI has a place of its own: click who is there, at the bottom. It shows both sides and stays open while you work.
+- An AI that thinks for long no longer looks as if it had gone. Refdesk knows when its app is open, and when it is closed.
+
 ## 0.4.2 - 2026-12-24
 
 - The corner handles of a thick line are on its frame again.

@@ -432,12 +432,11 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_out_of_sight_is_found_in_the_dialog() {
+    fn a_comment_out_of_sight_is_found_in_the_chat() {
         let mut w = Window::new();
         w.comment(json!({"op": "comment", "x": 90000, "y": 0, "text": "Over here"}));
         assert!(!w.shows("Comment, "));
-        w.h.state_mut().help = Some(super::super::toolbar::Help::Assistants);
-        w.h.run();
+        w.click("A command in a terminal is working");
         w.click("Show A command in a terminal: Over here");
         assert!(w.shows("Mark as done") && w.h.state().help.is_none());
         assert_eq!(lock(&w.h.state().board).doc.view.center, [90000., 0.]);

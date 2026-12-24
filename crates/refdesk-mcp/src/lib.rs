@@ -48,6 +48,9 @@ pub trait Host: Send + Sync {
     fn ask(&self, _: &Agent, _tool: &str, _args: &Value, _: &Stop) -> Result<(), String> {
         Ok(())
     }
+
+    /// The app of an agent that has called is there from now on, or has gone.
+    fn here(&self, _: &Agent, _there: bool) {}
 }
 
 /// Who is calling.

@@ -1,7 +1,7 @@
 //! The other end of the window's socket.
 
 use crate::{
-    Agent, Picture, Reply, Stop,
+    Agent, Picture, Reply, Stop, lock,
     server::{Sock, send},
 };
 use anyhow::{Context, Result, anyhow, bail};
@@ -9,7 +9,9 @@ use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, BufReader, Read},
+    net::Shutdown,
     path::Path,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -120,6 +122,52 @@ pub fn exchange(
         }
     }
     serde_json::from_slice(&line).map_err(|_| Failure::Lost)
+}
+
+/// What a connection asks for that only says that the app is there, for as long as it lasts.
+pub(crate) const HERE: &str = "here";
+
+/// Tells the window that an app is there, from its first call that reached the window until this is dropped.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(crate) struct Presence(Arc<Mutex<Link>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Link {
+    begun: bool,
+    stream: Option<UnixStream>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Presence {
+    /// Once more also after the window was closed and another one opened.
+    pub fn tell(&self, socket: &Path, agent: &Agent) {
+        if std::mem::replace(&mut lock(&self.0).begun, true) {
+            return;
+        }
+        let (link, socket, agent) = (self.0.clone(), socket.to_owned(), agent.clone());
+        std::thread::spawn(move || {
+            let stay = || -> io::Result<()> {
+                let mut stream = UnixStream::connect(&socket)?;
+                send(&mut stream, &request(&agent, HERE, json!({}), false))?;
+                lock(&link).stream = Some(stream.another()?);
+                // Nothing comes but the end. A window of an older version answers, and ends it at once.
+                io::copy(&mut stream, &mut io::sink()).map(drop)
+            };
+            let _ = stay();
+            *lock(&link) = Link::default();
+        });
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Presence {
+    fn drop(&mut self) {
+        if let Some(stream) = lock(&self.0).stream.take() {
+            stream.close(Shutdown::Both);
+        }
+    }
 }
 
 /// Does one tool call on the open window, for the command line. A failed call is an error with the window's words.

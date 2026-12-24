@@ -11,9 +11,12 @@ use std::{
 
 /// The most AIs and messages remembered.
 const AIS: usize = 32;
-const MESSAGES: usize = 20;
+const MESSAGES: usize = 100;
 /// How long after a call an AI still counts as working: it thinks in between.
 const WORKING: Duration = Duration::from_secs(15);
+/// The same once it has got a message, until it waits for the next one. It may
+/// also have been stopped in its own app, which nobody tells us.
+const THINKING: Duration = Duration::from_secs(600);
 
 /// Who that is, as a person would say it.
 pub fn who(agent: &str) -> &str {
@@ -38,7 +41,9 @@ pub enum Doing {
     /// It gets the person's next message.
     Listening,
     Working,
-    /// It called this long ago.
+    /// Its app is open, but it is not at the board.
+    Here,
+    /// It called this long ago, and may have been closed.
     Nothing(Duration),
 }
 
@@ -48,6 +53,10 @@ struct Ai {
     /// Its calls that are not done, by number, and since when it waits in them.
     calls: Vec<(u64, Option<Instant>)>,
     last: Instant,
+    /// It got a message, and has not come back for the next one.
+    busy: bool,
+    /// How many connections say that its app is open.
+    links: usize,
 }
 
 impl Ai {
@@ -56,32 +65,40 @@ impl Ai {
         self.calls.iter().filter_map(|c| c.1).max()
     }
 
+    /// How long after its last call it still counts as working.
+    fn works(&self) -> Duration {
+        if self.busy { THINKING } else { WORKING }
+    }
+
     /// What it does, without since when.
     fn kind(&self) -> u8 {
         match self.doing() {
             Doing::Listening => 0,
             Doing::Working => 1,
-            Doing::Nothing(_) => 2,
+            Doing::Here => 2,
+            Doing::Nothing(_) => 3,
         }
     }
     fn doing(&self) -> Doing {
         let ago = self.last.elapsed();
         if self.waits().is_some() {
             Doing::Listening
-        } else if !self.calls.is_empty() || ago < WORKING {
+        } else if !self.calls.is_empty() || ago < self.works() {
             Doing::Working
+        } else if self.links > 0 {
+            Doing::Here
         } else {
             Doing::Nothing(ago)
         }
     }
 }
 
-/// What an AI said to the person.
+/// What an AI said to the person, or they to it.
 #[derive(Clone)]
 pub struct Said {
-    pub by: String,
+    /// The AI, or `None` for the person.
+    pub by: Option<String>,
     pub text: String,
-    pub at: Instant,
 }
 
 /// Something an AI just did that the person may not have noticed.
@@ -105,6 +122,8 @@ pub struct Summary {
     pub text: String,
     /// The one that gets a message sent now.
     pub listener: Option<String>,
+    /// Else the one that is there.
+    pub near: Option<String>,
     pub working: bool,
 }
 
@@ -120,6 +139,18 @@ struct State {
     off: bool,
     /// Goes up with every call.
     calls: u64,
+}
+
+impl State {
+    fn keep(&mut self, by: Option<String>, text: &str) {
+        if self.said.len() >= MESSAGES {
+            self.said.remove(0);
+        }
+        self.said.push(Said {
+            by,
+            text: text.into(),
+        });
+    }
 }
 
 #[derive(Default)]
@@ -147,11 +178,14 @@ impl Company {
                     name: String::new(),
                     calls: Vec::new(),
                     last: now,
+                    busy: false,
+                    links: 0,
                 }
             }
         };
         ai.name.clone_from(&agent.name);
         ai.last = now;
+        ai.busy &= !waits;
         state.calls += 1;
         let number = state.calls;
         ai.calls.push((number, waits.then_some(now)));
@@ -185,16 +219,23 @@ impl Company {
         let count = listening.clone().count();
         let listener = listening.max_by_key(|a| a.waits());
         let working = state.ais.iter().rev().find(|a| a.doing() == Doing::Working);
+        let mut here = state.ais.iter().rev().filter(|a| a.links > 0);
+        let near = working.or(here.clone().next());
         let text = match (listener, working) {
             (Some(ai), _) if count == 1 => format!("{} is listening", who(&ai.name)),
             (Some(_), _) => format!("{count} AIs are listening"),
             (None, Some(ai)) => format!("{} is working", who(&ai.name)),
             _ if state.ais.is_empty() => "Connect an AI".into(),
-            _ => "No AI is listening".into(),
+            _ => match (here.next(), here.count()) {
+                (None, _) => "No AI connected".into(),
+                (Some(ai), 0) => format!("{} is connected", who(&ai.name)),
+                (_, others) => format!("{} AIs are connected", others + 1),
+            },
         };
         Summary {
             text,
             listener: listener.map(|a| a.name.clone()),
+            near: near.map(|a| a.name.clone()),
             working: listener.is_none() && working.is_some(),
         }
     }
@@ -207,27 +248,52 @@ impl Company {
             .ais
             .iter()
             .filter(|a| a.calls.is_empty())
-            .map(|a| WORKING.saturating_sub(a.last.elapsed()));
+            .map(|a| a.works().saturating_sub(a.last.elapsed()));
         left.filter(|d| !d.is_zero()).min()
+    }
+
+    /// The app of an AI is open from now on, or closed. True if the window has
+    /// something new to show for it.
+    pub fn here(&self, id: &str, there: bool) -> bool {
+        let mut state = self.state();
+        let Some(ai) = state.ais.iter_mut().find(|a| a.id == id) else {
+            return false;
+        };
+        let before = ai.kind();
+        match there {
+            true => ai.links += 1,
+            false => ai.links = ai.links.saturating_sub(1),
+        }
+        if ai.links == 0 && !there {
+            // Nothing more comes from it.
+            ai.busy = false;
+            ai.last = Instant::now().checked_sub(WORKING).unwrap_or(ai.last);
+        }
+        before != ai.kind()
+    }
+
+    /// An AI has got something that the person asked for.
+    pub fn has_message(&self, id: &str) {
+        if let Some(ai) = self.state().ais.iter_mut().find(|a| a.id == id) {
+            ai.busy = true;
+        }
     }
 
     pub fn say(&self, by: &str, text: &str) {
         let mut state = self.state();
-        if state.said.len() >= MESSAGES {
-            state.said.remove(0);
-        }
-        state.said.push(Said {
-            by: by.into(),
-            text: text.into(),
-            at: Instant::now(),
-        });
+        state.keep(Some(by.into()), text);
         state.total += 1;
         state.unread = (state.unread + 1).min(state.said.len());
     }
 
-    /// Everything said, the latest first.
+    /// The person said something.
+    pub fn hear(&self, text: &str) {
+        self.state().keep(None, text);
+    }
+
+    /// Everything said, in order.
     pub fn said(&self) -> Vec<Said> {
-        self.state().said.iter().rev().cloned().collect()
+        self.state().said.clone()
     }
 
     /// How many messages there have been, to tell a new one.
@@ -239,7 +305,8 @@ impl Company {
     pub fn unread(&self) -> Option<(Said, usize)> {
         let state = self.state();
         let before = state.unread.checked_sub(1)?;
-        Some((state.said.last()?.clone(), before))
+        let last = state.said.iter().rev().find(|s| s.by.is_some())?;
+        Some((last.clone(), before))
     }
 
     pub fn put_away(&self) {
@@ -402,7 +469,7 @@ mod tests {
         for ai in &mut c.state().ais {
             ai.last = Instant::now().checked_sub(WORKING * 2).unwrap();
         }
-        assert_eq!(c.summary().text, "No AI is listening");
+        assert_eq!(c.summary().text, "No AI connected");
         assert_eq!(c.settles(), None);
     }
 
@@ -416,11 +483,49 @@ mod tests {
         let before = c.summary();
         let second = c.enter(&agent("Two"), false);
         assert!(second.news, "another AI is there");
-        assert_eq!(c.summary(), before);
+        assert_eq!(c.summary().text, before.text);
         assert!(!second.leave(), "still working");
         let again = c.enter(&agent("Two"), false);
         assert!(!again.news && !again.leave());
         assert!(listening.leave(), "no longer listening");
+    }
+
+    #[test]
+    fn an_ai_that_thinks_or_rests_is_still_there() {
+        let c = Company::default();
+        let past = |time: Duration| {
+            for ai in &mut c.state().ais {
+                ai.last = Instant::now().checked_sub(time).unwrap();
+            }
+        };
+        drop(c.enter(&agent("Pi"), true));
+        assert!(!c.here("Pi", true), "still working");
+        c.has_message("Pi");
+        past(Duration::from_secs(120));
+        assert_eq!(c.summary().text, "Pi is working");
+        assert!(c.settles().is_some());
+        // It draws, and thinks on.
+        drop(c.enter(&agent("Pi"), false));
+        past(Duration::from_secs(120));
+        assert_eq!(c.summary().text, "Pi is working");
+        // It waits for the next message, and is stopped.
+        drop(c.enter(&agent("Pi"), true));
+        past(Duration::from_secs(60));
+        assert_eq!(c.summary().text, "Pi is connected");
+        assert_eq!(c.summary().near.as_deref(), Some("Pi"));
+        assert_eq!(c.settles(), None);
+        // Another tab of it was closed, and then its app.
+        assert!(!c.here("Pi", true));
+        assert!(!c.here("Pi", false));
+        assert!(c.here("Pi", false));
+        assert_eq!(c.summary().text, "No AI connected");
+
+        // One that is closed while it thinks is gone at once.
+        drop(c.enter(&agent("Pi"), true));
+        c.here("Pi", true);
+        c.has_message("Pi");
+        assert!(c.here("Pi", false));
+        assert_eq!(c.summary().text, "No AI connected");
     }
 
     #[test]
@@ -430,11 +535,11 @@ mod tests {
         c.say("One", "first");
         c.say("Two", "second");
         let (latest, before) = c.unread().unwrap();
-        assert_eq!((latest.by.as_str(), before), ("Two", 1));
+        assert_eq!((latest.by.as_deref(), before), (Some("Two"), 1));
         c.put_away();
         assert!(c.unread().is_none());
         assert_eq!(c.said().len(), 2);
-        for n in 0..50 {
+        for n in 0..2 * MESSAGES {
             c.say("One", &n.to_string());
         }
         assert_eq!(c.unread().unwrap().1, MESSAGES - 1);

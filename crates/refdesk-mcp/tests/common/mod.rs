@@ -26,6 +26,8 @@ pub struct Fake {
     pub watching: Mutex<usize>,
     /// Calls that ended because their stop turned true.
     pub stopped: Mutex<usize>,
+    /// Whose app came, and whose went.
+    pub here: Mutex<Vec<(String, bool)>>,
 }
 
 impl Fake {
@@ -53,6 +55,10 @@ impl Fake {
 }
 
 impl Host for Fake {
+    fn here(&self, agent: &Agent, there: bool) {
+        self.here.lock().unwrap().push((agent.id.clone(), there));
+    }
+
     fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
         self.log
             .lock()

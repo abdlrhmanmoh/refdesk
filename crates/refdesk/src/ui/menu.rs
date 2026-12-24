@@ -178,7 +178,7 @@ impl BoardApp {
         }
         match pick {
             None => return,
-            Some(Pick::Ask) => self.ask_at(at, self.menu.here),
+            Some(Pick::Ask) => self.ask_at(at, self.menu.here, false),
             Some(Pick::Command(command)) => self.command(command),
             Some(Pick::Action(action)) => self.act(action),
         }

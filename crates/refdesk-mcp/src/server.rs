@@ -89,6 +89,11 @@ pub struct Shared {
     pub host: Arc<dyn Host>,
     pub calls: Calls,
     pub http: http::Sessions,
+    /// The connections of apps that say that they are there.
+    #[cfg(not(target_arch = "wasm32"))]
+    here: Mutex<Vec<(usize, UnixStream)>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    numbers: AtomicUsize,
 }
 
 /// The window's end. Dropping it closes both ways in and stops the calls in progress.
@@ -104,6 +109,10 @@ impl Server {
             host,
             calls: Calls::default(),
             http: http::Sessions::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            here: Mutex::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            numbers: AtomicUsize::new(0),
         });
         Self {
             shared,
@@ -181,6 +190,10 @@ impl Drop for Server {
         // In this order, so that a call starting now sees one or the other.
         self.shared.calls.closed.store(true, Ordering::SeqCst);
         lock(&self.shared.calls.running).iter().for_each(Stop::set);
+        #[cfg(not(target_arch = "wasm32"))]
+        for (_, stream) in lock(&self.shared.here).drain(..) {
+            stream.close(Shutdown::Both);
+        }
         // A connection of our own wakes each accept loop, so that its port or socket is free when this returns.
         // It may fail because the loop took an earlier connection and has already ended, so wait either way.
         #[cfg(not(target_arch = "wasm32"))]
@@ -355,6 +368,23 @@ impl<S: Sock> Drop for Watcher<S> {
     }
 }
 
+/// The app of `agent` is there until the connection ends.
+#[cfg(not(target_arch = "wasm32"))]
+fn stay(shared: &Shared, mut stream: UnixStream, agent: &Agent) -> io::Result<()> {
+    stream.set_read_timeout(None)?;
+    let number = shared.numbers.fetch_add(1, Ordering::Relaxed);
+    let mine = stream.try_clone()?;
+    lock(&shared.here).push((number, mine));
+    if !shared.calls.closed.load(Ordering::SeqCst) {
+        shared.host.here(agent, true);
+        // Nothing comes but the end.
+        let _ = io::copy(&mut stream, &mut io::sink());
+        shared.host.here(agent, false);
+    }
+    lock(&shared.here).retain(|(n, _)| *n != number);
+    Ok(())
+}
+
 /// One line with the call, one line with the CallToolResult, then the connection closes. Anything after the call says
 /// that the AI app has gone and only the answer is still wanted.
 #[cfg(not(target_arch = "wasm32"))]
@@ -373,6 +403,9 @@ fn serve_socket(shared: &Shared, mut stream: UnixStream) -> io::Result<()> {
         name: protocol::tidy(&field(&ask["agent"]["name"], 60)),
     };
     let tool = field(&ask["tool"], 64);
+    if tool == client::HERE {
+        return stay(shared, stream, &agent);
+    }
     let stop = Stop::default();
     if ask["told"] == true {
         stop.tell();

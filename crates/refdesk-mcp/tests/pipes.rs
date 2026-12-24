@@ -355,3 +355,34 @@ fn a_closed_window_can_have_a_reason() {
     assert_eq!(text(&reply), "switched off");
     assert_eq!(reply["result"]["isError"], true);
 }
+
+#[test]
+fn an_app_that_called_is_there_until_it_is_closed() {
+    let w = Window::open();
+    let here = |w: &Window| w.host.here.lock().unwrap().clone();
+    let mut c = Client::forwarder(w.socket.clone());
+    c.ask(&init("pi"));
+    c.ask(&rpc(1, "tools/list", json!({})));
+    thread::sleep(Duration::from_millis(50));
+    assert!(here(&w).is_empty(), "it only could");
+    for id in 2..5 {
+        c.ask(&tool(id, "board_read", json!({})));
+    }
+    until(|| here(&w).len() == 1);
+    thread::sleep(Duration::from_millis(50));
+    let id = w.host.log.lock().unwrap()[0].0.id.clone();
+    assert_eq!(here(&w), [(id.clone(), true)], "once");
+    c.close();
+    until(|| here(&w).len() == 2);
+    assert_eq!(here(&w)[1], (id, false));
+
+    // Closing the window ends it too, without waiting.
+    let mut c = Client::forwarder(w.socket.clone());
+    c.ask(&init("pi"));
+    c.ask(&tool(1, "board_read", json!({})));
+    until(|| here(&w).len() == 3);
+    let Window { server, host, .. } = w;
+    drop(server);
+    until(|| host.here.lock().unwrap().len() == 4);
+    c.close();
+}

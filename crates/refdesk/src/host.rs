@@ -134,6 +134,13 @@ pub struct Waking {
     pub meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
+/// Whether an answer brings the AI something that the person asked for. In what
+/// anyone writes on the board these marks are escaped.
+fn has_message(reply: &Reply) -> bool {
+    let first = reply.text.first();
+    first.is_some_and(|text| text.contains("\"asked\":true"))
+}
+
 impl Host for Waking {
     fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
         let company = &self.host.company;
@@ -146,10 +153,19 @@ impl Host for Waking {
             self.wake.now();
         }
         let reply = self.work(agent, tool, args, stop);
+        if reply.as_ref().is_ok_and(has_message) {
+            company.has_message(&agent.id);
+        }
         if visit.leave() {
             self.wake.now();
         }
         reply
+    }
+
+    fn here(&self, agent: &Agent, there: bool) {
+        if self.host.company.here(&agent.id, there) {
+            self.wake.now();
+        }
     }
 
     /// Ask the person about the files a call names. What cannot work anyway is

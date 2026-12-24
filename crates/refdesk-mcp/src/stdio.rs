@@ -38,6 +38,7 @@ pub fn forward(
     input: impl BufRead,
     output: impl Write + Send,
 ) -> io::Result<()> {
+    let presence = client::Presence::default();
     lines(
         input,
         output,
@@ -46,6 +47,10 @@ pub fn forward(
         &|agent, tool, args, stop| {
             let request = client::request(agent, tool, args, stop.is_told());
             let done = client::exchange(socket, &request, client::patience(tool), stop);
+            // Only an app that has used Refdesk is at the board, not every one that could.
+            if done.is_ok() {
+                presence.tell(socket, agent);
+            }
             done.unwrap_or_else(|e| {
                 let better = matches!(e, client::Failure::Closed).then(closed);
                 protocol::failed(better.flatten().unwrap_or_else(|| e.advice().to_owned()))
