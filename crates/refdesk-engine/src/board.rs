@@ -168,11 +168,17 @@ impl Board {
     pub fn index(&self, id: u64) -> Result<usize> {
         let at = self.doc.items.iter().position(|i| i.id == id);
         let at = at.ok_or(Unknown::Item(id))?;
-        ensure!(
-            !self.doc.items[at].is_unknown(),
-            "item {id} was made by a newer Refdesk. This one keeps it but cannot show or change it."
-        );
+        self.check_known(at)?;
         Ok(at)
+    }
+    fn check_known(&self, at: usize) -> Result<()> {
+        let item = &self.doc.items[at];
+        ensure!(
+            !item.is_unknown(),
+            "item {} was made by a newer Refdesk. This one keeps it but cannot show or change it.",
+            item.id
+        );
+        Ok(())
     }
     /// An item, unless it is of a kind this version does not know.
     pub fn get(&self, id: u64) -> Option<&Item> {
