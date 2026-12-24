@@ -117,9 +117,12 @@ impl Pdf {
         let count = Drawing::start(&file, &[])?.next(cancel);
         let count = count.context("it could not be read")?;
         ensure!(count != LOCKED.as_bytes(), LOCKED);
+        let pages = str::from_utf8(&count)?.parse()?;
+        // What is left of a damaged file may still be a PDF, but an empty one.
+        ensure!(pages > 0, "it could not be read");
         Ok(Some(Self {
             stem: stem.into_owned(),
-            pages: str::from_utf8(&count)?.parse()?,
+            pages,
             file,
         }))
     }
@@ -534,6 +537,7 @@ mod tests {
         assert_eq!(why(&samples::locked()), LOCKED);
         assert_eq!(why(b"%PDF-1.4\nnothing"), "it could not be read");
         assert_eq!(why(b""), "it could not be read");
+        assert_eq!(why(&samples::file(&[], "")), "it could not be read");
     }
 
     #[test]

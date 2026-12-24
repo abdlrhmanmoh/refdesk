@@ -787,7 +787,7 @@ impl BoardApp {
         let center = self.widget.rect().center();
         let hint = platform::keys("Paste with Ctrl+V, or press P to sketch");
         for (y, text, size) in [
-            (-14., "Drop images or a board here", 22.),
+            (-14., "Drop images, PDFs or a board here", 22.),
             (18., &hint, 14.),
         ] {
             ui.painter().text(

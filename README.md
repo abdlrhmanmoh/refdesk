@@ -23,6 +23,7 @@ Refdesk isn't signed yet, so Windows may warn you: **More info → Run anyway**.
 - **PDFs:** each page becomes a picture. For a long one you choose the pages.
 - **Sketches and notes** right on the board, with checkboxes and links.
 - **Slideshow** with a timer, to practise drawing from your references.
+- **Light, dark and popular color sets** (Nord, Dracula, Catppuccin…), and controls in the size you need.
 - **One `.refdesk` file** with everything in it, saved as you work.
 - **Opens PureRef boards** (`.pur`), without their drawings.
 - **Light, dark and other colors**, and controls as large as you need them, under **Settings…**.
@@ -42,6 +43,7 @@ Refdesk isn't signed yet, so Windows may warn you: **More info → Run anyway**.
 | Grayscale | **Shift+G** |
 | Find, saved views | **Ctrl+F** |
 | Export as PNG | **Ctrl+E** |
+| Larger, smaller controls | **Ctrl +**, **Ctrl −** |
 | Hide the controls | **Tab** |
 | All shortcuts | **?** |
 
