@@ -40,10 +40,10 @@ fn members(path: &Path) -> (usize, usize) {
     (count("images/"), count("videos/"))
 }
 
+/// As when the board is let go of.
 fn tidy(board: &mut Board) {
     board.background_saves().unwrap();
-    board.idle();
-    board.flush_saves().unwrap();
+    board.checkpoint().unwrap();
 }
 
 #[test]
@@ -83,10 +83,10 @@ fn update_rewrite_compaction_and_undo_keep_originals() {
     assert_eq!(video.1, b"a video");
     board.history(false).unwrap();
 
-    // Compaction keeps what undo can bring back.
+    // The last save takes out what only undo needs, and undo still has it.
     board.edit(vec![Op::Delete { id: first }], PERSON).unwrap();
     tidy(&mut board);
-    assert_eq!(members(&board.root).0, 2);
+    assert_eq!(members(&board.root).0, 1);
     check(&board, &both[1..]);
     board.history(false).unwrap();
     board.flush_saves().unwrap();
@@ -94,7 +94,12 @@ fn update_rewrite_compaction_and_undo_keep_originals() {
     board.history(true).unwrap();
     board.checkpoint().unwrap();
 
-    // Once the history is gone the file shrinks, and the other stays whole.
+    // An autosave leaves it in the file; an earlier session may have ended so.
+    board.history(false).unwrap();
+    board.flush_saves().unwrap();
+    board.edit(vec![Op::Delete { id: first }], PERSON).unwrap();
+    board.flush_saves().unwrap();
+    assert_eq!(members(&board.root).0, 2);
     let root = board.root.clone();
     drop(board);
     let mut board = Board::open(root).unwrap();
@@ -141,7 +146,7 @@ fn a_paste_during_compaction_keeps_its_picture() {
     let mut board = Board::open(root).unwrap();
     board.background_saves().unwrap();
     let go = stall(&board);
-    board.idle();
+    board.request_last_save().unwrap();
     board.paste(&clip, None).unwrap();
     go.send(()).unwrap();
     board.flush_saves().unwrap();
@@ -238,4 +243,91 @@ fn saving_replaces_a_file_that_is_open() {
     let copy = dir.path().join("Copy.refdesk");
     archive::create(&copy, &board).unwrap();
     assert!(archive::create(&copy, &board).is_err());
+}
+
+/// Change one byte of the first member that starts with `magic`, after it.
+fn damage(root: &Path, magic: &[u8]) {
+    let mut bytes = fs::read(root).unwrap();
+    let mut found = bytes.windows(magic.len());
+    let at = found.position(|w| w == magic).unwrap();
+    bytes[at + magic.len()] ^= 1;
+    fs::write(root, bytes).unwrap();
+}
+
+#[test]
+fn a_damaged_preview_does_not_stop_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut board = packed(dir.path());
+    add_picture(&mut board, dir.path(), 1);
+    board.checkpoint().unwrap();
+    let root = board.root.clone();
+    drop(board);
+    damage(&root, b"preview.png\x89PNG");
+    let mut board = Board::open(root.clone()).unwrap();
+    // Only looked around, as when a window is closed.
+    board.doc.view.zoom = 3.;
+    board.checkpoint().unwrap();
+    assert_saved(&board);
+    drop(board);
+
+    damage(&root, b"preview.png\x89PNG");
+    let mut board = Board::open(root).unwrap();
+    board.edit(vec![note(0., "x")], PERSON).unwrap();
+    let mut zip = zip::ZipArchive::new(fs::File::open(&board.root).unwrap()).unwrap();
+    let mut preview = Vec::new();
+    std::io::Read::read_to_end(&mut zip.by_name("preview.png").unwrap(), &mut preview).unwrap();
+    image::load_from_memory(&preview).unwrap();
+}
+
+/// A picture whose file is gone or damaged costs that picture, not the copy.
+#[test]
+fn a_lost_picture_does_not_stop_save_as() {
+    for pack in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut board = common::board(&dir, pack);
+        for seed in 1..=2 {
+            add_picture(&mut board, dir.path(), seed);
+        }
+        board.edit(vec![note(0., "saves")], PERSON).unwrap();
+        let root = board.root.clone();
+        let first = board.doc.items[0].asset().unwrap().1.to_owned();
+        drop(board);
+        if pack {
+            damage(&root, &[b"images/", first.as_bytes(), b"\x89PNG"].concat());
+        } else {
+            fs::remove_file(root.join("images").join(first)).unwrap();
+        }
+        let board = Board::open(root).unwrap();
+        let copy = dir.path().join("Copy.refdesk");
+        archive::create(&copy, &board).unwrap();
+        let copy = Board::open(copy).unwrap();
+        assert_eq!((copy.lost, copy.doc.items.len()), (0, 2));
+        assert_eq!(originals(&copy)[0].1, png(2));
+    }
+}
+
+/// Taking a deleted picture out writes all others anew, a damaged one as it is.
+#[test]
+fn a_damaged_picture_does_not_stop_the_last_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut board = packed(dir.path());
+    let ids = [1, 2, 3].map(|seed| add_picture(&mut board, dir.path(), seed));
+    let files = originals(&board);
+    let root = board.root.clone();
+    drop(board);
+    let magic = [b"images/", files[0].0.as_bytes(), b"\x89PNG"].concat();
+    damage(&root, &magic);
+    let mut board = Board::open(root.clone()).unwrap();
+    board.edit(vec![Op::Delete { id: ids[1] }], PERSON).unwrap();
+    board.checkpoint().unwrap();
+    assert_eq!(members(&root).0, 2);
+    let last = files[2].clone();
+    assert_eq!(
+        board.storage.bytes(AssetKind::Image, &last.0).unwrap(),
+        last.1
+    );
+    let mut kept = png(1);
+    kept[4] ^= 1;
+    let stored = fs::read(&root).unwrap();
+    assert!(stored.windows(kept.len()).any(|w| w == kept));
 }

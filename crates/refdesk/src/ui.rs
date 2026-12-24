@@ -169,8 +169,9 @@ pub struct BoardApp {
     failed: Option<String>,
     /// Revision and view as they are on disk since the board was opened.
     opened_as: (u64, [f64; 3]),
-    /// The last copy asked for: where it is and of which revision, or why not.
-    copy: Option<Result<(PathBuf, u64), String>>,
+    /// The last copy asked for: what to say of it and of which revision it is, or
+    /// why there is none.
+    copy: Option<Result<(String, u64), String>>,
     notices: Vec<Notice>,
     /// A dialog that is up.
     dialog: Option<(Asked, Task<Vec<PathBuf>>)>,
@@ -184,7 +185,7 @@ pub struct BoardApp {
     /// Files waiting for the ones before them, each batch with its board and
     /// place, and whether it was dropped.
     queued: VecDeque<(Vec<PathBuf>, Storage, Pt, bool)>,
-    copying: Option<(u64, Task<Result<PathBuf, String>>)>,
+    copying: Option<(u64, Task<Result<(PathBuf, Option<String>), String>>)>,
     /// Copied items and pasted pictures, through the system clipboard.
     clipboard: Clipboard,
     look_in_clipboard: clipboard::Look,
@@ -380,6 +381,7 @@ impl BoardApp {
     /// With AI assistants switched on, as most tests want it.
     #[cfg(test)]
     fn with_socket(board: Board, socket: &Path) -> Self {
+        assets::draw_svgs_with(crate::svg::to_png);
         Self::build(board, socket.to_owned(), true)
     }
 
@@ -676,7 +678,7 @@ impl BoardApp {
 
     fn dont_add(&mut self) {
         self.queued.clear();
-        if let Some(adding) = &self.adding {
+        if let Some(adding) = &mut self.adding {
             adding.stop();
         }
     }
@@ -700,12 +702,19 @@ impl BoardApp {
     }
 
     fn unsaved(&self, board: &Board) -> bool {
-        self.failed.is_some() || board.save_pending() || revision_and_view(board) != self.opened_as
+        self.failed.is_some()
+            || board.save_pending()
+            || revision_and_view(board) != self.opened_as
+            || board.holds_unused()
     }
 
     /// Ask for the board to be written, also the preview; used again to retry.
     fn save_now(&mut self, board: &Board) {
-        if let Err(e) = board.request_save() {
+        let asked = match self.leaving {
+            Some(_) => board.request_last_save(),
+            None => board.request_save(),
+        };
+        if let Err(e) = asked {
             self.failed = Some(format!("{e:#}"));
         }
         self.wake.after_save(board);
@@ -752,7 +761,14 @@ impl BoardApp {
             return;
         };
         self.copy = Some(match done {
-            Some(result) => result.map(|path| (path, revision)),
+            Some(result) => result.map(|(path, left)| {
+                let line = format!("A copy with these changes is at {}", path.display());
+                let line = match left {
+                    Some(left) => format!("{line}. {left}"),
+                    None => line,
+                };
+                (line, revision)
+            }),
             None => Err("Saving the copy failed unexpectedly.".into()),
         });
         self.copying = None;
@@ -783,10 +799,10 @@ impl BoardApp {
         }
         self.refuse.store(true, Ordering::SeqCst);
         self.gate.end_questions();
+        self.leaving = Some(leaving);
         if self.unsaved(&board) {
             self.save_now(&board);
         }
-        self.leaving = Some(leaving);
     }
 
     fn stay(&mut self) {
@@ -811,7 +827,8 @@ impl BoardApp {
     fn ready(&self) -> bool {
         // Files already on the way belong to a board that is closed with them,
         // and not to one that is being swapped for another.
-        let adding = self.adding.is_some() || !self.queued.is_empty();
+        let reading = self.adding.as_ref().is_some_and(|adding| !adding.hangs());
+        let adding = reading || !self.queued.is_empty();
         self.failed.is_none()
             && self.copying.is_none()
             // Ends by itself, in `poll_files`.
@@ -874,7 +891,7 @@ impl BoardApp {
         self.failed = None;
         self.copy = None;
         self.error = None;
-        if let Some(adding) = &self.adding {
+        if let Some(adding) = &mut self.adding {
             adding.stop();
         }
         // Its ids are those of the board being left.
@@ -903,11 +920,8 @@ impl BoardApp {
             ui.label("Saving a copy…");
         }
         match &self.copy {
-            Some(Ok((path, of))) if *of == revision => {
-                ui.label(format!(
-                    "A copy with these changes is at {}",
-                    path.display()
-                ));
+            Some(Ok((line, of))) if *of == revision => {
+                ui.label(line);
             }
             Some(Err(why)) => {
                 ui.colored_label(ui.visuals().error_fg_color, why);
@@ -1035,6 +1049,11 @@ impl BoardApp {
                     match arriving {
                         Some(arriving) => {
                             ui.label(format!("{arriving} {wait}…"));
+                            let stopped = |a: &Adding| a.cancel.load(Ordering::SeqCst);
+                            if self.adding.as_ref().is_some_and(stopped) {
+                                // To see whether it hangs.
+                                ctx.request_repaint_after(jobs::STOPS);
+                            }
                             if ui.button("Don’t add them").clicked() {
                                 choice = Some(Choice::DontAdd);
                             }

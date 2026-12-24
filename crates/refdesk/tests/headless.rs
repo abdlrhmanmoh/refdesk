@@ -555,3 +555,87 @@ fn an_ai_can_add_a_short_pdf() {
     let refused = add("long.pdf").unwrap_err();
     assert!(refused.contains("has 41 pages"), "{refused}");
 }
+
+#[test]
+fn a_lost_picture_does_not_stop_packing_and_is_told() {
+    let dir = tempdir().unwrap();
+    ok(&dir, &["-b", BOARD, "--import", PNG, "--import", PNG]);
+    ok(&dir, &["unpack", BOARD, "folder"]);
+    let first = fs::read_dir(dir.path().join("folder/images")).unwrap();
+    fs::remove_file(first.last().unwrap().unwrap().path()).unwrap();
+    for args in [
+        ["pack", "folder", "packed.refdesk"],
+        ["unpack", "folder", "again"],
+    ] {
+        let out = run(&dir, &args);
+        assert!(out.status.success(), "{out:?}");
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(said.contains("1 picture could not be saved"), "{said}");
+        assert_eq!(read(&dir, args[2])["total"], 1);
+    }
+}
+
+/// Linux allows any bytes in a file name, such as those of an old archive.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_board_whose_name_is_no_utf_8_opens() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let dir = tempdir().unwrap();
+    let name = OsStr::from_bytes(b"caf\xe9.refdesk");
+    let picture = OsStr::from_bytes(b"p\xe9.png");
+    fs::copy(PNG, dir.path().join(picture)).unwrap();
+    let run = |args: &[&OsStr]| {
+        let out = refdesk(&dir).args(args).stdin(Stdio::null()).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out.stdout
+    };
+    let [job, import, read] = ["-b", "--import", "--read"].map(OsStr::new);
+    run(&[job, name, import, picture]);
+    let board: Value = serde_json::from_slice(&run(&[job, name, read])).unwrap();
+    assert_eq!(board["total"], 1);
+    assert!(board["project_path"].as_str().unwrap().contains("caf"));
+    let folder = OsStr::from_bytes(b"f\xe9");
+    run(&[OsStr::new("unpack"), name, folder]);
+    run(&[
+        OsStr::new("pack"),
+        folder,
+        OsStr::from_bytes(b"\xe9.refdesk"),
+    ]);
+    // The window cannot appear here, but it gets as far as trying to.
+    let out = refdesk(&dir)
+        .arg(name)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        said.contains("DISPLAY") && !said.contains("panicked"),
+        "{said}"
+    );
+}
+
+/// Its parser follows the clip paths by calling itself until the stack is full.
+#[test]
+fn an_ai_cannot_end_refdesk_with_a_drawing() {
+    let dir = tempdir().unwrap();
+    let mut drawing = String::from("<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'>");
+    for n in 0..150_000 {
+        let next = n + 1;
+        drawing += &format!(
+            "<clipPath id='c{n}' clip-path='url(#c{next})'><path d='M0 0h9v9z'/></clipPath>"
+        );
+    }
+    drawing += "<rect width='9' height='9' clip-path='url(#c0)'/></svg>";
+    fs::write(dir.path().join("chain.svg"), &drawing).unwrap();
+    let add = |args| one_call(&dir, &[BOARD], "board_add_image", args);
+    for args in [
+        json!({"svg": drawing}),
+        json!({"path": dir.path().join("chain.svg")}),
+    ] {
+        let error = add(args).unwrap_err();
+        assert!(error.contains("The drawing could not be read"), "{error}");
+    }
+    let fine = "<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>";
+    assert_eq!(add(json!({"svg": fine})).unwrap()["ids"], json!([1]));
+}

@@ -1,5 +1,5 @@
 //! The operations clients and the window apply to a board, a batch at a time.
-use super::Board;
+use super::{Board, Unknown};
 use crate::{archive::Storage, assets};
 use anyhow::{Result, anyhow, bail, ensure};
 use refdesk_core::{
@@ -9,6 +9,7 @@ use refdesk_core::{
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -377,23 +378,36 @@ impl Board {
     /// The position of an item this author may change.
     fn open_to(&self, id: u64, by: By) -> Result<usize> {
         let n = self.index(id)?;
-        ensure!(
-            !(by.respect_locks && self.doc.items[n].locked),
-            "item {id} is locked by the person. Leave it as it is."
-        );
+        self.check_open(n, by)?;
         Ok(n)
+    }
+    fn check_open(&self, n: usize, by: By) -> Result<()> {
+        let item = &self.doc.items[n];
+        ensure!(
+            !(by.respect_locks && item.locked),
+            "item {} is locked by the person. Leave it as it is.",
+            item.id
+        );
+        Ok(())
     }
 
     /// Positions of the named items, back to front, without repeats.
     fn all_open_to(&self, ids: &[u64], by: By) -> Result<Vec<usize>> {
         ensure!(!ids.is_empty(), "ids must not be empty");
-        let mut at = ids
-            .iter()
-            .map(|&id| self.open_to(id, by))
-            .collect::<Result<Vec<_>>>()?;
-        at.sort_unstable();
-        at.dedup();
-        Ok(at)
+        // Gone through once: a call can name any number of ids.
+        let mut wanted: HashSet<u64> = ids.iter().copied().collect();
+        let mut at = Vec::new();
+        for (n, item) in self.doc.items.iter().enumerate() {
+            if wanted.remove(&item.id) {
+                self.check_known(n)?;
+                self.check_open(n, by)?;
+                at.push(n);
+            }
+        }
+        match ids.iter().find(|id| wanted.contains(id)) {
+            Some(&id) => Err(Unknown::Item(id).into()),
+            None => Ok(at),
+        }
     }
 
     fn push(&mut self, item: Item) -> Result<u64> {

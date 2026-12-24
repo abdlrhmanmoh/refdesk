@@ -188,7 +188,7 @@ impl BoardApp {
     pub(super) fn stop_pages(&mut self, ctx: &egui::Context) {
         if self.escape_stops_pages()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-            && let Some(adding) = &self.adding
+            && let Some(adding) = &mut self.adding
         {
             adding.stop();
             self.toast.show("Stopped. Nothing was added");

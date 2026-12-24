@@ -38,7 +38,7 @@ pub enum Wish {
 impl Wish {
     fn write(&self) -> String {
         let wish = match self {
-            Self::Board(path, token) => json!({"board": path, "token": token}),
+            Self::Board(path, token) => json!({"board": path.to_string_lossy(), "token": token}),
             Self::Settings => json!({"settings": true}),
             Self::LetGo => json!({"let_go": true}),
         };

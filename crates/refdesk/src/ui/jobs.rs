@@ -2,7 +2,7 @@
 //! their own, which wake the window when they are done.
 
 use super::{files, lock, pages::Reading};
-use crate::{convert::LeftOut, dialog, host::Wake, pdf};
+use crate::{convert::LeftOut, dialog, host::Wake, left_out, pdf};
 use anyhow::Result;
 use refdesk_core::{Item, Pt, Shape, document::Document};
 use refdesk_engine::{archive, archive::Storage, assets, board::Board, platform};
@@ -18,6 +18,7 @@ use std::{
     },
     task::{Context, Poll, Waker},
     thread,
+    time::{Duration, Instant},
 };
 
 /// The answer of a thread that is at work.
@@ -292,7 +293,13 @@ pub struct Adding {
     /// Where on the board they go.
     pub at: Pt,
     pub task: Task<Added>,
+    /// When they were no longer wanted.
+    stopped: Option<Instant>,
 }
+
+/// How long to wait for a thread that was told to stop and may have to take back
+/// files. One that hangs in a file does not hear it.
+pub const STOPS: Duration = Duration::from_millis(500);
 
 impl Adding {
     pub fn start(
@@ -380,13 +387,20 @@ impl Adding {
             storage,
             at,
             task,
+            stopped: None,
         }
     }
 
     /// Read no further, and add nothing of it.
-    pub fn stop(&self) {
+    pub fn stop(&mut self) {
+        self.stopped.get_or_insert_with(Instant::now);
         self.cancel.store(true, Ordering::SeqCst);
         self.pdf.dismiss();
+    }
+
+    /// It was told to stop and does not come back.
+    pub fn hangs(&self) -> bool {
+        self.stopped.is_some_and(|since| since.elapsed() >= STOPS)
     }
 
     /// Such as "Adding 3 of 12".
@@ -404,8 +418,13 @@ impl Adding {
     }
 }
 
-/// Write the board as it was to a new `.refdesk` file and return its path.
-pub fn save_copy(storage: Storage, doc: Document, mut path: PathBuf) -> Result<PathBuf, String> {
+/// Write the board as it was to a new `.refdesk` file. Returns its path, and what
+/// could not be brought along.
+pub fn save_copy(
+    storage: Storage,
+    doc: Document,
+    mut path: PathBuf,
+) -> Result<(PathBuf, Option<String>), String> {
     if !path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("refdesk"))
@@ -418,7 +437,7 @@ pub fn save_copy(storage: Storage, doc: Document, mut path: PathBuf) -> Result<P
             "{shown} already exists. Refdesk never overwrites a file: choose another name."
         ));
     }
-    archive::create(&path, &Board::from_document(storage, doc))
+    let lost = archive::create(&path, &Board::from_document(storage, doc))
         .map_err(|e| format!("Could not save a copy to {shown}: {e:#}"))?;
-    Ok(path)
+    Ok((path, left_out::unreadable(lost)))
 }

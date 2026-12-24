@@ -182,6 +182,10 @@ fn version2(sql: &str) -> Vec<u8> {
     db.execute_batch(sql).unwrap();
     let mut db = db;
     let image = db.serialize(MAIN_DB).unwrap().to_vec();
+    around(&image)
+}
+
+fn around(image: &[u8]) -> Vec<u8> {
     let mut header = b"\0\0\0\x06\x002\x00.\x001\0\0\0\0".to_vec();
     header.extend((image.len() as u64).to_be_bytes());
     header.extend([0; 4 + 4]);
@@ -192,6 +196,26 @@ fn version2(sql: &str) -> Vec<u8> {
     file.extend(&image[cut..]);
     file.extend(&image[..cut]);
     file
+}
+
+/// SQLite takes no database of this size from memory.
+#[test]
+#[ignore = "takes 7 GB of memory; run with -- --ignored"]
+fn a_board_of_more_than_2_gib_is_read() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(&format!(
+        "{SCHEMA}
+        INSERT INTO items (id) VALUES (1);
+        INSERT INTO items_notes VALUES ('a', '#ffffff', 1);"
+    ))
+    .unwrap();
+    let mut db = db;
+    let mut image = db.serialize(MAIN_DB).unwrap().to_vec();
+    // As after deleting pictures: pages at the end that nothing uses.
+    image.resize((2 << 30) + 4096, 0);
+    let file = around(&image);
+    drop(image);
+    assert_eq!(read(&file).unwrap().entries.len(), 1);
 }
 
 fn damaged(sql: &str) {

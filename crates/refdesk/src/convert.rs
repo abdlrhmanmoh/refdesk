@@ -85,7 +85,11 @@ pub fn convert(path: &Path) -> Result<(Board, LeftOut)> {
         bail!(Refused::Exists(dest));
     }
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let pur = refdesk_pur::read(&bytes).context(Refused::BadPur)?;
+    let pur = refdesk_pur::read(&bytes).map_err(|e| match e.root_cause().is::<io::Error>() {
+        // The board may be fine, and saving it again would not help.
+        true => e,
+        false => e.context(Refused::BadPur),
+    })?;
     drop(bytes);
 
     let stage = tempfile::tempdir()?;

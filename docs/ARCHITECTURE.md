@@ -72,8 +72,9 @@ appears.
   `crates/refdesk/src/theme.rs`, and inks and notes are not. A view counts in pixels of the system and the window in
   egui's points; `refdesk-ui/src/area.rs` is the only way between them.
 - **Originals are never changed.** Files are stored byte for byte; crops, turns and grayscale are drawn.
-- **Files are untrusted.** Every parser has size and count limits and returns an error instead of panicking. PDFs are
-  drawn in a process of their own with limits on time and memory, because their parser has neither.
+- **Files are untrusted.** Every parser has size and count limits and returns an error instead of panicking. PDFs and
+  SVGs are drawn in a process of their own with limits on time and memory (`crates/refdesk/src/drawing.rs`), because
+  their parsers have neither. The engine gets SVG pictures from there through `assets::draw_svgs_with`.
 - **AI file reads need consent.** The board's own folder and data sent directly in a call are free; any other path is
   read only after the person allows that folder (until Refdesk closes) or that file. Headless MCP refuses unless
   started with `--allow FOLDER`. Links are resolved before checking, so an allowed folder cannot lead out of itself.

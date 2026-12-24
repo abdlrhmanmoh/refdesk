@@ -1,6 +1,7 @@
 mod company;
 mod convert;
 mod dialog;
+mod drawing;
 mod failed;
 mod gate;
 mod host;
@@ -9,6 +10,7 @@ mod memory;
 mod others;
 mod pdf;
 mod settings;
+mod svg;
 mod system;
 mod theme;
 mod ui;
@@ -19,6 +21,8 @@ use refdesk_core::{Assets, Item};
 use refdesk_engine::{archive, archive::Storage, assets, board::Board, data_dir, lock, platform};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
+    ffi::OsString,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -32,18 +36,21 @@ const VERSION: &str = env!("REFDESK_VERSION");
 static MEMORY: memory::Limited = memory::Limited;
 
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
+    assets::draw_svgs_with(svg::to_png);
+    // Names of files need not be Unicode, and no command is lost in translation.
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    match first.as_ref().map(|a| a.to_string_lossy()).as_deref() {
         None => run_window(None),
         Some(path)
             if Path::new(path).extension().is_some_and(|e| {
                 e.eq_ignore_ascii_case("refdesk") || e.eq_ignore_ascii_case("pur")
             }) || Path::new(path).ends_with("board.json") =>
         {
-            run_window(Some(PathBuf::from(path)))
+            run_window(first.map(PathBuf::from))
         }
         Some("-b" | "--background" | "--headless") => headless(args),
-        Some("mcp") => match args.next().as_deref() {
+        Some("mcp") => match args.next().as_ref().map(|a| a.to_string_lossy()).as_deref() {
             None => {
                 let socket = live_socket();
                 let stdin = io::BufReader::new(io::stdin());
@@ -64,7 +71,8 @@ fn main() -> Result<()> {
             if op == "pack" {
                 let board = open_board_read_only(Path::new(&src))?;
                 left_out::report(&board);
-                archive::create(Path::new(&dst), &board)
+                say_unreadable(archive::create(Path::new(&dst), &board)?);
+                Ok(())
             } else {
                 unpack(Path::new(&src), Path::new(&dst))
             }
@@ -76,11 +84,12 @@ fn main() -> Result<()> {
             build(Path::new(&out), Path::new(&folder))
         }
         // Only for Refdesk itself.
-        Some(pdf::COMMAND) => pdf::draw(&args.next().unwrap_or_default()),
         Some("-V" | "--version") => {
             println!("Refdesk {VERSION}");
             Ok(())
         }
+        Some(svg::COMMAND) => svg::draw(),
+        Some(pdf::COMMAND) => pdf::draw(&text(args.next().unwrap_or_default())?),
         Some("-h" | "--help") => {
             println!(
                 "refdesk                         Open the last board, or Workspace.refdesk
@@ -111,7 +120,7 @@ refdesk board_history JSON      Undo or redo"
             Ok(())
         }
         Some(name) if name.starts_with("board_") => {
-            let params: Value = match args.next() {
+            let params: Value = match args.next().map(text).transpose()? {
                 Some(s) if s == "-" => serde_json::from_reader(io::stdin())?,
                 Some(s) => serde_json::from_str(&s)?,
                 None => json!({}),
@@ -136,22 +145,29 @@ refdesk board_history JSON      Undo or redo"
             }
             Ok(())
         }
-        Some(path) if Path::new(path).is_dir() => run_window(Some(PathBuf::from(path))),
+        Some(_) if first.as_ref().is_some_and(|p| Path::new(p).is_dir()) => {
+            run_window(first.map(PathBuf::from))
+        }
         _ => bail!("See refdesk --help"),
     }
 }
 
+fn text(argument: OsString) -> Result<String> {
+    let text = argument.into_string();
+    text.map_err(|a| anyhow::anyhow!("{} is not Unicode", a.display()))
+}
+
 const MCP_USAGE: &str = "usage: refdesk mcp [--headless BOARD [--allow FOLDER]...]";
 
-fn headless_mcp(mut args: impl Iterator<Item = String>) -> Result<()> {
+fn headless_mcp(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let path = args.next().context(MCP_USAGE)?;
     let mut allow = Vec::new();
     while let Some(flag) = args.next() {
         ensure!(flag == "--allow", MCP_USAGE);
         let folder = args.next().context(MCP_USAGE)?;
         let real = fs::canonicalize(&folder)
-            .with_context(|| format!("Cannot open the folder {folder}"))?;
-        ensure!(real.is_dir(), "{folder} is not a folder");
+            .with_context(|| format!("Cannot open the folder {}", folder.display()))?;
+        ensure!(real.is_dir(), "{} is not a folder", folder.display());
         allow.push(real);
     }
     let board = open_or_create(Path::new(&path))?;
@@ -426,21 +442,29 @@ fn unpack(src: &Path, dst: &Path) -> Result<()> {
     let board = Board::open_read_only(src)?;
     left_out::report(&board);
     fs::create_dir_all(dst.join("images"))?;
-    let mut files = archive::files_of_board(&board.doc);
-    archive::keep_available(&mut files, &board.storage, &board.doc);
-    for (kind, key) in files {
-        let bytes = board.storage.bytes(kind, &key)?;
+    let mut lost = HashSet::new();
+    for (kind, key) in archive::files_of_board(&board.doc) {
+        let Ok(bytes) = board.storage.bytes(kind, &key) else {
+            lost.insert(key);
+            continue;
+        };
         let out = dst.join(kind.folder()).join(&key);
         if let Some(parent) = out.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::write(&out, bytes)?;
     }
-    fs::write(
-        dst.join("board.json"),
-        serde_json::to_vec_pretty(&board.doc)?,
-    )?;
+    let mut doc = board.doc.clone();
+    let lost = doc.leave_out(&lost);
+    fs::write(dst.join("board.json"), serde_json::to_vec_pretty(&doc)?)?;
+    say_unreadable(lost);
     Ok(())
+}
+
+fn say_unreadable(lost: usize) {
+    if let Some(line) = left_out::unreadable(lost) {
+        eprintln!("{line}");
+    }
 }
 
 fn build(out: &Path, folder: &Path) -> Result<()> {
@@ -505,15 +529,14 @@ fn apply_job(board: &mut Board, job: &Job, company: &company::Company) -> Result
     result
 }
 
-fn script_value(path: &str) -> Result<Value> {
-    let (mut batch, base): (Value, PathBuf) = if path == "-" {
+fn script_value(path: &Path) -> Result<Value> {
+    let (mut batch, base): (Value, PathBuf) = if path == Path::new("-") {
         (serde_json::from_reader(io::stdin())?, PathBuf::from("."))
     } else {
-        let file = Path::new(path);
-        let bytes = fs::read(file).with_context(|| format!("Reading {path}"))?;
+        let bytes = fs::read(path).with_context(|| format!("Reading {}", path.display()))?;
         (
             serde_json::from_slice(&bytes)?,
-            file.parent().map(Path::to_path_buf).unwrap_or_default(),
+            path.parent().map(Path::to_path_buf).unwrap_or_default(),
         )
     };
     if batch.is_array() {
@@ -536,10 +559,11 @@ fn script_value(path: &str) -> Result<Value> {
     Ok(batch)
 }
 
-fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
+fn headless(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+    let is_flag = |s: &OsString| s.to_string_lossy().starts_with('-');
     let path = PathBuf::from(
         args.next()
-            .filter(|s| !s.starts_with('-'))
+            .filter(|s| !is_flag(s))
             .context("refdesk -b BOARD [--import FILE] [--run FILE] [--render PNG] [--read]")?,
     );
     let mut job = Job {
@@ -549,15 +573,17 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
         read: false,
     };
     while let Some(flag) = args.next() {
-        let value = |args: &mut dyn Iterator<Item = String>| {
+        let flag = flag.to_string_lossy();
+        let value = |args: &mut dyn Iterator<Item = OsString>| {
             args.next()
-                .filter(|s| s == "-" || !s.starts_with('-'))
+                .filter(|s| s == "-" || !is_flag(s))
+                .map(PathBuf::from)
                 .with_context(|| format!("Expected a path after {flag}"))
         };
-        match flag.as_str() {
-            "--import" => job.imports.push(value(&mut args)?.into()),
+        match &*flag {
+            "--import" => job.imports.push(value(&mut args)?),
             "--run" if job.script.is_none() => job.script = Some(script_value(&value(&mut args)?)?),
-            "--render" if job.output.is_none() => job.output = Some(value(&mut args)?.into()),
+            "--render" if job.output.is_none() => job.output = Some(value(&mut args)?),
             "--read" if !job.read => job.read = true,
             _ => bail!("Unknown or repeated option: {flag}. See refdesk --help"),
         }

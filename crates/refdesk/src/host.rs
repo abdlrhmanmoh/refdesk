@@ -21,7 +21,7 @@ use crate::pdf::{self, Pages};
 use crate::settings::AI_OFF;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use refdesk_core::{BG, Extra, Item, Pt, Rect, Shape, View, bounds, document::Comment};
+use refdesk_core::{BG, Extra, Item, Pt, Rect, Shape, View, bounds, check_rect, document::Comment};
 use refdesk_engine::{
     archive::Storage,
     assets,
@@ -1015,8 +1015,9 @@ fn dispatch(
                 args["search"].as_str(),
             );
             if let Some(ids) = ids {
+                let wanted: HashSet<u64> = ids.iter().filter_map(Value::as_u64).collect();
                 if let Some(items) = state["items"].as_array_mut() {
-                    items.retain(|it| ids.iter().any(|id| id.as_u64() == it["id"].as_u64()));
+                    items.retain(|it| it["id"].as_u64().is_some_and(|id| wanted.contains(&id)));
                 }
             } else {
                 let with = board.doc.items.iter().filter(|i| !i.extra.is_empty());
@@ -1047,7 +1048,7 @@ fn dispatch(
             } else if let Some(group) = args.get("group") {
                 board.focus_group(group.as_str().context("expected a group path")?)?;
             } else if let Some(region) = args.get("region") {
-                let region: refdesk_core::Rect = serde_json::from_value(region.clone())?;
+                let region = parse_region(region)?;
                 board.doc.view = View::fit(region, board.screen, 32.);
             } else {
                 board.focus(None)?;
@@ -1089,10 +1090,8 @@ fn dispatch(
         }
         "board_say" => {
             let text = args["text"].as_str().context("expected text")?;
-            ensure!(
-                !text.is_empty() && text.len() <= 1000,
-                "text must be 1-1000 characters"
-            );
+            ensure!(!text.is_empty(), TOO_LONG);
+            check_said(text)?;
             company.say(agent_name, text);
             Ok(Reply::json(&json!({"said": text})))
         }
@@ -1100,7 +1099,25 @@ fn dispatch(
     }
 }
 
+/// The longest message to the person, in bytes.
+const SAID: usize = 1000;
+const TOO_LONG: &str = "what you say must be 1-1000 characters";
+
+fn check_said(text: &str) -> Result<()> {
+    ensure!(text.len() <= SAID, TOO_LONG);
+    Ok(())
+}
+
+/// A place on a board, where every item could be too.
+fn parse_region(region: &Value) -> Result<Rect> {
+    let region = serde_json::from_value(region.clone())?;
+    check_rect(region)?;
+    Ok(region)
+}
+
+/// The operations of a `board_edit`, before anything of the call is done.
 fn parse_ops(args: &Value) -> Result<Vec<Op>> {
+    check_said(args["say"].as_str().unwrap_or_default())?;
     let ops: Vec<Op> = serde_json::from_value(args["ops"].clone()).context("expected ops")?;
     ensure!((1..=512).contains(&ops.len()), "expected 1-512 operations");
     Ok(ops)
@@ -1137,7 +1154,7 @@ fn view(board: &Board, args: &Value) -> Result<Reply> {
             );
             (vec![item], item.bounds, 0.)
         } else if let Some(ids) = args["ids"].as_array() {
-            let wanted: Vec<u64> = ids.iter().filter_map(Value::as_u64).collect();
+            let wanted: HashSet<u64> = ids.iter().filter_map(Value::as_u64).collect();
             let items: Vec<_> = board
                 .doc
                 .items
@@ -1153,7 +1170,7 @@ fn view(board: &Board, args: &Value) -> Result<Reply> {
                 32.,
             )
         } else if let Some(region) = args.get("region") {
-            let region: refdesk_core::Rect = serde_json::from_value(region.clone())?;
+            let region = parse_region(region)?;
             (board.doc.items.iter().collect(), region, 0.)
         } else {
             (board.doc.items.iter().collect(), viewport, 0.)
@@ -1928,5 +1945,83 @@ mod tests {
         assert!(ask(json!({"ops": [op, {"op": "fly"}]})).contains("expected ops"));
         w.host.leaving.store(true, Ordering::SeqCst);
         assert_eq!(ask(json!({"ops": [op]})), LEAVING);
+    }
+
+    /// A call holds the board, which the window needs for every frame.
+    #[test]
+    fn a_long_list_of_ids_does_not_hold_the_board_up() {
+        let w = Window::open();
+        let last = w.person(|board| {
+            let shape = Shape::Note {
+                text: "a".into(),
+                min_height: None,
+            };
+            let note = |id| Item::new(id, shape.clone(), [0., 0., 100., 50.], "#ffe4a1", 16.);
+            let notes = (1..=10_000).map(note).collect();
+            board.apply_edit(refdesk_core::Edit::Add(notes)).unwrap()[9_999]
+        });
+        let ids = vec![last; 200_000];
+        let since = Instant::now();
+        let ops = json!([{"op": "group", "ids": ids}]);
+        w.call("Pi", "board_edit", json!({"ops": ops}));
+        let read = w.call("Pi", "board_read", json!({"ids": ids}));
+        assert_eq!(read["items"].as_array().unwrap().len(), 1);
+        w.call("Pi", "board_view", json!({"ids": ids, "width": 128}));
+        assert!(
+            since.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            since.elapsed()
+        );
+        let board = lock(&w.host.host.board);
+        assert!(board.get(last).unwrap().group.is_some());
+    }
+
+    /// The error of a call, which has changed nothing.
+    fn refused(w: &Window, tool: &str, args: Value) -> String {
+        let agent = Agent {
+            id: "Pi".into(),
+            name: "Pi".into(),
+        };
+        let (view, items, revision) = {
+            let board = lock(&w.host.host.board);
+            let view = board.doc.view;
+            (
+                (view.center, view.zoom),
+                board.doc.items.len(),
+                board.doc.revision,
+            )
+        };
+        let reply = w.host.call(&agent, tool, args, &Stop::default());
+        let board = lock(&w.host.host.board);
+        assert_eq!(board.doc.items.len(), items);
+        assert_eq!(board.doc.revision, revision);
+        assert_eq!((board.doc.view.center, board.doc.view.zoom), view);
+        match reply {
+            Ok(_) => panic!("it was done"),
+            Err(why) => why,
+        }
+    }
+
+    #[test]
+    fn what_an_ai_says_with_an_edit_is_as_short_as_any_message() {
+        let w = Window::open();
+        let ops = json!([{"op": "note", "x": 0, "y": 0, "text": "a"}]);
+        let long = "x ".repeat(5000);
+        let error = refused(&w, "board_edit", json!({"ops": ops, "say": long}));
+        assert!(error.contains("1000"), "{error}");
+        assert!(w.host.host.company.said().is_empty());
+        w.call("Pi", "board_edit", json!({"ops": ops, "say": "Done"}));
+        assert_eq!(w.host.host.company.said().len(), 1);
+    }
+
+    #[test]
+    fn a_region_that_is_no_place_on_a_board_is_refused() {
+        let w = Window::open();
+        for region in [json!([1.7e308, 0, 1.7e308, 1]), json!([0, 0, -5, 5])] {
+            for tool in ["board_focus", "board_view"] {
+                let error = refused(&w, tool, json!({"region": region}));
+                assert!(error.contains("bounds"), "{error}");
+            }
+        }
     }
 }
