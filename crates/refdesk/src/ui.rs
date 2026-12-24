@@ -38,6 +38,8 @@ mod clipboard;
 mod comments;
 #[cfg(test)]
 mod crop_pick;
+#[cfg(windows)]
+mod drops;
 mod eyedropper;
 mod files;
 #[cfg(test)]
@@ -73,7 +75,9 @@ use clipboard::Clipboard;
 use comments::Comments;
 use eyedropper::Eyedropper;
 use files::Files;
-use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Releases, Task, block_on};
+use jobs::{
+    Added, Adding, Batch, Importer, Opened, Opener, Pick, Picking, Releases, Task, block_on,
+};
 use links::Links;
 use menu::Menu;
 use navigator::Navigator;
@@ -180,8 +184,10 @@ pub struct BoardApp {
     hidden: bool,
     adding: Option<Adding>,
     /// Files waiting for the ones before them, each batch with its board and
-    /// place, and whether it was dropped.
-    queued: VecDeque<(Vec<PathBuf>, Storage, Pt, bool)>,
+    /// place.
+    queued: VecDeque<(Batch, Storage, Pt)>,
+    #[cfg(windows)]
+    drops: drops::Drops,
     copying: Option<(u64, Task<Result<PathBuf, String>>)>,
     /// Copied items and pasted pictures, through the system clipboard.
     clipboard: Clipboard,
@@ -402,6 +408,8 @@ impl BoardApp {
             assets,
             error,
             window,
+            #[cfg(windows)]
+            drops: drops::Drops::new(wake.clone()),
             wake,
             refuse,
             pick: Box::new(jobs::system_dialog),
@@ -523,13 +531,21 @@ impl BoardApp {
 
     /// Read `paths` for the board on screen, after any being read already.
     fn add(&mut self, paths: Vec<PathBuf>, dropped: bool) {
-        if paths.is_empty() || matches!(self.leaving, Some(Leaving::Close)) || self.may_close {
+        self.add_batch(Batch {
+            paths,
+            dropped,
+            loose: Vec::new(),
+        });
+    }
+
+    fn add_batch(&mut self, batch: Batch) {
+        if batch.len() == 0 || matches!(self.leaving, Some(Leaving::Close)) || self.may_close {
             return;
         }
         let board = lock(&self.board);
         let (storage, at) = (board.storage.clone(), board.doc.view.center);
         drop(board);
-        self.queued.push_back((paths, storage, at, dropped));
+        self.queued.push_back((batch, storage, at));
         self.add_next();
         // The line that says so is drawn above where this was asked.
         self.wake.now();
@@ -537,16 +553,14 @@ impl BoardApp {
 
     fn add_next(&mut self) {
         while self.adding.is_none() {
-            let Some((paths, storage, at, dropped)) = self.queued.pop_front() else {
+            let Some((batch, storage, at)) = self.queued.pop_front() else {
                 return;
             };
             if same_storage(&lock(&self.board).storage, &storage) {
                 let importer = self.importer.clone();
-                self.adding = Some(Adding::start(
-                    &self.wake, importer, storage, paths, at, dropped,
-                ));
+                self.adding = Some(Adding::start(&self.wake, importer, storage, batch, at));
             } else {
-                self.other_board(paths.len());
+                self.other_board(batch.len());
             }
         }
     }
@@ -1119,6 +1133,8 @@ impl eframe::App for BoardApp {
             },
         );
         self.size_keys(ui.ctx());
+        #[cfg(windows)]
+        self.take_drops(frame);
         // What the AIs did meanwhile is told once it is over.
         if self.slideshow(ui, frame) {
             return;
