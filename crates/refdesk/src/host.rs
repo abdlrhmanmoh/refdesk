@@ -207,10 +207,10 @@ impl Waking {
             // What differs now is the person's doing; what differs after the call is not.
             self.desk.notice(&board);
             let (items, view) = (board.doc.items.clone(), board.doc.view);
-            let selection = board.selection.clone();
+            let (selection, comments) = (board.selection.clone(), board.doc.comments.clone());
             let reply = run(&mut board, &self.host.company, agent, tool, &args, files);
             self.desk.absorb(&board);
-            self.report(agent, &board, &items, view, selection);
+            self.report(agent, &board, (&items, &comments), view, selection);
             if waits && reply.is_ok() {
                 let (tx, rx) = mpsc::channel();
                 board.hurry_saves();
@@ -321,7 +321,7 @@ impl Waking {
         &self,
         agent: &Agent,
         board: &Board,
-        items: &Arc<Vec<Item>>,
+        (items, comments): (&Arc<Vec<Item>>, &Arc<Vec<Comment>>),
         from: View,
         selection: Vec<u64>,
     ) {
@@ -329,6 +329,16 @@ impl Waking {
         if !Arc::ptr_eq(items, &board.doc.items)
             && let Some(what) = company::difference(items, &board.doc.items)
         {
+            self.host.company.tell(News::Changed { by: by(), what });
+        }
+        if !Arc::ptr_eq(comments, &board.doc.comments) {
+            let said = |all: &[Comment]| all.iter().map(|c| c.thread.len()).sum::<usize>();
+            let what = match board.doc.comments.len() > comments.len() {
+                true => "left a comment",
+                false if said(&board.doc.comments) > said(comments) => "answered a comment",
+                false => "marked a comment as done",
+            };
+            let what = what.into();
             self.host.company.tell(News::Changed { by: by(), what });
         }
         let to = board.doc.view;
@@ -458,6 +468,10 @@ struct Call {
 }
 
 impl Call {
+    fn is_empty(&self) -> bool {
+        self.messages.is_empty() && self.comments.is_empty()
+    }
+
     fn append(&mut self, later: &mut Call) {
         self.messages.append(&mut later.messages);
         self.comments.append(&mut later.comments);
@@ -551,9 +565,9 @@ impl Desk {
         state.dispatch();
     }
 
-    /// Whether a message is still waiting for an AI to take it.
+    /// Whether a message or comment is still waiting for an AI to take it.
     pub fn kept(&self) -> bool {
-        !lock(&self.0).pending.messages.is_empty()
+        !lock(&self.0).pending.is_empty()
     }
 
     /// The AI that has got a message since the last time this was asked.
@@ -583,7 +597,7 @@ impl Desk {
         let mut state = lock(&self.0);
         let call = std::mem::take(&mut state.pending);
         let since = state.look(agent);
-        if !call.messages.is_empty() {
+        if !call.is_empty() {
             state.took = Some(agent.to_owned());
         }
         let mut news = state.asked(&call);
@@ -715,7 +729,7 @@ impl State {
 
     /// Give what is pending to the AI that started waiting last.
     fn dispatch(&mut self) {
-        if self.pending.messages.is_empty() && self.pending.comments.is_empty() {
+        if self.pending.is_empty() {
             return;
         }
         if let Some(waiter) = self.waiting.iter_mut().rev().find(|w| !w.stop.is_set()) {
@@ -741,7 +755,7 @@ impl State {
         if news.is_empty() {
             return None;
         }
-        if !call.messages.is_empty() {
+        if !call.is_empty() {
             self.took = Some(agent.to_owned());
         }
         let since = self.look(agent).unwrap_or(0);
@@ -1142,7 +1156,10 @@ fn add(board: &mut Board, args: &Value, items: Vec<Item>) -> Result<Reply> {
         (Some(x), Some(y)) => Some([x, y]),
         _ => None,
     };
+    // What is selected is the person's say, also when an AI adds something.
+    let selection = board.selection.clone();
     let ids = board.add_new(items, at)?;
+    board.selection = selection;
     Ok(Reply::json(
         &json!({"ids": ids, "revision": board.doc.revision}),
     ))

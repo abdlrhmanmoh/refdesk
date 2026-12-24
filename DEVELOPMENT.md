@@ -172,19 +172,25 @@ refdesk board_history '{"direction":"undo"}'
 - `board_read` returns items back to front with their IDs and bounds, the selection (`selected` is set only when there is exactly one), camera, revision, open comments and saved `views` and `groups`. `limit` defaults to 200, at most 500; 0 gives the summary alone. A freehand line has `point_count` in place of `points`; read it by `ids` for the points. Fields a [newer version](FORMAT.md#damaged-and-newer-boards) wrote are likewise only named, in `newer_fields`, and shown in full by `ids`; no tool can write them. Items of kinds this build does not know are left out of the list and of `total` and counted in `from_newer_refdesk`. With `ids`, `limit` is ignored.
 - `board_view` returns a PNG and the `[x,y,width,height]` region it covers; the CLI writes only the PNG. Pass `id` (one picture), `ids`, `all` or `region`, or nothing for the current view.
 - `board_edit` accepts 1–512 operations: `image`, `video`, `model`, `note`, `stroke`, `arrow`, `rect`, `ellipse`, `transform`, `update`, `crop`, `arrange`, `rotate`, `mirror`, `front`, `back`, `delete`, `group`, `ungroup`, `comment`, `reply`, `done`. A batch is one undo step, except that comments are not part of undo.
-- `board_focus` takes at most one of `id`, `view` (exact name), `group` (path, including subgroups) or `region`; with none it fits the board. Avoid moving the camera unless asked.
+- `board_focus` takes at most one of `id`, `view` (exact name), `group` (path, including subgroups) or `region`; with none it fits the board. Only a group is also selected: otherwise the selection is the person's. Alt+Left takes them back to where they were. Avoid moving the camera unless asked.
 - `board_history` undoes or redoes the calling AI's own changes only. See [Undo](#undo).
 - Pass the `revision` from `board_read` to reject stale edits.
 
 Coordinates grow right and down.
 
+### What the person sees
+
+`crates/refdesk/src/company.rs` keeps who called, whether it is waiting in `board_watch` or working, and what it said; `ui/assistants.rs` and `ui/comments.rs` show it. An AI counts as working until 15 s after its last call. The dialog behind the AI button can keep every AI out: all calls then fail and say why, waits end, and it holds until it is switched on again or the window closes.
+
+`refdesk mcp` does not open the window when a call finds none, on purpose: closing the window is how a person ends access.
+
 ### Files an AI may read
 
-A `board_add_image` or `board_edit` that names a file in the board's own folder (for a packed board, the folder the file is in, with its subfolders) just works, and so does a picture sent as `data` or `svg`. For any other path the window asks the person, once per folder: allow the folder, only these files, or no. This includes `refdesk board_*` from a shell. What they allow is kept in memory until the window closes or opens another board.
+A `board_add_image` or `board_edit` that names a file in the board's own folder (for a packed board, the folder the file is in, with its subfolders) just works, and so does a picture sent as `data` or `svg`. For any other path the window asks the person, once per folder: allow the folder, only these files, or no. The dialog behind the AI button lists what is allowed and takes it back. This includes `refdesk board_*` from a shell. What they allow is kept in memory until the window closes or opens another board.
 
 - `..` and links are resolved first, and the question shows where the file really is. The file that was decided on is the one that is opened, also if a link is put in its place meanwhile.
 - The files a `.gltf` model is made of are asked about too, once the model itself may be read.
-- A question waits 50 s, then the call fails and says that the person has not answered. Other calls go on meanwhile. After a no, the same AI is not asked about again for that folder for 5 s.
+- A question waits 50 s, as common AI apps give up on a call after a minute. If the client sends a progress token, it is told every 15 s that the call still runs, and the question waits 5 minutes. Then the call fails and says that the person has not answered, and the window keeps a line about it. Other calls go on meanwhile. After a no, the same AI is not asked about again for that folder for 5 s.
 - A refusal does not say whether the file exists.
 - Jobs with `-b` are the person's own and read what the person can.
 

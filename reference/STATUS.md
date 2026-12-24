@@ -33,8 +33,10 @@ Seen on the way, small: the Save as and export dialogs start in the home folder 
 suggests `refdesk.png` instead of the board's name.
 
 Next, in this order:
-1. **See and revoke what an AI may read** (ROADMAP.md). Asking itself is done: `crates/refdesk/src/gate.rs` and
-   `ui/question.rs`. What is allowed is in `Gate`, but the window does not list it yet.
+1. ~~See and revoke what an AI may read~~ Done, with who is there, messages, comments and an off switch: `company.rs`,
+   `ui/assistants.rs`, `ui/comments.rs`. From a review of the MCP side on 24 Dec. Tried with a real Pi in a window: it
+   listened, got a message, pinned a comment, got the answer and drew. Left out on purpose: opening the window when an AI
+   calls (see DEVELOPMENT.md). Left for later: a read-only mode for headless use, and `refdesk mcp --doctor`.
 2. **What the GTK editor does and this does not:** a second launch hands its board to the open window or brings it forward;
    dropped pictures land where they are dropped; `--import` and `build` take folders with their subfolders; the messages
    "Board saved" and, after an AI's edit, that it can be undone; the words "Missing image" on a lost picture.
@@ -102,7 +104,7 @@ out here. Serving verified; running in a real browser not yet (no browser on thi
 **Still stubbed, by decision:** `refdesk-media` and `refdesk-model` (the `wip/media` and
 `wip/model3d` branches were never compiled; video/3D items have no live rendering yet).
 `refdesk-figure` and `refdesk-cutout` are not wired into the app.
-The window does not show comments (MCP can create them;
+The person cannot pin a comment yet, only answer (MCP can create them;
 `figure`, `pose`, `paint`, `unpaint` and `cutout` ops are listed by the tools but rejected).
 `board_view` ignores `labels`; `board_add_image` does not fetch URLs.
 The window does not keep earlier versions.
@@ -110,7 +112,6 @@ The window does not keep earlier versions.
 **Known problems (from reading the code; window ones not seen on a desktop):**
 - On Windows older than 11 24H2 a console window shows for a moment when Refdesk starts. Neither that nor its absence on
   newer ones has been seen on a real computer yet.
-- A `refdesk board_*` command that fails says "Open Refdesk first" above the real reason, also when Refdesk is open.
 - An AI app that still runs the GTK `refdesk mcp` gets "EOF while parsing a value" from this window until it is reloaded.
 - `--import` and `build` do not take folders (`build` is flat).
 - In a folder shared by several users, only the one whose lock file it is can edit a board.

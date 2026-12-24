@@ -109,7 +109,7 @@ Untested. `cargo build --release --locked` is the expected way to build; the [ma
 
 ### The easy way: let your AI set it up
 
-[Install Refdesk](#install), open it, then paste this into your AI assistant:
+[Install Refdesk](#install) and open it. Click **Connect an AI** at the bottom, then **Copy message for your AI**, and paste it into your AI assistant. The message has the right path in it already. If you can't find the button, use this one:
 
 ```text
 Connect yourself to Refdesk, the reference board app on this computer, so you can see and edit my open board.
@@ -180,7 +180,9 @@ The tools are `board_read`, `board_view`, `board_edit`, `board_watch`, `board_sa
 
 ### Work together live
 
-Tell your assistant to work live with you on the board. Then change what you like, and when you want its help, type in **Ask AI** at the bottom of the window and press **Enter**. Send it empty to mean "look at what I did". It gets your message, your selection and a short list of what you changed.
+Tell your assistant to work live with you on the board. Then change what you like, and when you want its help, type in **Ask AI** at the bottom of the window and press **Enter**. Send it empty to mean "look at what I did". It gets your message, your selection and a short list of what you changed. The **/** key goes straight to the field.
+
+The button beside it says who is there, such as **Claude Code is listening**, and that is who gets your message. What an AI says appears in a line above, with its name. It can also pin comments to the board: click one to read it, answer, or mark it as done.
 
 Nothing else you do calls it, so it doesn't spend your usage while you work. If no assistant is waiting, your message is kept for the next one that looks.
 
@@ -190,7 +192,7 @@ Nothing else you do calls it, so it doesn't spend your usage while you work. If 
 - **Explore a design:** “Sketch a version of this camera with a deeper grip to the right of the reference. Leave the original where it is.”
 - **Organize a mood board:** “Arrange only my selected images in tidy rows. Leave space below for sketches.”
 
-**Privacy:** Refdesk shares board snapshots on request, not a continuous view of your desktop. Selecting an image doesn’t limit access to that image. Only connect clients you trust. They can read and edit the whole board and send data to their model provider. They can add files from the board's own folder; for a file anywhere else, Refdesk asks you first, in the window. Your answer holds until you close Refdesk or open another board. Close the Refdesk window to stop desktop access, or disconnect the headless server in your client.
+**Privacy:** Refdesk shares board snapshots on request, not a continuous view of your desktop. Selecting an image doesn’t limit access to that image. Only connect clients you trust. They can read and edit the whole board and send data to their model provider. They can add files from the board's own folder; for a file anywhere else, Refdesk asks you first, in the window. Your answer holds until you close Refdesk or open another board. To stop that, click the AI button at the bottom and untick **Let AIs see and change this board**, or close the window; there you also see and take back what they may read. Disconnect a headless server in your client.
 
 ## Build a board without opening a window
 
@@ -211,7 +213,7 @@ refdesk -b Study.refdesk --import one.jpg --import two.png --render Study.png
 
 ## Not ported yet
 
-- Comments in the window. MCP can create them, but the window doesn't show them.
+- Writing a new comment yourself. You can read and answer those of an AI.
 - Handing a board to a window that is already open. A second start gets an error instead.
 - Animated GIFs, video playback, 3D models, posable figures and background removal.
 

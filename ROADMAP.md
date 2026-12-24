@@ -17,8 +17,12 @@ desktop basics, then new artist features.
 - [x] Ask before an AI reads files outside the board's folder; headless refuses
   unless started with `--allow FOLDER`. Resolve links so an allowed folder cannot
   lead out of itself.
-- [ ] Show which AI clients are connected and which folders they may read, with a
+- [x] Show which AI clients are connected and which folders they may read, with a
   way to revoke a folder, and a copy-ready setup snippet.
+- [ ] Undo a chosen change by an AI, not only its last one, from a list that says
+  what each was.
+- [ ] Let the person pin a comment, and choose which AI a message is for when
+  several are listening.
 
 ### Before the first release
 

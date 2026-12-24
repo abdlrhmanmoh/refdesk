@@ -31,6 +31,7 @@ use std::{
 mod actions;
 mod assistants;
 mod clipboard;
+mod comments;
 #[cfg(test)]
 mod crop_pick;
 mod eyedropper;
@@ -54,6 +55,7 @@ pub use files::{remember, startup};
 
 use actions::Action;
 use clipboard::Clipboard;
+use comments::Comments;
 use eyedropper::Eyedropper;
 use files::Files;
 use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Releases, Task, block_on};
@@ -131,6 +133,7 @@ pub struct BoardApp {
     asking: Asking,
     /// What is typed for the AI and not yet sent.
     ask: String,
+    comments: Comments,
     /// What was copied last to connect an AI.
     copied: Option<&'static str>,
     widget: BoardWidget,
@@ -356,6 +359,7 @@ impl BoardApp {
             gate,
             asking: Asking::default(),
             ask: String::new(),
+            comments: Comments::default(),
             copied: None,
             widget: BoardWidget::new(),
             assets,
@@ -781,6 +785,7 @@ impl BoardApp {
         let old = std::mem::replace(&mut *board, *fresh);
         self.gate.forget();
         self.company.forget();
+        self.comments = Comments::default();
         drop(board);
         self.releases.add(move || drop(old));
         self.refuse.store(false, Ordering::SeqCst);
@@ -1056,7 +1061,8 @@ impl eframe::App for BoardApp {
             || self.navigator.is_some()
             || self.help.is_some()
             || ui.memory(|m| {
-                m.has_focus(assistants::field()) || m.had_focus_last_frame(assistants::field())
+                let mut fields = [assistants::field(), comments::field()].into_iter();
+                fields.any(|f| m.has_focus(f) || m.had_focus_last_frame(f))
             });
         if !typing
             && !self.leaving()
@@ -1081,7 +1087,8 @@ impl eframe::App for BoardApp {
         }
 
         // Keys typed into the message field are not meant for the board.
-        let typing = typing || ui.memory(|m| m.has_focus(assistants::field()));
+        let typing = typing
+            || ui.memory(|m| m.has_focus(assistants::field()) || m.has_focus(comments::field()));
         if !typing && !self.leaving() && !self.widget.busy() {
             self.help_key(ui.ctx());
             self.ask_key(ui.ctx());
@@ -1130,6 +1137,11 @@ impl eframe::App for BoardApp {
                 || self.widget.tools.tool() == Tool::Crop,
             self.widget.busy(),
         );
+        let quiet = self.widget.busy()
+            || self.widget.editing()
+            || self.leaving.is_some()
+            || self.widget.tools.tool() == Tool::Crop;
+        self.comments(ui.ctx(), quiet);
         self.navigator_dialog(ui.ctx());
         self.help_dialog(ui.ctx());
         self.check_on_top(ui.ctx(), frame);

@@ -212,6 +212,9 @@ impl BoardApp {
             });
             self.hidden = false;
             ctx.memory_mut(|m| m.request_focus(field()));
+            // The field takes letters from the frame after its next one, and a
+            // window at rest would draw that only for the first letter.
+            ctx.request_repaint();
         }
     }
 
@@ -266,6 +269,7 @@ impl BoardApp {
             }
         }
 
+        self.list_comments(ui);
         // What there is to do first comes first.
         if ais.is_empty() {
             self.connecting(ui, true);
@@ -331,7 +335,7 @@ impl BoardApp {
     }
 }
 
-fn title(ui: &mut Ui, text: &str) {
+pub(super) fn title(ui: &mut Ui, text: &str) {
     ui.add_space(10.);
     ui.label(RichText::new(text).strong().size(14.));
 }
@@ -442,8 +446,11 @@ mod tests {
         assert!(w.shows("Codex: Which one?") && w.shows("Pi: This one."));
         w.click("Close");
         assert!(!w.shows("This one."), "read");
-        // What was shown is not selected, and the person can go back.
+        // What an AI adds or shows is not selected, and the person can go back.
         lock(&w.h.state().board).selection = vec![3];
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>"#;
+        w.call("Pi", "board_add_image", json!({"svg": svg, "x": 0, "y": 0}))
+            .unwrap();
         let before = lock(&w.h.state().board).doc.view;
         w.call("Pi", "board_focus", json!({"id": 1})).unwrap();
         w.call("Pi", "board_focus", json!({"id": 2})).unwrap();
