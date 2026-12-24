@@ -24,7 +24,7 @@ fn damaged(dir: &Path, pack: bool) -> (PathBuf, PathBuf) {
         doc["items"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id": 9, "kind": "hologram"}));
+            .push(json!({"id": 9, "kind": "note"}));
     };
     let file = if pack {
         rewrite_document(&root, break_it);

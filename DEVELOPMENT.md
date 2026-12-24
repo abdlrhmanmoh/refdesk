@@ -18,6 +18,15 @@ cargo xtask wasm                      # crates that must keep compiling for the 
 
 `cargo xtask ci` runs both xtask checks. The canvas pixel tests render offscreen; without a graphics adapter they print `skipped` and pass. CI installs a software Vulkan driver on Linux for that reason.
 
+CI runs the tier check, the wasm compile and the workspace tests. The 24 Dec review recommended also enforcing formatting and lints once the existing warnings are cleared:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+See [reference/STATUS.md](reference/STATUS.md) for the review follow-ups.
+
 ```sh
 cargo run --release -p refdesk-canvas --example bench   # offscreen frame costs
 ```
@@ -49,6 +58,8 @@ APPIMAGE_EXTRACT_AND_RUN=1 xvfb-run -a python3 packaging/appimage/smoke.py targe
 
 The build downloads a [versioned Type 2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108), checks its SHA-256 and appends the SquashFS payload. It bundles the keyboard, pointer and Wayland libraries the window loads at run time, and what they link against. The host supplies glibc, the GCC and C++ runtimes, Fontconfig, FreeType, the core X11 libraries and graphics drivers. The AppImage does not install file associations or register MCP clients.
 
+Both this build and the Windows one put the licence texts of the Rust crates, the standard library and the fonts in `share/licenses`, and stop when one is missing. `python3 packaging/licenses.py` checks that without building. A crate that is published without its text needs an entry there.
+
 The smoke test uses a temporary home and board and checks the CLI, headless stdio MCP and a live window. It tries the window on every display server the environment names; `--both` insists on X11 and Wayland, as the workflow does. Use `--headless-only` to skip the window check; omit `APPIMAGE_EXTRACT_AND_RUN=1` to test FUSE.
 
 **Actions → Linux AppImage → Run workflow** builds a test artifact without a release. Pushing a `v<version>` tag also prepares a **draft** release after the tests pass.
@@ -59,11 +70,11 @@ See [Windows setup](README.md#windows) for the MSYS2 UCRT64 build and [portable 
 
 ## Projects and imports
 
-A board is a `.refdesk` file or a folder with `board.json` and `images/`. With no path, the window opens the folder board `shared` in the data directory: `$XDG_DATA_HOME/refdesk` or `~/.local/share/refdesk` on Linux, `%LOCALAPPDATA%\refdesk` on Windows, `~/Library/Application Support/refdesk` on macOS. `REFDESK_HOME` replaces that directory, which also moves the socket used by `refdesk mcp`. Set it to the same private directory for the window and its clients.
+A board is a `.refdesk` file or a folder with `board.json` and `images/`. With no path, the window opens the last board, or `Workspace.refdesk` in the data directory if there is none: `$XDG_DATA_HOME/refdesk` or `~/.local/share/refdesk` on Linux, `%LOCALAPPDATA%\refdesk` on Windows, `~/Library/Application Support/refdesk` on macOS. `REFDESK_HOME` replaces that directory, which also moves the socket used by `refdesk mcp`. Set it to the same private directory for the window and its clients.
 
 Only one process can edit a board at a time. The window, `mcp --headless` and `-b` jobs that edit take a [lock](FORMAT.md#locking) and fail at once if someone else has it. Jobs that only read work beside them and see the last save. The lock files are the GTK editor's.
 
-Imported originals are stored byte for byte. Pictures: PNG, JPEG, WebP, BMP and GIF, up to 64 MB and 20,000 pixels per side. SVG, TIFF and icons are converted. Video and 3D files (up to 256 MB) and ZIPs of pictures or a model are accepted. A folder can't be imported with `--import` or dropped on the window.
+Imported originals are stored byte for byte. Pictures: PNG, JPEG, WebP, BMP and GIF, up to 64 MB and 20,000 pixels per side. SVG, TIFF and icons are converted. Video and 3D files (up to 256 MB) and ZIPs of pictures or a model are accepted. A folder dropped on the window, or chosen with **Add folder…**, adds the pictures in it and its subfolders; a board folder dropped on its own is opened. `--import` takes files only.
 
 ```sh
 refdesk build Vehicle.refdesk VehicleRefs    # a new board from the files directly inside a folder
@@ -74,7 +85,7 @@ refdesk pack Vehicle-editable Vehicle-v2.refdesk
 
 `build` skips subfolders and fails on any file it can't import. `build`, `pack` and `unpack` don't overwrite.
 
-The window saves after every edit, on a thread of its own, and opens, converts and imports on others (`crates/refdesk/src/ui/jobs.rs`). A `board_edit`, `board_add_image` or `board_history` call in the window answers once its save is on disk; if that failed, the change is still on the board and the answer has `"saved": false`. It does not keep earlier versions yet, although the engine can.
+The window saves after every edit, on a thread of its own, and opens, converts and imports on others (`crates/refdesk/src/ui/jobs.rs`). A `board_edit`, `board_add_image` or `board_history` call in the window answers once its save is on disk; if that failed, the change is still on the board and the answer has `"saved": false`. Where the file system cannot clone files (ext4, NTFS), a save of a packed board copies all its pictures, so the next automatic one then pauses for 1 to 10 seconds and covers every change made meanwhile; Ctrl+S, closing, leaving and those three calls end the pause. An AI that makes many edits in a row therefore still costs a copy each: put them in one `board_edit`. It does not keep earlier versions yet, although the engine can.
 
 ## Headless CLI
 
@@ -136,7 +147,7 @@ refdesk board_focus '{}'
 refdesk board_history '{"direction":"undo"}'
 ```
 
-- `board_read` returns items back to front with their IDs and bounds, the selection (`selected` is set only when there is exactly one), camera, revision, open comments and saved `views` and `groups`. `limit` defaults to 200, at most 500; 0 gives the summary alone. A freehand line has `point_count` in place of `points`; read it by `ids` for the points. With `ids`, `limit` is ignored.
+- `board_read` returns items back to front with their IDs and bounds, the selection (`selected` is set only when there is exactly one), camera, revision, open comments and saved `views` and `groups`. `limit` defaults to 200, at most 500; 0 gives the summary alone. A freehand line has `point_count` in place of `points`; read it by `ids` for the points. Fields a [newer version](FORMAT.md#damaged-and-newer-boards) wrote are likewise only named, in `newer_fields`, and shown in full by `ids`; no tool can write them. Items of kinds this build does not know are left out of the list and of `total` and counted in `from_newer_refdesk`. With `ids`, `limit` is ignored.
 - `board_view` returns a PNG and the `[x,y,width,height]` region it covers; the CLI writes only the PNG. Pass `id` (one picture), `ids`, `all` or `region`, or nothing for the current view.
 - `board_edit` accepts 1–512 operations: `image`, `video`, `model`, `note`, `stroke`, `arrow`, `rect`, `ellipse`, `transform`, `update`, `crop`, `arrange`, `rotate`, `mirror`, `front`, `back`, `delete`, `group`, `ungroup`, `comment`, `reply`, `done`. A batch is one undo step, except that comments are not part of undo.
 - `board_focus` takes at most one of `id`, `view` (exact name), `group` (path, including subgroups) or `region`; with none it fits the board. Avoid moving the camera unless asked.
@@ -177,3 +188,5 @@ The tool list names only what this build does; every word of it is paid for by e
 ## How the board is drawn
 
 The window uses `refdesk-canvas` (GPU, through wgpu). It decodes pictures on worker threads and streams them into textures within a 512 MiB budget. Exports, headless jobs, MCP pictures and stored previews use `refdesk-render` (CPU). The canvas draws notes as pictures made by `refdesk-render`. The two paths are meant to look the same; see the rules in [ARCHITECTURE.md](ARCHITECTURE.md#rules).
+
+The controls are told to screen readers through AccessKit, which does nothing until one asks. `crates/refdesk/src/ui/names.rs` checks that they have names. The items on the board are not named yet.

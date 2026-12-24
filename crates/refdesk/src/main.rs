@@ -3,6 +3,7 @@ mod dialog;
 mod failed;
 mod gate;
 mod host;
+mod left_out;
 mod ui;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -45,6 +46,7 @@ fn main() -> Result<()> {
             };
             if op == "pack" {
                 let board = open_board_read_only(Path::new(&src))?;
+                left_out::report(&board);
                 archive::create(Path::new(&dst), &board)
             } else {
                 unpack(Path::new(&src), Path::new(&dst))
@@ -63,7 +65,7 @@ refdesk NAME.refdesk            Open a portable file, a board folder or board.js
 refdesk NAME.pur                Convert a PureRef board to NAME.refdesk and open it
 
 refdesk -b BOARD [OPTIONS]      Run without a window
-  --import PATH                 Add an image or folder (repeatable)
+  --import FILE                 Add an image or other file (repeatable)
   --run FILE                    Apply one JSON board_edit batch (- for stdin)
   --render PNG                  Export a new full-board PNG (- for stdout)
   --read                        Print the board as JSON (default with no options)
@@ -74,7 +76,7 @@ refdesk mcp --headless BOARD    Open or create a project for standalone stdio MC
 
 refdesk pack DIR NAME.refdesk   Package a directory or compact a file
 refdesk unpack FILE DIR         Restore an editable directory
-refdesk build NAME.refdesk DIR  Create a project from an image tree
+refdesk build NAME.refdesk DIR  Create a project from the files in a folder, without its subfolders
 
 Desktop commands (require an open window):
 refdesk board_read [JSON]       Inspect the live board
@@ -122,6 +124,7 @@ fn headless_mcp(mut args: impl Iterator<Item = String>) -> Result<()> {
         allow.push(real);
     }
     let board = open_or_create(Path::new(&path))?;
+    left_out::report(&board);
     let revision = board.doc.revision;
     let board = Arc::new(Mutex::new(board));
     let host = host::BoardHost {
@@ -137,6 +140,7 @@ fn headless_mcp(mut args: impl Iterator<Item = String>) -> Result<()> {
     if board.doc.revision != revision {
         board.checkpoint()?;
     }
+    left_out::report_copy(&board);
     served.map_err(anyhow::Error::from)
 }
 
@@ -332,8 +336,11 @@ fn native_window(title: String, make: MakeApp) -> Result<(), eframe::Error> {
 fn unpack(src: &Path, dst: &Path) -> Result<()> {
     ensure!(!dst.try_exists()?, "{} already exists", dst.display());
     let board = Board::open_read_only(src)?;
+    left_out::report(&board);
     fs::create_dir_all(dst.join("images"))?;
-    for (kind, key) in archive::files_of(board.doc.items.iter()) {
+    let mut files = archive::files_of_board(&board.doc);
+    archive::keep_available(&mut files, &board.storage, &board.doc);
+    for (kind, key) in files {
         let bytes = board.storage.bytes(kind, &key)?;
         let out = dst.join(kind.folder()).join(&key);
         if let Some(parent) = out.parent() {
@@ -351,16 +358,22 @@ fn unpack(src: &Path, dst: &Path) -> Result<()> {
 fn build(out: &Path, folder: &Path) -> Result<()> {
     let stage = tempfile::tempdir()?;
     let mut board = Board::open(stage.path().to_path_buf())?;
-    let mut files: Vec<PathBuf> = fs::read_dir(folder)?
+    let (folders, mut files): (Vec<PathBuf>, Vec<PathBuf>) = fs::read_dir(folder)?
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file())
-        .collect();
+        .filter(|p| p.is_file() || p.is_dir())
+        .partition(|p| p.is_dir());
     files.sort();
     for file in files {
         let items = refdesk_engine::assets::import(&board.storage, &file, None)?;
         board.add_new(items, None)?;
     }
-    archive::create(out, &board)
+    archive::create(out, &board)?;
+    match folders.len() {
+        0 => {}
+        1 => eprintln!("Left out 1 subfolder: build takes only the files directly in a folder."),
+        n => eprintln!("Left out {n} subfolders: build takes only the files directly in a folder."),
+    }
+    Ok(())
 }
 
 struct Job {
@@ -431,7 +444,7 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
     let path = PathBuf::from(
         args.next()
             .filter(|s| !s.starts_with('-'))
-            .context("refdesk -b BOARD [--import PATH] [--run FILE] [--render PNG] [--read]")?,
+            .context("refdesk -b BOARD [--import FILE] [--run FILE] [--render PNG] [--read]")?,
     );
     let mut job = Job {
         imports: vec![],
@@ -483,11 +496,15 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
         Board::open_locked(lock)?
     } else if editing {
         let mut board = open_board(&path)?;
+        left_out::report(&board);
         apply_job(&mut board, &job, &say)?;
         board.checkpoint()?;
+        left_out::report_copy(&board);
         board
     } else {
-        open_board_read_only(&path)?
+        let board = open_board_read_only(&path)?;
+        left_out::report(&board);
+        board
     };
     if let Some(out) = &job.output {
         let png = refdesk_render::export(

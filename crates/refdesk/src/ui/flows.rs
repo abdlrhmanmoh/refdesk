@@ -753,7 +753,7 @@ fn a_damaged_board_says_where_the_original_is() {
     drop(board_in(dir.path()));
     let mut doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     let items = doc["items"].as_array_mut().unwrap();
-    items.push(json!({"id": 9, "kind": "hologram"}));
+    items.push(json!({"id": 9, "kind": "note"}));
     fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
     let original = fs::read(&file).unwrap();
 
@@ -764,6 +764,51 @@ fn a_damaged_board_says_where_the_original_is() {
     w.until("the copy", |w| w.shows("The original is kept at "));
     let copy = w.dir.path().join("board (damaged copy).json");
     assert_eq!(fs::read(copy).unwrap(), original);
+}
+
+#[test]
+fn a_board_from_a_newer_version_is_not_called_damaged() {
+    // One item with an unknown field, one of an unknown kind and, in the second
+    // round, a setting that cannot be kept.
+    for (lost, kind) in [(false, "note"), (true, "model")] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("board.json");
+        drop(board_in(dir.path()));
+        let mut doc: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        doc["glow"] = json!([1, 2]);
+        doc["next"] = json!(9);
+        doc["items"][0]["glow"] = json!({"deep": true});
+        let mut other = doc["items"][0].clone();
+        (other["id"], other["kind"]) = (json!(2), json!(kind));
+        if lost {
+            (other["asset"], other["look"]) = (json!("a.glb"), json!("toon"));
+        }
+        let items = doc["items"].as_array_mut().unwrap();
+        items.push(other);
+        items.push(json!({"id": 3, "kind": "hologram"}));
+        fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+
+        let mut w = Open::of(Board::open(dir.path().to_owned()).unwrap(), dir);
+        assert!(w.shows("1 item in "));
+        assert!(w.shows("was made by a newer Refdesk. It is not shown here, but kept."));
+        assert!(!w.shows("damaged"));
+        assert_eq!(w.shows("1 detail in "), lost);
+        assert_eq!(w.shows("2 items"), true, "the unknown one is not counted");
+        // Panning is enough for a save on the way out.
+        lock(&w.h.state().board).doc.view.center = [40., 50.];
+        w.ask_to_close();
+        w.until("the close", |w| w.told_to_close());
+        let saved: Value =
+            serde_json::from_slice(&fs::read(w.dir.path().join("board.json")).unwrap()).unwrap();
+        assert_eq!(saved["view"]["center"], json!([40.0, 50.0]));
+        assert_eq!(saved["glow"], doc["glow"]);
+        assert_eq!(saved["items"][0], doc["items"][0]);
+        assert_eq!(saved["items"][2], doc["items"][2]);
+        let copy = w.dir.path().join("board (newer copy).json");
+        assert_eq!(copy.exists(), lost);
+        assert_eq!(w.shows("The original is kept at "), lost);
+        assert!(!w.dir.path().join("board (damaged copy).json").exists());
+    }
 }
 
 fn board_in(dir: &Path) -> Board {
@@ -780,4 +825,76 @@ fn board_in(dir: &Path) -> Board {
         })
         .unwrap();
     board
+}
+
+/// A window whose board has just been saved by copying it, so that automatic
+/// saves pause for longer than any test waits.
+fn paced() -> Open {
+    let (mut board, dir) = board();
+    board
+        .background_saves_with(|_, _| Duration::from_secs(3600))
+        .unwrap();
+    let mut w = Open::of(board, dir);
+    w.delete(1);
+    w.settled();
+    assert_eq!(w.on_disk(), 2);
+    w
+}
+
+#[test]
+fn a_pausing_save_counts_as_unsaved_and_ctrl_s_ends_the_pause() {
+    let mut w = paced();
+    w.delete(2);
+    for _ in 0..20 {
+        w.step();
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(lock(&w.h.state().board).save_pending());
+    assert_eq!(w.on_disk(), 2);
+    w.h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    w.step();
+    w.settled();
+    assert_eq!(w.on_disk(), 1);
+}
+
+#[test]
+fn an_ai_that_waits_for_the_disk_ends_the_pause() {
+    let mut w = paced();
+    w.delete(2);
+    for n in 2..5 {
+        let reply = answer(&call(&w, "board_edit", note_op()));
+        assert!(!reply[0].contains("saved"), "{reply:?}");
+        assert_eq!(w.on_disk(), n, "with what the person did before");
+    }
+}
+
+#[test]
+fn leaving_ends_the_pause_also_for_what_arrives_meanwhile() {
+    let mut w = paced();
+    w.delete(2);
+    let go = w.hold_imports();
+    let files = w.files(&["a.png"]);
+    w.drop_files(files);
+    w.ask_to_close();
+    w.settled();
+    assert_eq!(w.on_disk(), 1);
+    // Saved after the save that closing asked for.
+    drop(go);
+    w.until("the close", Open::told_to_close);
+    assert_eq!(w.on_disk(), 2);
+
+    let mut w = paced();
+    w.delete(2);
+    let next = other();
+    w.h.state_mut().open(next.path().to_owned());
+    w.until("the other board", |w| w.items() == 0);
+    assert_eq!(w.on_disk(), 1);
+
+    let mut w = paced();
+    w.delete(2);
+    let path = w.dir.path().join("copy.refdesk");
+    let storage = lock(&w.h.state().board).storage.clone();
+    w.h.state_mut().save_as(storage, path.clone());
+    w.until("the new name", |w| w.root().ends_with("copy.refdesk"));
+    assert_eq!(w.items(), 1);
 }

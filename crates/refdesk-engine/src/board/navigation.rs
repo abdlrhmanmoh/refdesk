@@ -27,7 +27,7 @@ impl Board {
         let view = self.doc.view;
         check_view(view)?;
         self.edit_navigation(Name::View(name.to_owned()), |nav| {
-            nav.views.insert(name.to_owned(), view);
+            nav.views.insert(name.to_owned(), view.into());
         })
     }
 
@@ -71,12 +71,8 @@ impl Board {
     }
 
     pub fn recall_view(&mut self, name: &str) -> Result<()> {
-        self.doc.view = *self
-            .doc
-            .navigation
-            .views
-            .get(name)
-            .context("Unknown view")?;
+        let saved = self.doc.navigation.views.get(name);
+        self.doc.view = saved.context("Unknown view")?.view();
         Ok(())
     }
 
@@ -98,7 +94,7 @@ impl Board {
         ensure!(!members.is_empty(), "Unknown group: {name}");
         let mut selection = Vec::with_capacity(members.len());
         let region = bounds(self.doc.items.iter().filter_map(|item| {
-            if members.contains(&item.id) {
+            if members.contains(&item.id) && !item.is_unknown() {
                 selection.push(item.id);
                 Some(item.outline())
             } else {

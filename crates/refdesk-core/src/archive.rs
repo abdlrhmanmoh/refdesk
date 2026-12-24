@@ -1,7 +1,7 @@
 //! Stored ZIP64 layout and bounded reads, also used by the editor's writer.
 use crate::{
     AssetKind, Assets, Item, MAX_IMAGE, View,
-    document::{Comment, Document, V2},
+    document::{Comment, Document, Lost, V2},
     valid_asset,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -39,15 +39,17 @@ pub struct PackedBoard {
     pub revision: u64,
     pub comments: Arc<Vec<Comment>>,
     pub background: Option<String>,
-    /// Records and values left out or replaced by `open_loose`.
+    /// What `open_loose` left out or replaced: damage, and what a newer version
+    /// wrote and this one cannot keep.
     pub lost: usize,
+    pub newer: usize,
     index: Index,
 }
 
 impl PackedBoard {
     pub fn open(path: &Path) -> Result<Self> {
         let (index, doc) = Index::open(path)?;
-        Ok(Self::new(index, doc, 0))
+        Ok(Self::new(index, doc, Lost::default()))
     }
 
     /// Opens a damaged board, leaving out what cannot be read.
@@ -56,7 +58,7 @@ impl PackedBoard {
         Ok(Self::new(index, doc, lost))
     }
 
-    fn new(mut index: Index, doc: Document, lost: usize) -> Self {
+    fn new(mut index: Index, doc: Document, lost: Lost) -> Self {
         // Only the editor needs the original JSON for change detection.
         index.document = Vec::new();
         Self {
@@ -65,7 +67,8 @@ impl PackedBoard {
             revision: doc.revision,
             comments: doc.comments,
             background: doc.background,
-            lost,
+            lost: lost.damaged,
+            newer: lost.newer,
             index,
         }
     }
@@ -117,17 +120,10 @@ fn check_members(index: &Index, doc: &mut Document, loose: bool) -> Result<usize
             "archive missing one or more image, video or model members"
         );
         ensure!(
-            lost < doc.items.len(),
+            lost < doc.items.len() - doc.unknown_items(),
             "This board is damaged and nothing on it could be read"
         );
-        doc.items_mut().retain(present);
-        let ids: HashSet<u64> = doc.items.iter().map(|i| i.id).collect();
-        Arc::make_mut(&mut doc.navigation)
-            .groups
-            .retain(|_, members| {
-                members.retain(|id| ids.contains(id));
-                !members.is_empty()
-            });
+        doc.retain_items(present);
     }
     let orphan = |item: &Item| {
         item.picture()
@@ -192,12 +188,12 @@ impl Index {
 
     /// The container has to be sound; what is in it may be damaged or missing
     /// its files. Also returns how much was left out, as `parse_loose` counts.
-    pub fn open_loose(path: &Path) -> Result<(Self, Document, usize)> {
+    pub fn open_loose(path: &Path) -> Result<(Self, Document, Lost)> {
         let index = Self::parse(File::open(path)?)?;
-        let (mut doc, lost) = Document::parse_loose(&index.document)?;
+        let (mut doc, mut lost) = Document::parse_loose(&index.document)?;
         index.check_version(&doc)?;
-        let missing = check_members(&index, &mut doc, true)?;
-        Ok((index, doc, lost + missing))
+        lost.damaged += check_members(&index, &mut doc, true)?;
+        Ok((index, doc, lost))
     }
 
     fn check_version(&self, doc: &Document) -> Result<()> {

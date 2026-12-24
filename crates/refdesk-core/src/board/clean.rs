@@ -1,5 +1,6 @@
 //! Keeps the sound parts of loosely typed values from scripts and damaged files.
 use super::{Ink, Pose, valid_color};
+use crate::Extra;
 use serde_json::Value;
 
 /// Most surface points all lines on one model may hold together.
@@ -50,6 +51,11 @@ pub fn clean_pose(value: &Value) -> Option<Pose> {
 
 /// Lines drawn on a model. `at` is mesh, triangle and two weights for every point.
 pub fn clean_ink(value: &Value) -> Option<Vec<Ink>> {
+    ink_with(value, |_| Extra::default())
+}
+
+/// `extra` picks what else is kept of a line.
+pub(crate) fn ink_with(value: &Value, extra: impl Fn(&Value) -> Extra) -> Option<Vec<Ink>> {
     let mut left = INK_MAX;
     let mut out = Vec::new();
     for stroke in value.as_array()?.iter().take(4000) {
@@ -87,6 +93,7 @@ pub fn clean_ink(value: &Value) -> Option<Vec<Ink>> {
             color: color.into(),
             size: size.clamp(0.0005, 0.3),
             at,
+            extra: extra(stroke),
         });
     }
     (!out.is_empty()).then_some(out)

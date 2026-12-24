@@ -419,5 +419,5 @@ fn joints_that_make_no_sense_are_not_a_crash() {
         }
     }
     let camera = Camera::default();
-    assert_eq!(fit([], camera, 1.0), camera);
+    assert_eq!(fit([], camera.clone(), 1.0), camera);
 }

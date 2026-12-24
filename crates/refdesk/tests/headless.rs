@@ -62,10 +62,16 @@ fn names(dir: &Path) -> Vec<String> {
 
 /// One `mcp --headless` session making these tool calls.
 fn mcp(dir: &TempDir, board: &str, calls: &[(&str, Value)]) -> Vec<Value> {
+    mcp_saying(dir, board, calls).0
+}
+
+/// The same, with what it said on stderr.
+fn mcp_saying(dir: &TempDir, board: &str, calls: &[(&str, Value)]) -> (Vec<Value>, String) {
     let mut child = refdesk(dir)
         .args(["mcp", "--headless", board])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mut input = child.stdin.take().unwrap();
@@ -101,8 +107,9 @@ fn mcp(dir: &TempDir, board: &str, calls: &[(&str, Value)]) -> Vec<Value> {
         })
         .collect();
     drop(input);
-    assert!(child.wait().unwrap().success());
-    replies
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    (replies, String::from_utf8(out.stderr).unwrap())
 }
 
 #[test]
@@ -294,4 +301,150 @@ fn headless_mcp_reads_only_the_folder_of_the_board_and_those_allowed() {
     ] {
         fails(&dir, args);
     }
+}
+
+#[test]
+fn build_takes_the_files_of_a_folder_and_says_what_it_leaves_out() {
+    let dir = tempdir().unwrap();
+    let refs = dir.path().join("refs");
+    fs::create_dir(&refs).unwrap();
+    fs::copy(PNG, refs.join("a.png")).unwrap();
+    let said = |board: &str| {
+        let out = run(&dir, &["build", board, "refs"]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stdout.is_empty());
+        assert_eq!(read(&dir, board)["total"], 1);
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert_eq!(said("none.refdesk"), "");
+    // Only the folder itself is looked into, so what is in these is not counted.
+    fs::create_dir_all(refs.join("hands/left")).unwrap();
+    fs::copy(PNG, refs.join("hands/b.png")).unwrap();
+    assert!(said("one.refdesk").starts_with("Left out 1 subfolder:"));
+    fs::create_dir(refs.join("feet")).unwrap();
+    assert!(said("two.refdesk").starts_with("Left out 2 subfolders:"));
+}
+
+/// board.json inside a folder or file, through `unpack`.
+fn document(dir: &TempDir, board: &str) -> Value {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = dir.path().join(board);
+    let folder = if path.is_dir() {
+        path
+    } else {
+        let out = format!("unpacked-{n}");
+        ok(dir, &["unpack", board, &out]);
+        dir.path().join(out)
+    };
+    serde_json::from_slice(&fs::read(folder.join("board.json")).unwrap()).unwrap()
+}
+
+/// What a newer version wrote survives every command, and stderr tells it from
+/// damage.
+#[test]
+fn a_board_from_a_newer_version_goes_through_every_command() {
+    let dir = tempdir().unwrap();
+    fs::write(
+        dir.path().join("ops.json"),
+        r#"[{"op":"note","x":900,"y":0,"text":"added"}]"#,
+    )
+    .unwrap();
+    ok(&dir, &["-b", BOARD, "--import", PNG]);
+    ok(&dir, &["unpack", BOARD, "folder"]);
+    let file = dir.path().join("folder/board.json");
+    let mut doc = document(&dir, "folder");
+    doc["glow"] = json!({"a": [1.5, null]});
+    doc["next"] = json!(100);
+    doc["items"][0]["glow"] = json!("x".repeat(5000));
+    let hologram = json!({"id": 50, "kind": "hologram", "size": "big"});
+    doc["items"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, hologram.clone());
+    fs::write(&file, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let kept = |board: &str| {
+        let now = document(&dir, board);
+        assert_eq!(now["glow"], doc["glow"], "{board}");
+        assert_eq!(now["items"][0], hologram, "{board}");
+        assert_eq!(now["items"][1], doc["items"][1], "{board}");
+        now["items"].as_array().unwrap().len()
+    };
+    let said = |out: &Output| {
+        assert!(out.status.success(), "{out:?}");
+        let said = String::from_utf8(out.stderr.clone()).unwrap();
+        assert!(
+            said.contains("1 item in ") && said.contains("made by a newer Refdesk"),
+            "{said}"
+        );
+        assert!(!said.contains("damaged") && !said.contains("cannot be kept"));
+    };
+
+    said(&run(&dir, &["pack", "folder", "packed.refdesk"]));
+    assert_eq!(kept("packed.refdesk"), 2);
+    for board in ["folder", "packed.refdesk"] {
+        said(&run(&dir, &["-b", board, "--run", "ops.json"]));
+        assert_eq!(kept(board), 3);
+        said(&run(&dir, &["-b", board, "--read"]));
+
+        let note = json!({"ops": [{"op": "note", "x": 10, "y": 900, "text": "more"}]});
+        let ids = json!({"ids": [doc["items"][1]["id"]]});
+        let calls = [
+            ("board_edit", note),
+            ("board_read", json!({})),
+            ("board_read", ids),
+        ];
+        let (replies, said) = mcp_saying(&dir, board, &calls);
+        assert!(said.contains("made by a newer Refdesk"), "{said}");
+        assert!(!said.contains("damaged"), "{said}");
+        // An unknown item is counted but not listed; unknown fields are named
+        // in a list and shown on request.
+        let list = &replies[1];
+        assert_eq!((&list["total"], &list["lost"]), (&json!(3), &json!(0)));
+        assert_eq!(
+            list["from_newer_refdesk"],
+            json!({"items_not_shown": 1, "details_lost": 0})
+        );
+        assert_eq!(list["items"][0]["newer_fields"], json!(["glow"]));
+        assert!(list["items"][0].get("glow").is_none());
+        assert!(list["items"][1].get("newer_fields").is_none());
+        assert_eq!(replies[2]["items"][0]["glow"], doc["items"][1]["glow"]);
+        assert_eq!(kept(board), 4);
+    }
+    let found = names(&dir.path().join("folder"));
+    assert!(found.iter().all(|n| !n.contains("copy")), "{found:?}");
+    assert!(names(dir.path()).iter().all(|n| !n.contains("copy")));
+
+    // Damage is said as damage, with the place of the original.
+    let mut broken = document(&dir, "folder");
+    let items = broken["items"].as_array_mut().unwrap();
+    items.push(json!({"id": 60, "kind": "note"}));
+    fs::write(&file, serde_json::to_vec(&broken).unwrap()).unwrap();
+    let (replies, said) = mcp_saying(&dir, "folder", &[("board_read", json!({}))]);
+    assert_eq!(replies[0]["lost"], 1);
+    assert!(said.contains("1 damaged item in "), "{said}");
+    assert!(!said.contains("The original is kept"), "nothing was saved");
+    let out = run(&dir, &["-b", "folder", "--run", "ops.json"]);
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert!(said.contains("1 damaged item in "), "{said}");
+    assert!(said.contains("board (damaged copy).json"), "{said}");
+    assert_eq!(kept("folder"), 5);
+}
+
+/// Files that only an unknown field names go into packed boards and out again.
+#[test]
+fn packing_takes_the_files_of_unknown_fields_along() {
+    let dir = tempdir().unwrap();
+    ok(&dir, &["-b", BOARD, "--import", PNG]);
+    ok(&dir, &["unpack", BOARD, "folder"]);
+    fs::copy(PNG, dir.path().join("folder/images/mask-1.png")).unwrap();
+    let mut doc = document(&dir, "folder");
+    doc["backdrop"] = json!({"file": "mask-1.png", "other": "gone-1.png"});
+    let text = serde_json::to_vec(&doc).unwrap();
+    fs::write(dir.path().join("folder/board.json"), text).unwrap();
+    ok(&dir, &["pack", "folder", "packed.refdesk"]);
+    ok(&dir, &["unpack", "packed.refdesk", "again"]);
+    let mask = fs::read(dir.path().join("again/images/mask-1.png")).unwrap();
+    assert_eq!(mask, fs::read(PNG).unwrap());
+    assert_eq!(document(&dir, "again")["backdrop"], doc["backdrop"]);
 }

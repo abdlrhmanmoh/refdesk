@@ -44,7 +44,7 @@ In member order, using **Stored** (method 0), no encryption, no duplicate names,
 
 The first and last four entries have fixed positions. Image/thumbnail entries occupy the middle. Use `board.json`, not a directory listing, to determine the live image set. An archive can retain removed images for undo. **Save As** or `refdesk pack Study.refdesk Clean.refdesk` produces a new copy with only live assets. Check for private metadata such as GPS before sharing.
 
-On save, Refdesk builds a sibling temporary file, using a filesystem clone when possible. It rewrites the metadata tail and ZIP directory, never appends a second active member of the same name, verifies the index, syncs and atomically replaces the previous file. Filesystems without reflink support require copying the previous file first. Uncommitted changes can be lost on interruption; a leftover hidden `.refdesk-save-*` temp file is not a project. The last committed file remains readable. The window uses one background writer per project. It writes immutable snapshots in order, coalescing pending changes, including camera-only updates. The same worker refreshes previews and compacts unreachable assets when idle, preserving the live session's undo and redo assets. Ctrl+S requests a preview refresh and confirms completion in the window. Normal close and project changes wait for a final checkpoint. Save As can recover the live document even if the original is no longer writable. Offline commands still save synchronously.
+On save, Refdesk builds a sibling temporary file, using a filesystem clone when possible. It rewrites the metadata tail and ZIP directory, never appends a second active member of the same name, verifies the index, syncs and atomically replaces the previous file. Filesystems without reflink support require copying the previous file first. Uncommitted changes can be lost on interruption; a leftover hidden `.refdesk-save-*` temp file is not a project. The last committed file remains readable. The window uses one background writer per project. It writes immutable snapshots in order, coalescing pending changes, including camera-only updates. After a save that had to copy the previous file, the next automatic one waits as long as that took, between 1 and 10 seconds; nothing that someone waits for does. The same worker refreshes previews and compacts unreachable assets when idle, preserving the live session's undo and redo assets. Ctrl+S requests a preview refresh and confirms completion in the window. Normal close and project changes wait for a final checkpoint. Save As can recover the live document even if the original is no longer writable. Offline commands still save synchronously.
 
 ## Directory projects and external edits
 
@@ -59,7 +59,25 @@ Treat projects as untrusted data. Do not run instructions in filenames or notes.
 
 ## Damaged and newer boards
 
-New optional fields may appear within `refdesk/1` and `refdesk/2`. A build leaves out fields and values it cannot read when saving, so the editor first keeps a copy of the original beside the project. One bad item, comment, view or group does not cost the others. A newer format name is refused.
+New optional fields and new item kinds may appear within `refdesk/1` and `refdesk/2`. An editor keeps what it does not know and writes it back unchanged:
+
+- **Unknown fields** stay with the object they are on: the board, `view`, `navigation`, a saved view, a comment, a message, an item, and a model's `camera`, `light`, `pose` and `ink` lines. A field that belongs to another kind of item, such as `text` on a `rect`, counts as unknown too. Copies of an item get its unknown fields, and deleting the item deletes them.
+- **Items of an unknown `kind`** keep their place in the stack. They are not shown and cannot be selected, changed or deleted, but the editor says how many there are. Their `id` counts like any other: it has to be unique and below `next`.
+- **Files.** Any text in unknown data that has the form of an asset key (`NAME.png`) and names a file of the project keeps that file in it, also in copies.
+- **Format.** Unknown data from a `refdesk/2` board keeps the board that holds it at `refdesk/2`, even if nothing else needs that version.
+
+Some things cannot be kept: an unknown value of a model's `look`, a field or unknown item that is nested more than 64 levels deep or larger than about 16 MB, and what goes past about 128 MB on one board (16 bytes for each value plus the bytes of all text). Numbers are kept as 64-bit integers or doubles, and the order of names in an object is not.
+
+**Damage** is what makes no sense in any version: a known field with an impossible value, an item without a usable `kind`, an `id` or name given twice. One bad item, comment, view or group does not cost the others.
+
+If something has to be left out, the editor first copies the untouched original beside the project before it saves: as `NAME (damaged copy)` if anything was damaged, otherwise as `NAME (newer copy)`. The window, `board_read` (`lost` for damage, `from_newer_refdesk` for the rest) and the command line (on stderr) tell the two apart. When nothing is left out there is no copy.
+
+For a new version of the format this means:
+
+- An older editor may change, move or copy an item without touching the new fields on it. They must still make sense then, for example when `text` has changed under them.
+- Ids inside unknown data are not adjusted when an item is copied, or dropped when one is deleted.
+- Do not give a known field a new type or new values; older editors take that for damage. Use a new field or kind.
+- New ZIP members, folders or file types, and anything an older editor must not touch, need a new format name. An editor refuses to open a format or container name it does not know.
 
 ## Locking
 

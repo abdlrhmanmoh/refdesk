@@ -341,6 +341,9 @@ impl NoteEditor {
         view: View,
     ) {
         let response = ui.interact(rect, field().with("area"), Sense::click_and_drag());
+        // Only for the pointer: a screen reader has the field.
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_hidden());
         if response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Text);
         }

@@ -152,9 +152,11 @@ fn damaged_boards_keep_what_can_be_read() {
     let (doc, lost) = Document::parse_loose(&bytes).unwrap();
     let want = &js["out"];
     // The web counts the five items. Here every other record and value that
-    // goes or changes counts too, and a comment with a taken number stays.
+    // goes or changes counts too, and a comment with a taken number stays. The
+    // item of an unknown kind is not damage and is kept.
     assert_eq!(want["lost"], 5);
-    assert_eq!(lost, 25);
+    assert_eq!((lost.damaged, lost.newer), (24, 0));
+    assert_eq!((doc.unknown_items(), doc.items[1].id), (1, 2));
     assert_eq!(doc.comments.len(), 2);
     assert_eq!(doc.comments[0].thread[0].text, "twin of an item");
     assert_eq!(doc.comments[0].id, 21);
@@ -165,7 +167,8 @@ fn damaged_boards_keep_what_can_be_read() {
     assert_eq!(doc.background, None);
     assert_eq!(doc.navigation.groups.len(), 1);
     assert_eq!(doc.navigation.groups["A"], [1]);
-    let ids: Vec<u64> = doc.items.iter().map(|i| i.id).collect();
+    let known: Vec<&Item> = doc.items.iter().filter(|i| !i.is_unknown()).collect();
+    let ids: Vec<u64> = known.iter().map(|i| i.id).collect();
     assert_eq!(
         json!(ids),
         json!(
@@ -177,12 +180,12 @@ fn damaged_boards_keep_what_can_be_read() {
                 .collect::<Vec<_>>()
         )
     );
-    let picture = doc.items[0].picture().unwrap();
+    let picture = known[0].picture().unwrap();
     assert_eq!(
-        (picture.turns, picture.pixels, doc.items[0].group),
+        (picture.turns, picture.pixels, known[0].group),
         (3, None, None)
     );
-    let model = doc.items[2].model().unwrap();
+    let model = known[2].model().unwrap();
     assert_eq!((model.camera.yaw, model.camera.zoom), (35., 2.));
     assert_eq!(model.pose.as_ref().unwrap().joints["a"], [10., 0., 0.]);
     assert!(model.ink.is_empty() && model.time.is_none());

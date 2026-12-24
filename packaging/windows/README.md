@@ -68,10 +68,12 @@ uploads the tested ZIP; it never publishes a release.
 
 ## Notices
 
-Refdesk is MIT-licensed (see `LICENSE` in the bundle). Any MSYS2 runtime
-DLLs are dynamically linked; keep them replaceable. See `share/licenses`
-for the installed MSYS2 notices (a superset, including build tools) and the
-GCC runtime exception. `share/licenses/crates` contains notices from Cargo
-dependency packages. See [MSYS2 packages](https://packages.msys2.org/) for
-package sources and [crates.io](https://crates.io/) for Rust crates. Review
-notices and source redistribution obligations before any public distribution.
+Refdesk is MIT-licensed (see `LICENSE` in the bundle). Any MSYS2 runtime DLLs
+are dynamically linked; keep them replaceable. See `share/licenses` for the
+installed MSYS2 notices (a superset, including build tools) and the GCC
+runtime exception. `share/licenses/crates` contains the licence texts of the
+Rust crates and fonts in the EXE, and `share/licenses/rust` those of the Rust
+standard library; a missing one stops the build (`packaging/licenses.py`). See
+[MSYS2 packages](https://packages.msys2.org/) for package sources and
+[crates.io](https://crates.io/) for Rust crates. Review notices and source
+redistribution obligations before any public distribution.

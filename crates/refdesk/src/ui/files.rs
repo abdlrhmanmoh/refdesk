@@ -3,7 +3,7 @@
 //! the data folder, keeps something, it is kept the same way here.
 
 use super::jobs::{Opened, Releases, Task};
-use super::{BoardApp, Leaving, Notice, lock, name_of};
+use super::{BoardApp, Leaving, Notice, dialog, lock, name_of};
 use crate::host::same_storage;
 use anyhow::{Result, anyhow};
 use refdesk_core::document::Document;
@@ -104,6 +104,7 @@ fn default_board(home: &Path) -> Result<(Board, Vec<String>)> {
                 home.display()
             ));
         }
+        notices.extend(crate::left_out::dropped(&old, &home.display().to_string()));
         archive::create(&default, &old)?;
     }
     Ok((Board::open_locked(lock)?, notices))
@@ -421,7 +422,7 @@ impl BoardApp {
     /// Over the board while it is written under its new name.
     pub(super) fn saving_as_dialog(&mut self, ctx: &egui::Context, name: &str) {
         let mut stay = false;
-        egui::Modal::new(egui::Id::unique("leaving")).show(ctx, |ui| {
+        dialog("leaving", "Save as").show(ctx, |ui| {
             ui.label(format!("Saving as {name}…"));
             stay = ui.button("Stay on this board").clicked();
         });

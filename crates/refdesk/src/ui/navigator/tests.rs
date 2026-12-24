@@ -665,7 +665,7 @@ fn a_view_or_selection_changed_by_an_ai_is_not_saved_unasked() {
     assert_eq!(w.revision(), revision);
     w.click("Save current view");
     assert!(!w.is_finding());
-    let saved = lock(&w.h.state().board).doc.navigation.views["Mine"];
+    let saved = lock(&w.h.state().board).doc.navigation.views["Mine"].view();
     assert_eq!(saved.center, [900., 900.]);
 
     w.find();

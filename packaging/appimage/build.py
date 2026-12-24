@@ -7,11 +7,16 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "packaging"))
+import licenses
+
 APP_ID = "io.refdesk.Refdesk"
+# With another version, look whether license-texts/appimage-runtime still fits.
 RUNTIME_URL = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
 RUNTIME_SHA256 = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
 # Match host graphics drivers and the host's /etc/fonts configuration.
@@ -86,6 +91,8 @@ def stage(app, binary):
     copy(binary, usr / "bin/refdesk")
     copy("packaging/appimage/AppRun", app / "AppRun")
     copy("LICENSE", usr / "share/doc/refdesk/LICENSE")
+    licenses.collect("x86_64-unknown-linux-gnu", usr / "share/licenses")
+    shutil.copytree(licenses.TEXTS / "appimage-runtime", usr / "share/licenses/appimage-runtime")
     for ext, folder in [("svg", "icons/hicolor/scalable/apps"), ("desktop", "applications"),
                         ("xml", "mime/packages")]:
         name = f"{APP_ID}.{ext}"

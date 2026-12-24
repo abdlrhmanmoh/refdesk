@@ -1,5 +1,9 @@
 //! A single writer per open window. CLI and offline boards save synchronously.
-use super::Board;
+//!
+//! Where a save has to copy the whole board, the next automatic one waits a
+//! while (see `pace`), and then covers all changes made meanwhile. Nothing that
+//! someone waits for does: `hurry_saves`.
+use super::{Board, pace};
 use crate::{archive::Storage, lock::Lock, platform, versions::Versions};
 use anyhow::{Context, Result, ensure};
 use refdesk_core::document::Document;
@@ -8,16 +12,18 @@ use std::{
     collections::HashSet,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, mpsc},
+    sync::{Arc, Condvar, Mutex, OnceLock, mpsc},
     thread,
+    time::{Duration, Instant},
 };
 
+/// True when the pictures had to be copied, for want of cloning.
 fn write(
     storage: &Storage,
     doc: &Document,
     refresh: bool,
     versions: Option<&Versions>,
-) -> Result<()> {
+) -> Result<bool> {
     match storage {
         Storage::Packed(p) => p.save(storage, doc, refresh, versions),
         Storage::Folder(root, stamp, _) => {
@@ -38,20 +44,20 @@ fn write(
             );
             platform::replace(out, &path)?;
             *expected = Some(next);
-            Ok(())
+            Ok(false)
         }
     }
 }
 
-/// Copy a damaged board's original aside, once, because saving drops what
-/// could not be read.
-fn keep_original(source: &Path, rescued: &OnceLock<PathBuf>) -> Result<()> {
+/// Copy a board's original aside, once, because saving drops what was damaged
+/// or too new to keep. `what` says which, in its name.
+fn keep_original(source: &Path, what: &str, rescued: &OnceLock<PathBuf>) -> Result<()> {
     if rescued.get().is_some() {
         return Ok(());
     }
     let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
     let (stem, ext) = (part(source.file_stem()), part(source.extension()));
-    let copy = platform::clone_beside(source)?;
+    let (copy, _) = platform::clone_beside(source)?;
     let target = (1..1000)
         .map(|n| {
             let count = if n == 1 {
@@ -59,25 +65,28 @@ fn keep_original(source: &Path, rescued: &OnceLock<PathBuf>) -> Result<()> {
             } else {
                 format!(" {n}")
             };
-            source.with_file_name(format!("{stem} (damaged copy{count}).{ext}"))
+            source.with_file_name(format!("{stem} ({what} copy{count}).{ext}"))
         })
         .find(|p| !p.exists())
-        .context("too many damaged copies beside the board")?;
+        .with_context(|| format!("too many {what} copies beside the board"))?;
     // On disk before the save that replaces the original.
     copy.as_file().sync_all()?;
-    platform::persist_new(copy, &target).context("Could not keep a copy of the damaged board")?;
+    platform::persist_new(copy, &target).context("Could not keep a copy of the original board")?;
     let _ = rescued.set(target);
     Ok(())
 }
 
-/// The original of a damaged board, and where to say what became of it.
-type Rescue = (PathBuf, Arc<OnceLock<PathBuf>>);
+/// The original of a board that was not read in full, what kind of copy it needs,
+/// and where to say what became of it.
+type Rescue = (PathBuf, &'static str, Arc<OnceLock<PathBuf>>);
 
 struct Save {
     rescue: Option<Rescue>,
     doc: Document,
     refresh: bool,
     versions: Option<Versions>,
+    /// Someone waits for it, so it does not pause first.
+    hurry: bool,
 }
 enum Work {
     Save,
@@ -86,9 +95,39 @@ enum Work {
     AfterSave(Box<dyn FnOnce(Option<String>) + Send>),
 }
 
+/// The next save. The lock protects only the handoff, never serialization,
+/// rendering or I/O.
+#[derive(Default)]
+struct Slot {
+    next: Mutex<Option<Save>>,
+    hurried: Condvar,
+}
+impl Slot {
+    /// Take the save out at `earliest`, or as soon as it is in a hurry.
+    fn take(&self, earliest: Instant) -> Save {
+        let mut next = self.next.lock().unwrap();
+        while next.as_ref().is_some_and(|save| !save.hurry) {
+            let left = earliest.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            next = self.hurried.wait_timeout(next, left).unwrap().0;
+        }
+        next.take().unwrap()
+    }
+    fn hurry(&self) {
+        if let Some(save) = self.next.lock().unwrap().as_mut() {
+            save.hurry = true;
+            self.hurried.notify_one();
+        }
+    }
+}
+
+/// How long to pause after a save, from whether it copied and what it took.
+type Pause = Box<dyn Fn(bool, Duration) -> Duration + Send>;
+
 pub(super) struct Writer {
-    // The lock protects only the handoff, never serialization, rendering or I/O.
-    next: Arc<Mutex<Option<Save>>>,
+    slot: Arc<Slot>,
     tx: mpsc::Sender<Work>,
     done: mpsc::Receiver<Result<bool>>,
     outstanding: Cell<usize>,
@@ -98,6 +137,7 @@ pub(super) struct Writer {
 /// right afterwards loses nothing.
 impl Drop for Writer {
     fn drop(&mut self) {
+        self.slot.hurry();
         // Closing the channel ends the thread once it has done the rest.
         drop(std::mem::replace(&mut self.tx, mpsc::channel().0));
         if let Some(thread) = self.thread.take()
@@ -109,27 +149,35 @@ impl Drop for Writer {
     }
 }
 impl Writer {
-    fn start(storage: Storage, lock: Option<Lock>) -> Result<Self> {
+    fn start(storage: Storage, lock: Option<Lock>, pause: Pause) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
         let (reply, done) = mpsc::channel();
-        let next = Arc::new(Mutex::new(None::<Save>));
-        let slot = next.clone();
+        let slot = Arc::new(Slot::default());
+        let queued = slot.clone();
         let thread = thread::Builder::new()
             .name("refdesk-save".into())
             .spawn(move || {
                 // Queued saves outlive a dropped board, so the lock does too.
                 let _lock = lock;
                 let mut error = None;
+                let mut earliest = Instant::now();
                 for work in rx {
                     match work {
                         Work::Save => {
-                            let job = slot.lock().unwrap().take().unwrap();
-                            let kept = job
-                                .rescue
-                                .map_or(Ok(()), |(source, to)| keep_original(&source, &to));
+                            let job = queued.take(earliest);
+                            let started = Instant::now();
+                            let kept = job.rescue.map_or(Ok(()), |(source, what, to)| {
+                                keep_original(&source, what, &to)
+                            });
                             let result = kept.and_then(|()| {
                                 write(&storage, &job.doc, job.refresh, job.versions.as_ref())
                             });
+                            let now = Instant::now();
+                            earliest = match result {
+                                Ok(copied) => earliest.max(now + pause(copied, now - started)),
+                                // What is not on disk is tried again at once.
+                                Err(_) => now,
+                            };
                             error = result.as_ref().err().map(|e| format!("{e:#}"));
                             let _ = reply.send(result.map(|_| job.refresh));
                         }
@@ -150,7 +198,7 @@ impl Writer {
                 }
             })?;
         Ok(Self {
-            next,
+            slot,
             tx,
             done,
             outstanding: Cell::new(0),
@@ -158,12 +206,14 @@ impl Writer {
         })
     }
     fn queue(&self, save: Save) -> Result<()> {
-        let mut slot = self.next.lock().unwrap();
+        let mut slot = self.slot.next.lock().unwrap();
         if let Some(job) = slot.as_mut() {
             // A newer autosave must not lose an outstanding Ctrl+S request.
             job.doc = save.doc;
             job.refresh |= save.refresh;
+            job.hurry |= save.hurry;
             job.versions = save.versions;
+            self.slot.hurried.notify_one();
         } else {
             self.tx
                 .send(Work::Save)
@@ -195,8 +245,17 @@ impl Board {
     /// Save on a background thread from now on. Save failures then arrive
     /// through `poll_save`; the board keeps every change in memory.
     pub fn background_saves(&mut self) -> Result<()> {
+        self.background_saves_with(pace::pause_after)
+    }
+    /// The same with another pause after each save, given whether it had to copy
+    /// the pictures and how long it took. For tests, which cannot wait that long.
+    pub fn background_saves_with(
+        &mut self,
+        pause: impl Fn(bool, Duration) -> Duration + Send + 'static,
+    ) -> Result<()> {
         if self.writer.is_none() {
-            self.writer = Some(Writer::start(self.storage.clone(), self.lock.clone())?);
+            let (storage, lock) = (self.storage.clone(), self.lock.clone());
+            self.writer = Some(Writer::start(storage, lock, Box::new(pause))?);
         }
         Ok(())
     }
@@ -208,19 +267,20 @@ impl Board {
         }
         doc
     }
-    /// A board opened with damage keeps a copy of the original beside it
+    /// A board that was not read in full keeps a copy of the original beside it
     /// before the first save over it.
     fn rescue(&self) -> Option<Rescue> {
-        if self.lost == 0 || self.rescued.get().is_some() {
+        if self.lost + self.newer == 0 || self.rescued.get().is_some() {
             return None;
         }
+        let what = if self.lost > 0 { "damaged" } else { "newer" };
         let source = match self.storage {
             Storage::Packed(_) => self.root.clone(),
             Storage::Folder(..) => self.root.join("board.json"),
         };
-        Some((source, self.rescued.clone()))
+        Some((source, what, self.rescued.clone()))
     }
-    /// Where the damaged original went, once the board has been saved over.
+    /// Where the original went, once the board has been saved over.
     pub fn rescue_copy(&self) -> Option<&Path> {
         self.rescued.get().map(|p| p.as_path())
     }
@@ -234,12 +294,13 @@ impl Board {
                 doc,
                 refresh,
                 versions: self.versions.clone(),
+                hurry: refresh,
             }),
             None => {
-                if let Some((source, to)) = rescue {
-                    keep_original(&source, &to)?;
+                if let Some((source, what, to)) = rescue {
+                    keep_original(&source, what, &to)?;
                 }
-                write(&self.storage, &doc, refresh, self.versions.as_ref())
+                write(&self.storage, &doc, refresh, self.versions.as_ref()).map(drop)
             }
         }
     }
@@ -268,7 +329,15 @@ impl Board {
             .as_ref()
             .is_some_and(|w| w.outstanding.get() > 0)
     }
+    /// Someone waits for what is queued, such as an AI for its answer or the
+    /// person to leave the board: save it now, whatever was written just before.
+    pub fn hurry_saves(&self) {
+        if let Some(writer) = &self.writer {
+            writer.slot.hurry();
+        }
+    }
     /// Run `callback` after the preceding save with its error, without blocking.
+    /// That save may still be pausing: see `hurry_saves`.
     /// It must not wait for whoever owns the board: dropping the board waits for
     /// the save thread.
     pub fn after_save(&self, callback: impl FnOnce(Option<String>) + Send + 'static) {
@@ -288,6 +357,7 @@ impl Board {
         }
         // This fence also waits for compaction, so an old writer cannot replace
         // a project after the window has switched away and reopened it.
+        self.hurry_saves();
         let (tx, rx) = mpsc::channel();
         self.after_save(move |error| {
             let _ = tx.send(error);
