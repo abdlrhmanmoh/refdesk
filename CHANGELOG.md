@@ -2,6 +2,10 @@
 
 Every build that is given to someone has a number of its own. It is under **About Refdesk** in the board menu.
 
+## 0.4.5 - 2026-12-24
+
+- Codex no longer reports an error when nobody writes to it for five minutes.
+
 ## 0.4.4 - 2026-12-24
 
 - Write to an AI while it works, and it hears of it with its next step instead of when it is done.

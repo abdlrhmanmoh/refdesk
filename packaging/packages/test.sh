@@ -65,7 +65,9 @@ weston --backend=headless --socket=wayland-0 --idle-time=0 &
 compositor=$!
 # Systems tested side by side can share the network, where X servers also listen.
 display=$((RANDOM % 900 + 100))
-Xvfb ":$display" -screen 0 1280x1024x24 -nolisten tcp &
+# Without -noreset it starts over whenever its last window closes, and refuses the
+# one that opens just then.
+Xvfb ":$display" -screen 0 1280x1024x24 -nolisten tcp -noreset &
 xserver=$!
 trap 'kill "$compositor" "$xserver" 2>/dev/null || true' EXIT
 for _ in {1..100}; do
