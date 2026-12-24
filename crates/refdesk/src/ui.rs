@@ -167,8 +167,9 @@ pub struct BoardApp {
     failed: Option<String>,
     /// Revision and view as they are on disk since the board was opened.
     opened_as: (u64, [f64; 3]),
-    /// The last copy asked for: where it is and of which revision, or why not.
-    copy: Option<Result<(PathBuf, u64), String>>,
+    /// The last copy asked for: what to say of it and of which revision it is, or
+    /// why there is none.
+    copy: Option<Result<(String, u64), String>>,
     notices: Vec<Notice>,
     /// A dialog that is up.
     dialog: Option<(Asked, Task<Vec<PathBuf>>)>,
@@ -182,7 +183,7 @@ pub struct BoardApp {
     /// Files waiting for the ones before them, each batch with its board and
     /// place, and whether it was dropped.
     queued: VecDeque<(Vec<PathBuf>, Storage, Pt, bool)>,
-    copying: Option<(u64, Task<Result<PathBuf, String>>)>,
+    copying: Option<(u64, Task<Result<(PathBuf, Option<String>), String>>)>,
     /// Copied items and pasted pictures, through the system clipboard.
     clipboard: Clipboard,
     look_in_clipboard: clipboard::Look,
@@ -667,12 +668,19 @@ impl BoardApp {
     }
 
     fn unsaved(&self, board: &Board) -> bool {
-        self.failed.is_some() || board.save_pending() || revision_and_view(board) != self.opened_as
+        self.failed.is_some()
+            || board.save_pending()
+            || revision_and_view(board) != self.opened_as
+            || board.holds_unused()
     }
 
     /// Ask for the board to be written, also the preview; used again to retry.
     fn save_now(&mut self, board: &Board) {
-        if let Err(e) = board.request_save() {
+        let asked = match self.leaving {
+            Some(_) => board.request_last_save(),
+            None => board.request_save(),
+        };
+        if let Err(e) = asked {
             self.failed = Some(format!("{e:#}"));
         }
         self.wake.after_save(board);
@@ -714,7 +722,14 @@ impl BoardApp {
             return;
         };
         self.copy = Some(match done {
-            Some(result) => result.map(|path| (path, revision)),
+            Some(result) => result.map(|(path, left)| {
+                let line = format!("A copy with these changes is at {}", path.display());
+                let line = match left {
+                    Some(left) => format!("{line}. {left}"),
+                    None => line,
+                };
+                (line, revision)
+            }),
             None => Err("Saving the copy failed unexpectedly.".into()),
         });
         self.copying = None;
@@ -745,10 +760,10 @@ impl BoardApp {
         }
         self.refuse.store(true, Ordering::SeqCst);
         self.gate.end_questions();
+        self.leaving = Some(leaving);
         if self.unsaved(&board) {
             self.save_now(&board);
         }
-        self.leaving = Some(leaving);
     }
 
     fn stay(&mut self) {
@@ -859,11 +874,8 @@ impl BoardApp {
             ui.label("Saving a copy…");
         }
         match &self.copy {
-            Some(Ok((path, of))) if *of == revision => {
-                ui.label(format!(
-                    "A copy with these changes is at {}",
-                    path.display()
-                ));
+            Some(Ok((line, of))) if *of == revision => {
+                ui.label(line);
             }
             Some(Err(why)) => {
                 ui.colored_label(ui.visuals().error_fg_color, why);

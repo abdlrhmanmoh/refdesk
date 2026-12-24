@@ -4,12 +4,16 @@
 //! while (see `pace`), and then covers all changes made meanwhile. Nothing that
 //! someone waits for does: `hurry_saves`.
 use super::{Board, pace};
-use crate::{archive::Storage, lock::Lock, platform, versions::Versions};
+use crate::{
+    archive::{Saving, Storage},
+    lock::Lock,
+    platform,
+    versions::Versions,
+};
 use anyhow::{Context, Result, ensure};
 use refdesk_core::document::Document;
 use std::{
     cell::Cell,
-    collections::HashSet,
     io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, OnceLock, mpsc},
@@ -21,11 +25,11 @@ use std::{
 fn write(
     storage: &Storage,
     doc: &Document,
-    refresh: bool,
+    saving: Saving,
     versions: Option<&Versions>,
 ) -> Result<bool> {
     match storage {
-        Storage::Packed(p) => p.save(storage, doc, refresh, versions),
+        Storage::Packed(p) => p.save(storage, doc, saving, versions),
         Storage::Folder(root, stamp, _) => {
             let path = root.join("board.json");
             let mut out = platform::temp_beside(&path)?;
@@ -83,7 +87,7 @@ type Rescue = (PathBuf, &'static str, Arc<OnceLock<PathBuf>>);
 struct Save {
     rescue: Option<Rescue>,
     doc: Document,
-    refresh: bool,
+    saving: Saving,
     versions: Option<Versions>,
     /// Someone waits for it, so it does not pause first.
     hurry: bool,
@@ -91,7 +95,6 @@ struct Save {
 enum Work {
     Save,
     KeepVersion(Versions, Box<Document>),
-    Maintain(Box<Document>, HashSet<String>, Option<Versions>),
     AfterSave(Box<dyn FnOnce(Option<String>) + Send>),
 }
 
@@ -170,7 +173,7 @@ impl Writer {
                                 keep_original(&source, what, &to)
                             });
                             let result = kept.and_then(|()| {
-                                write(&storage, &job.doc, job.refresh, job.versions.as_ref())
+                                write(&storage, &job.doc, job.saving, job.versions.as_ref())
                             });
                             let now = Instant::now();
                             earliest = match result {
@@ -179,19 +182,12 @@ impl Writer {
                                 Err(_) => now,
                             };
                             error = result.as_ref().err().map(|e| format!("{e:#}"));
-                            let _ = reply.send(result.map(|_| job.refresh));
+                            let _ = reply.send(result.map(|_| job.saving != Saving::Auto));
                         }
                         Work::AfterSave(callback) => callback(error.clone()),
                         Work::KeepVersion(versions, doc) => {
                             if let Err(e) = versions.keep(&doc) {
                                 eprintln!("Refdesk earlier versions: {e:#}");
-                            }
-                        }
-                        Work::Maintain(doc, keep, versions) => {
-                            if let Storage::Packed(p) = &storage
-                                && let Err(e) = p.maintain(&storage, &doc, &keep, versions.as_ref())
-                            {
-                                eprintln!("Refdesk background preview/compaction: {e:#}");
                             }
                         }
                     }
@@ -210,7 +206,7 @@ impl Writer {
         if let Some(job) = slot.as_mut() {
             // A newer autosave must not lose an outstanding Ctrl+S request.
             job.doc = save.doc;
-            job.refresh |= save.refresh;
+            job.saving = job.saving.max(save.saving);
             job.hurry |= save.hurry;
             job.versions = save.versions;
             self.slot.hurried.notify_one();
@@ -284,7 +280,7 @@ impl Board {
     pub fn rescue_copy(&self) -> Option<&Path> {
         self.rescued.get().map(|p| p.as_path())
     }
-    fn submit(&self, refresh: bool) -> Result<()> {
+    fn submit(&self, saving: Saving) -> Result<()> {
         ensure!(!self.read_only, "This board was opened read-only");
         let rescue = self.rescue();
         let doc = self.snapshot();
@@ -292,15 +288,15 @@ impl Board {
             Some(writer) => writer.queue(Save {
                 rescue,
                 doc,
-                refresh,
+                saving,
                 versions: self.versions.clone(),
-                hurry: refresh,
+                hurry: saving != Saving::Auto,
             }),
             None => {
                 if let Some((source, what, to)) = rescue {
                     keep_original(&source, what, &to)?;
                 }
-                write(&self.storage, &doc, refresh, self.versions.as_ref()).map(drop)
+                write(&self.storage, &doc, saving, self.versions.as_ref()).map(drop)
             }
         }
     }
@@ -310,7 +306,7 @@ impl Board {
         if self.defer_saves {
             return Ok(());
         }
-        self.submit(false)
+        self.submit(Saving::Auto)
     }
     /// Hold back saves while several steps are applied, then `checkpoint`.
     pub fn defer_saves(&mut self, defer: bool) {
@@ -318,7 +314,19 @@ impl Board {
     }
     /// A manual save, which also refreshes the preview.
     pub fn request_save(&self) -> Result<()> {
-        self.submit(true)
+        self.submit(Saving::Asked)
+    }
+    /// The save before the board is let go of. The file is then as small as it
+    /// gets: what was deleted is out of it. Undo still works for whoever stays.
+    pub fn request_last_save(&self) -> Result<()> {
+        self.submit(Saving::Last)
+    }
+    /// Whether the last save would take something out of the file though nothing
+    /// was changed: a crash or an older version left it there. A board that was
+    /// not read in full is left alone.
+    pub fn holds_unused(&self) -> bool {
+        matches!(&self.storage, Storage::Packed(p)
+            if !self.read_only && self.lost + self.newer == 0 && p.holds_unused(&self.doc))
     }
     /// True on completion of a manual save, false for autosave.
     pub fn poll_save(&self) -> Option<Result<bool>> {
@@ -355,8 +363,6 @@ impl Board {
         if self.writer.is_none() {
             return Ok(());
         }
-        // This fence also waits for compaction, so an old writer cannot replace
-        // a project after the window has switched away and reopened it.
         self.hurry_saves();
         let (tx, rx) = mpsc::channel();
         self.after_save(move |error| {
@@ -370,27 +376,9 @@ impl Board {
             Some(error) => Err(anyhow::Error::msg(error)),
         }
     }
-    /// Before replacing the live board, wait for its latest view and preview too.
+    /// The last save, waited for.
     pub fn checkpoint(&self) -> Result<()> {
-        self.request_save()?;
+        self.request_last_save()?;
         self.flush_saves()
-    }
-    /// Call when nothing is happening: refreshes the preview and drops files
-    /// that neither the board nor undo needs.
-    pub fn idle(&self) {
-        if let (Some(writer), Storage::Packed(p)) = (&self.writer, &self.storage)
-            && !self.read_only
-            && writer.outstanding.get() == 0
-            && self.live.is_none()
-            && p.take_dirty()
-        {
-            let mut keep = HashSet::new();
-            self.keep_history_assets(&mut keep);
-            let _ = writer.tx.send(Work::Maintain(
-                Box::new(self.doc.clone()),
-                keep,
-                self.versions.clone(),
-            ));
-        }
     }
 }

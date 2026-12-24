@@ -19,6 +19,7 @@ use refdesk_core::{Assets, Item};
 use refdesk_engine::{archive, archive::Storage, assets, board::Board, data_dir, lock, platform};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -61,7 +62,8 @@ fn main() -> Result<()> {
             if op == "pack" {
                 let board = open_board_read_only(Path::new(&src))?;
                 left_out::report(&board);
-                archive::create(Path::new(&dst), &board)
+                say_unreadable(archive::create(Path::new(&dst), &board)?);
+                Ok(())
             } else {
                 unpack(Path::new(&src), Path::new(&dst))
             }
@@ -419,21 +421,29 @@ fn unpack(src: &Path, dst: &Path) -> Result<()> {
     let board = Board::open_read_only(src)?;
     left_out::report(&board);
     fs::create_dir_all(dst.join("images"))?;
-    let mut files = archive::files_of_board(&board.doc);
-    archive::keep_available(&mut files, &board.storage, &board.doc);
-    for (kind, key) in files {
-        let bytes = board.storage.bytes(kind, &key)?;
+    let mut lost = HashSet::new();
+    for (kind, key) in archive::files_of_board(&board.doc) {
+        let Ok(bytes) = board.storage.bytes(kind, &key) else {
+            lost.insert(key);
+            continue;
+        };
         let out = dst.join(kind.folder()).join(&key);
         if let Some(parent) = out.parent() {
             fs::create_dir_all(parent)?;
         }
         fs::write(&out, bytes)?;
     }
-    fs::write(
-        dst.join("board.json"),
-        serde_json::to_vec_pretty(&board.doc)?,
-    )?;
+    let mut doc = board.doc.clone();
+    let lost = doc.leave_out(&lost);
+    fs::write(dst.join("board.json"), serde_json::to_vec_pretty(&doc)?)?;
+    say_unreadable(lost);
     Ok(())
+}
+
+fn say_unreadable(lost: usize) {
+    if let Some(line) = left_out::unreadable(lost) {
+        eprintln!("{line}");
+    }
 }
 
 fn build(out: &Path, folder: &Path) -> Result<()> {

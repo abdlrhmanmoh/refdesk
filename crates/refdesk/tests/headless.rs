@@ -555,3 +555,22 @@ fn an_ai_can_add_a_short_pdf() {
     let refused = add("long.pdf").unwrap_err();
     assert!(refused.contains("has 41 pages"), "{refused}");
 }
+
+#[test]
+fn a_lost_picture_does_not_stop_packing_and_is_told() {
+    let dir = tempdir().unwrap();
+    ok(&dir, &["-b", BOARD, "--import", PNG, "--import", PNG]);
+    ok(&dir, &["unpack", BOARD, "folder"]);
+    let first = fs::read_dir(dir.path().join("folder/images")).unwrap();
+    fs::remove_file(first.last().unwrap().unwrap().path()).unwrap();
+    for args in [
+        ["pack", "folder", "packed.refdesk"],
+        ["unpack", "folder", "again"],
+    ] {
+        let out = run(&dir, &args);
+        assert!(out.status.success(), "{out:?}");
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(said.contains("1 picture could not be saved"), "{said}");
+        assert_eq!(read(&dir, args[2])["total"], 1);
+    }
+}

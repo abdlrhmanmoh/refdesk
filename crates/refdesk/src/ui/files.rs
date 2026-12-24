@@ -108,7 +108,9 @@ fn default_board(home: &Path) -> Result<(Board, Vec<String>)> {
             ));
         }
         notices.extend(crate::left_out::dropped(&old, &home.display().to_string()));
-        archive::create(&default, &old)?;
+        notices.extend(crate::left_out::unreadable(archive::create(
+            &default, &old,
+        )?));
     }
     Ok((Board::open_locked(lock)?, notices))
 }
@@ -147,12 +149,16 @@ fn create(
     }
     releases.wait();
     match write_new(path, from) {
-        Ok(board) => Opened::Ready(Box::new(board), None),
+        Ok((board, left)) => Opened::Ready(Box::new(board), left),
         Err(why) => Opened::Failed(why),
     }
 }
 
-fn write_new(path: &Path, from: Option<(Storage, Document)>) -> Result<Board, String> {
+/// The new board, and what could not be brought along.
+fn write_new(
+    path: &Path,
+    from: Option<(Storage, Document)>,
+) -> Result<(Board, Option<String>), String> {
     let shown = path.display();
     let failed = |e: anyhow::Error| format!("Could not save to {shown}: {e:#}");
     // Taken before the file is there, so nobody else can get in between.
@@ -173,11 +179,11 @@ fn write_new(path: &Path, from: Option<(Storage, Document)>) -> Result<Board, St
         Some((storage, doc)) => Board::from_document(storage, doc),
         None => Board::open(stage.path().to_owned()).map_err(failed)?,
     };
-    archive::create(path, &source).map_err(failed)?;
+    let lost = archive::create(path, &source).map_err(failed)?;
     Board::open_locked(lock)
         .and_then(|mut board| {
             board.background_saves()?;
-            Ok(board)
+            Ok((board, crate::left_out::unreadable(lost)))
         })
         .map_err(failed)
 }

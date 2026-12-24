@@ -898,3 +898,109 @@ fn leaving_ends_the_pause_also_for_what_arrives_meanwhile() {
     w.until("the new name", |w| w.root().ends_with("copy.refdesk"));
     assert_eq!(w.items(), 1);
 }
+
+/// How many pictures the packed board at `root` holds, and in how many bytes.
+fn pictures_in(root: &Path) -> (usize, u64) {
+    let index = refdesk_core::archive::Index::open(root).unwrap().0;
+    (index.images.len(), fs::metadata(root).unwrap().len())
+}
+
+#[test]
+fn a_deleted_picture_is_out_of_the_file_once_the_board_is_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Study.refdesk");
+    let board = crate::open_or_create(&root).unwrap();
+    let mut w = Open::of(board, dir);
+    let files = w.files(&["a.png", "b.png"]);
+    w.drop_files(files);
+    w.idle();
+    assert_eq!(pictures_in(&root).0, 2);
+    w.delete(1);
+    w.settled();
+    lock(&w.h.state().board).history(false).unwrap();
+    assert_eq!(w.items(), 2, "it can be brought back");
+    w.settled();
+    w.delete(1);
+    // Changed their mind about closing: it still can.
+    w.ask_to_close();
+    w.h.state_mut().stay();
+    w.settled();
+    lock(&w.h.state().board).history(false).unwrap();
+    w.settled();
+    assert_eq!((w.items(), pictures_in(&root).0), (2, 2));
+    let storage = lock(&w.h.state().board).storage.clone();
+    let items = lock(&w.h.state().board).doc.items.clone();
+    for (kind, key) in items.iter().filter_map(Item::asset) {
+        storage.bytes(kind, key).unwrap();
+    }
+    w.delete(1);
+    w.ask_to_close();
+    w.until("the close", Open::told_to_close);
+    assert_eq!(pictures_in(&root).0, 1);
+}
+
+/// As after a crash, or from a version that never took any out.
+#[test]
+fn closing_takes_out_what_an_earlier_session_left_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Study.refdesk");
+    let board = crate::open_or_create(&root).unwrap();
+    let mut w = Open::of(board, dir);
+    let files = w.files(&["a.png", "b.png"]);
+    w.drop_files(files);
+    w.idle();
+    w.delete(1);
+    w.settled();
+    // The window is killed here.
+    let killed = w.dir.path().join("Killed.refdesk");
+    fs::copy(&root, &killed).unwrap();
+    assert_eq!(pictures_in(&killed).0, 2);
+
+    let mut w = Open::of(Board::open(killed.clone()).unwrap(), w.dir);
+    w.ask_to_close();
+    w.until("the close", |w| w.told_to_close() || !w.held_open());
+    assert_eq!(pictures_in(&killed).0, 1);
+    // And then there is nothing to do for the next one.
+    let before = fs::metadata(&killed).unwrap().modified().unwrap();
+    let Open { h, dir, .. } = w;
+    drop(h);
+    let mut w = Open::of(Board::open(killed.clone()).unwrap(), dir);
+    w.ask_to_close();
+    assert!(!w.held_open());
+    assert_eq!(fs::metadata(&killed).unwrap().modified().unwrap(), before);
+}
+
+#[test]
+fn a_lost_picture_is_told_when_the_board_is_saved_under_another_name() {
+    let mut w = Open::new();
+    let files = w.files(&["a.png", "b.png", "c.png"]);
+    w.drop_files(files);
+    w.idle();
+    let images = w.dir.path().join("images");
+    let mut stored = fs::read_dir(images).unwrap();
+    fs::remove_file(stored.next().unwrap().unwrap().path()).unwrap();
+
+    // Nothing else is left when the board itself cannot be saved.
+    let put_back = w.change_outside();
+    w.delete(1);
+    w.until("the failure", |w| w.shows("Not saved:"));
+    let copy = w.dir.path().join("rescued.refdesk");
+    w.choose_file(copy.clone());
+    w.click("Save a copy…");
+    w.until("the copy", |w| w.shows("A copy with these changes is at"));
+    assert!(w.shows("1 picture could not be saved: its file is missing or damaged."));
+    let copy = Board::open_read_only(&copy).unwrap();
+    assert_eq!((copy.lost, copy.doc.items.len()), (0, 4));
+    put_back();
+    w.click("Try again");
+    w.until("the success", |w| !w.shows("Not saved:"));
+
+    fs::remove_file(stored.next().unwrap().unwrap().path()).unwrap();
+    let storage = lock(&w.h.state().board).storage.clone();
+    let path = w.dir.path().join("other.refdesk");
+    w.h.state_mut().save_as(storage, path);
+    w.until("the new name", |w| w.root().ends_with("other.refdesk"));
+    w.step();
+    assert!(w.shows("2 pictures could not be saved: their files are missing or damaged."));
+    assert_eq!(w.items(), 3);
+}

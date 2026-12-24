@@ -2,7 +2,7 @@
 //! their own, which wake the window when they are done.
 
 use super::{files, lock, pages::Reading};
-use crate::{convert::LeftOut, dialog, host::Wake, pdf};
+use crate::{convert::LeftOut, dialog, host::Wake, left_out, pdf};
 use anyhow::Result;
 use refdesk_core::{Item, Pt, Shape, document::Document};
 use refdesk_engine::{archive, archive::Storage, assets, board::Board, platform};
@@ -407,8 +407,13 @@ impl Adding {
     }
 }
 
-/// Write the board as it was to a new `.refdesk` file and return its path.
-pub fn save_copy(storage: Storage, doc: Document, mut path: PathBuf) -> Result<PathBuf, String> {
+/// Write the board as it was to a new `.refdesk` file. Returns its path, and what
+/// could not be brought along.
+pub fn save_copy(
+    storage: Storage,
+    doc: Document,
+    mut path: PathBuf,
+) -> Result<(PathBuf, Option<String>), String> {
     if !path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("refdesk"))
@@ -421,7 +426,7 @@ pub fn save_copy(storage: Storage, doc: Document, mut path: PathBuf) -> Result<P
             "{shown} already exists. Refdesk never overwrites a file: choose another name."
         ));
     }
-    archive::create(&path, &Board::from_document(storage, doc))
+    let lost = archive::create(&path, &Board::from_document(storage, doc))
         .map_err(|e| format!("Could not save a copy to {shown}: {e:#}"))?;
-    Ok(path)
+    Ok((path, left_out::unreadable(lost)))
 }

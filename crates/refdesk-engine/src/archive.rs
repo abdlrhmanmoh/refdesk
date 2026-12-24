@@ -24,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -245,14 +245,17 @@ fn put(w: &mut Writer<'_>, name: &str, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn add_file(w: &mut Writer<'_>, src: &Storage, kind: AssetKind, key: &str) -> Result<()> {
-    let original = src
-        .bytes(kind, key)
-        .with_context(|| format!("reading {key}"))?;
-    put(w, &format!("{}{key}", kind.folder()), &original)?;
+fn add_file(
+    w: &mut Writer<'_>,
+    src: &Storage,
+    kind: AssetKind,
+    key: &str,
+    original: &[u8],
+) -> Result<()> {
+    put(w, &format!("{}{key}", kind.folder()), original)?;
     if kind == AssetKind::Image {
         // A picture that cannot be decoded must not stop the board from saving.
-        if let Some(t) = src.thumb(key).or_else(|| assets::thumbnail(&original).ok()) {
+        if let Some(t) = src.thumb(key).or_else(|| assets::thumbnail(original).ok()) {
             put(w, &format!("thumbnails/{key}.png"), &t)?;
         }
     }
@@ -262,7 +265,7 @@ fn add_file(w: &mut Writer<'_>, src: &Storage, kind: AssetKind, key: &str) -> Re
 /// Leaves out missing files that no item shows. Originals behind cut-outs only
 /// matter for touching them up again, so a missing one does not make the board
 /// unsavable.
-pub fn keep_available(files: &mut Files, src: &Storage, doc: &Document) {
+fn keep_available(files: &mut Files, src: &Storage, doc: &Document) {
     let main: HashSet<&str> = doc
         .items
         .iter()
@@ -272,10 +275,12 @@ pub fn keep_available(files: &mut Files, src: &Storage, doc: &Document) {
     files.retain(|(kind, key)| main.contains(key.as_str()) || src.has(*kind, key));
 }
 
-fn add_files(w: &mut Writer<'_>, src: &Storage, doc: &Document, mut files: Files) -> Result<()> {
-    keep_available(&mut files, src, doc);
-    for (kind, key) in &files {
-        add_file(w, src, *kind, key)?;
+/// Copy a member as it is stored. A damaged picture then does not stop the board
+/// from saving, and stays for whoever can repair it.
+fn copy_member(w: &mut Writer<'_>, old: &Index, name: &str) -> Result<()> {
+    let mut zip = old.reader.lock().unwrap();
+    if let Some(n) = zip.index_for_name(name) {
+        w.raw_copy_file(zip.by_index_raw(n)?)?;
     }
     Ok(())
 }
@@ -350,57 +355,54 @@ pub(crate) fn preview(src: &Storage, doc: &Document) -> Vec<u8> {
         })
 }
 
-/// A whole new archive holding `files`.
-fn complete(
-    path: &Path,
-    src: &Storage,
-    doc: &Document,
-    data: &[u8],
-    files: Files,
-    png: &[u8],
-    preview_revision: u64,
-) -> Result<NamedTempFile> {
+/// Write the board and only the files it uses to a new `.refdesk` file. Items
+/// whose file is missing or damaged are left out, and how many is returned.
+pub fn create(path: &Path, src: &Board) -> Result<usize> {
+    ensure!(!path.try_exists()?, "destination already exists");
+    let (src, mut doc) = (&src.storage, src.doc.clone());
     let mut out = platform::temp_beside(path)?;
     let mut w = ZipWriter::new(out.as_file_mut());
     put(&mut w, "mimetype", MIME)?;
-    add_files(&mut w, src, doc, files)?;
-    add_posters(&mut w, src, doc, &poster_ids(doc))?;
-    tail(&mut w, doc, data, png, preview_revision)?;
+    let mut lost = HashSet::new();
+    for (kind, key) in files_of_board(&doc) {
+        match src.bytes(kind, &key) {
+            Ok(original) => add_file(&mut w, src, kind, &key, &original)?,
+            Err(_) => drop(lost.insert(key)),
+        }
+    }
+    let lost = doc.leave_out(&lost);
+    doc.format = doc.needed_format().into();
+    add_posters(&mut w, src, &doc, &poster_ids(&doc))?;
+    let data = serde_json::to_vec(&doc)?;
+    tail(&mut w, &doc, &data, &preview(src, &doc), doc.revision)?;
     w.finish()?;
     out.as_file().sync_all()?;
-    Ok(out)
-}
-
-/// Write the board and only the files it uses to a new `.refdesk` file.
-pub fn create(path: &Path, src: &Board) -> Result<()> {
-    ensure!(!path.try_exists()?, "destination already exists");
-    let mut doc = src.doc.clone();
-    doc.format = doc.needed_format().into();
-    let png = preview(&src.storage, &doc);
-    let out = complete(
-        path,
-        &src.storage,
-        &doc,
-        &serde_json::to_vec(&doc)?,
-        files_of_board(&doc),
-        &png,
-        doc.revision,
-    )?;
     Index::parse(out.reopen()?)?;
     platform::persist_new(out, path)?;
     platform::sync_parent(path);
+    Ok(lost)
+}
+
+/// Keep a file the archive is about to drop, because undo or a change that is
+/// still waiting to be saved may bring it back.
+fn stage(old: &Index, src: &Storage, kind: AssetKind, key: &str) -> Result<()> {
+    if !src.file(kind, key).is_file() {
+        src.put(kind, key, &old.bytes(kind, key)?)?;
+    }
     Ok(())
 }
 
-/// Keep files the archive is about to drop, because undo or a change that is
-/// still waiting to be saved may bring them back.
-fn stage(old: &Index, src: &Storage, dropped: &Files) -> Result<()> {
-    for (kind, key) in dropped {
-        if !src.file(*kind, key).is_file() {
-            src.put(*kind, key, &old.bytes(*kind, key)?)?;
-        }
-    }
-    Ok(())
+/// What a save does besides writing the document. A later one covers those
+/// before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Saving {
+    /// After every edit, and as cheap as it can be.
+    Auto,
+    /// Someone asked for it: with a fresh preview.
+    Asked,
+    /// The board is about to be let go of: also without the files that only
+    /// undo needed. Undo still works afterwards.
+    Last,
 }
 
 fn members(index: &Index) -> Files {
@@ -414,14 +416,11 @@ pub struct Package {
     path: PathBuf,
     stage: TempDir,
     current: Mutex<Arc<Index>>,
-    dirty: AtomicBool,
 }
 impl Package {
     /// Also returns what was left out.
     pub fn open(path: PathBuf) -> Result<(Storage, Document, Lost)> {
         let (index, doc, lost) = Index::open_loose(&path)?;
-        let dirty = files_of_board(&doc).len() != members(&index).len()
-            || doc.revision != index.preview_revision;
         let stage = tempfile::Builder::new()
             .prefix("refdesk-import-")
             .tempdir()?;
@@ -429,7 +428,6 @@ impl Package {
             path,
             stage,
             current: Mutex::new(Arc::new(index)),
-            dirty: AtomicBool::new(dirty),
         });
         Ok((Storage::Packed(package), doc, lost))
     }
@@ -443,93 +441,75 @@ impl Package {
         );
         Ok(())
     }
-    fn publish(&self, old: &Arc<Index>, out: NamedTempFile) -> Result<bool> {
+    fn publish(&self, old: &Index, out: NamedTempFile) -> Result<()> {
         let next = Index::parse(out.reopen()?)?;
         let mut current = self.current.lock().unwrap();
-        if !Arc::ptr_eq(old, &current) {
-            return Ok(false);
-        }
         self.unchanged(old)?;
         platform::replace(out, &self.path)?;
         *current = Arc::new(next);
-        Ok(true)
+        Ok(())
     }
-    /// Cloning leaves the immutable asset prefix shared where supported. Also
-    /// says whether it had to be copied instead.
-    fn update(
+    /// Whether the file has some that `doc` does not need.
+    pub(crate) fn holds_unused(&self, doc: &Document) -> bool {
+        let used = files_of_board(doc);
+        members(&self.index()).iter().any(|f| !used.contains(f))
+    }
+    /// The board as a new file beside the old one, and whether the pictures had to
+    /// be copied for want of cloning, which leaves them where they are. With `keep`
+    /// only these files of the old one are taken along, which copies them on every
+    /// file system.
+    fn write(
         &self,
         old: &Index,
         src: &Storage,
         doc: &Document,
         data: &[u8],
-        png: Option<&[u8]>,
+        (png, preview_revision): (&[u8], u64),
+        keep: Option<&Files>,
     ) -> Result<(NamedTempFile, bool)> {
         self.unchanged(old)?;
-        let (mut out, copied) = platform::clone_beside(&self.path)?;
-        let mut truncate = out.as_file().try_clone()?;
-        let mut w = ZipWriter::new_append(out.as_file_mut())?;
-        for _ in TAIL {
-            w.abort_file()?;
+        let mut posters = poster_ids(doc);
+        let (mut out, copied) = match keep {
+            Some(_) => (platform::temp_beside(&self.path)?, false),
+            None => platform::clone_beside(&self.path)?,
+        };
+        let mut end = out.as_file().try_clone()?;
+        let mut w;
+        if let Some(keep) = keep {
+            w = ZipWriter::new(out.as_file_mut());
+            put(&mut w, "mimetype", MIME)?;
+            for (kind, key) in keep {
+                copy_member(&mut w, old, &format!("{}{key}", kind.folder()))?;
+                if *kind == AssetKind::Image {
+                    copy_member(&mut w, old, &format!("thumbnails/{key}.png"))?;
+                }
+            }
+        } else {
+            w = ZipWriter::new_append(out.as_file_mut())?;
+            for _ in TAIL {
+                w.abort_file()?;
+            }
+            ensure!(
+                end.stream_position()? == old.tail,
+                "unexpected archive layout"
+            );
+            end.set_len(old.tail)?;
+            posters.retain(|id| !old.posters.contains(id));
         }
-        ensure!(
-            truncate.stream_position()? == old.tail,
-            "unexpected archive layout"
-        );
-        truncate.set_len(old.tail)?;
         let mut new = files_of_board(doc);
         new.retain(|(kind, key)| !old.members(*kind).contains(key));
-        add_files(&mut w, src, doc, new)?;
-        let mut posters = poster_ids(doc);
-        posters.retain(|id| !old.posters.contains(id));
-        add_posters(&mut w, src, doc, &posters)?;
-        match png {
-            Some(p) => tail(&mut w, doc, data, p, doc.revision)?,
-            None => tail(
-                &mut w,
-                doc,
-                data,
-                &old.read(TAIL[3], 8 << 20)?,
-                old.preview_revision,
-            )?,
+        keep_available(&mut new, src, doc);
+        for (kind, key) in new {
+            let original = src
+                .bytes(kind, &key)
+                .with_context(|| format!("reading {key}"))?;
+            add_file(&mut w, src, kind, &key, &original)?;
         }
+        add_posters(&mut w, src, doc, &posters)?;
+        tail(&mut w, doc, data, png, preview_revision)?;
         w.finish()?;
         out.as_file().sync_all()?;
         Ok((out, copied))
-    }
-    /// Every member is copied, which a version 1 container needs when videos or
-    /// models leave the board, and replaced posters need in any case.
-    fn rewrite(
-        &self,
-        old: &Index,
-        src: &Storage,
-        doc: &Document,
-        data: &[u8],
-        png: Option<&[u8]>,
-        versions: Option<&Versions>,
-    ) -> Result<NamedTempFile> {
-        self.unchanged(old)?;
-        let mut files = files_of_board(doc);
-        let mut dropped = Files::new();
-        for file in members(old) {
-            if doc.format == V2 || file.0 == AssetKind::Image {
-                files.insert(file);
-            } else if !files.contains(&file) {
-                dropped.insert(file);
-            }
-        }
-        stage(old, src, &dropped)?;
-        if let Some(versions) = versions {
-            versions.rescue(&dropped, src);
-        }
-        let old_png;
-        let (png, revision) = match png {
-            Some(p) => (p, doc.revision),
-            None => {
-                old_png = old.read(TAIL[3], 8 << 20)?;
-                (&old_png[..], old.preview_revision)
-            }
-        };
-        complete(&self.path, src, doc, data, files, png, revision)
     }
     /// Remove staged copies of what the archive now holds.
     fn clean_stage(&self, src: &Storage, old: &Index, doc: &Document) {
@@ -551,100 +531,62 @@ impl Package {
         }
     }
     /// True when the file system cannot clone, so that all pictures were copied.
+    /// Only the board's writer calls this, so nobody else publishes meanwhile.
     pub(crate) fn save(
         &self,
         src: &Storage,
         doc: &Document,
-        refresh: bool,
+        saving: Saving,
         versions: Option<&Versions>,
     ) -> Result<bool> {
         let data = serde_json::to_vec(doc)?;
-        loop {
-            let old = self.index();
-            let posters = poster_ids(doc);
-            let new_posters = posters
-                .iter()
-                .any(|&id| !old.posters.contains(&id) && src.poster_file(id).is_file());
-            let stale_posters = refresh
-                && posters
-                    .iter()
-                    .any(|&id| old.posters.contains(&id) && src.poster_file(id).is_file());
-            let media = !old.videos.is_empty() || !old.models.is_empty() || !old.posters.is_empty();
-            let demote = doc.format != V2 && media;
-            let changed = old.document != data;
-            let needs_preview = refresh && doc.revision != old.preview_revision;
-            if !changed && !needs_preview && !new_posters && !stale_posters && !demote {
-                return self.unchanged(&old).map(|()| false);
-            }
-            let png = needs_preview.then(|| preview(src, doc));
-            let out = if demote || stale_posters {
-                // Copies on every file system, but the next save will not.
-                self.rewrite(&old, src, doc, &data, png.as_deref(), versions)
-                    .map(|out| (out, false))
-            } else {
-                self.update(&old, src, doc, &data, png.as_deref())
-            };
-            let (out, copied) = match out {
-                Ok(done) => done,
-                // Retry if another publisher advanced the index while we prepared this copy.
-                Err(_) if !Arc::ptr_eq(&old, &self.index()) => continue,
-                Err(e) => return Err(e),
-            };
-            if self.publish(&old, out)? {
-                self.clean_stage(src, &old, doc);
-                self.dirty.store(true, Ordering::Release);
-                return Ok(copied);
-            }
-        }
-    }
-    pub fn take_dirty(&self) -> bool {
-        self.dirty.swap(false, Ordering::AcqRel)
-    }
-    /// Serialized with normal saves by the board's writer. A pending view change
-    /// or failed edit must never enter the archive through idle maintenance.
-    /// `keep` names files undo may still need.
-    pub(crate) fn maintain(
-        &self,
-        src: &Storage,
-        doc: &Document,
-        keep: &HashSet<String>,
-        versions: Option<&Versions>,
-    ) -> Result<()> {
         let old = self.index();
-        let mut files = files_of_board(doc);
+        let used = files_of_board(doc);
+        let mut keep = members(&old);
         let mut dropped = Files::new();
-        for file in members(&old) {
-            if keep.contains(&file.1) || files.contains(&file) {
-                files.insert(file);
-            } else {
-                dropped.insert(file);
+        for (kind, key) in members(&old).difference(&used) {
+            // A version 1 container cannot hold videos and models.
+            let must = doc.format != V2 && *kind != AssetKind::Image;
+            if !must && saving != Saving::Last {
+                continue;
+            }
+            match stage(&old, src, *kind, key) {
+                Ok(()) => {
+                    keep.remove(&(*kind, key.clone()));
+                    dropped.insert((*kind, key.clone()));
+                }
+                Err(e) if must => return Err(e),
+                // The file can wait for the next time, the board cannot.
+                Err(e) => eprintln!("Refdesk could not take {key} out of the board: {e:#}"),
             }
         }
-        let compact = !dropped.is_empty();
-        if !compact && old.preview_revision == doc.revision {
-            return Ok(());
+        if let Some(versions) = versions
+            && !dropped.is_empty()
+        {
+            versions.rescue(&dropped, src);
         }
-        let data = serde_json::to_vec(doc)?;
-        if data != old.document {
-            self.dirty.store(true, Ordering::Release);
-            return Ok(());
+        let posters = poster_ids(doc);
+        let staged = |id: &u64| src.poster_file(*id).is_file();
+        let (stored, fresh): (Vec<u64>, Vec<u64>) =
+            posters.iter().partition(|id| old.posters.contains(id));
+        let replaced = saving >= Saving::Asked && stored.iter().any(staged);
+        let unused = (doc.format != V2 || saving == Saving::Last)
+            && old.posters.iter().any(|id| !posters.contains(id));
+        let whole = !dropped.is_empty() || replaced || unused;
+        let redraw = saving >= Saving::Asked && doc.revision != old.preview_revision;
+        if old.document == data && !whole && !redraw && !fresh.iter().any(staged) {
+            return self.unchanged(&old).map(|()| false);
         }
-        let png = preview(src, doc);
-        let out = if compact {
-            // Earlier versions of the board may still show these.
-            if let Some(versions) = versions {
-                versions.rescue(&dropped, src);
-            }
-            self.unchanged(&old)?;
-            // A paste or an agent may be reusing one of these right now.
-            stage(&old, src, &dropped)?;
-            complete(&self.path, src, doc, &data, files, &png, doc.revision)?
-        } else {
-            self.update(&old, src, doc, &data, Some(&png))?.0
+        // One that cannot be read is drawn again too.
+        let png = (!redraw).then(|| old.read(TAIL[3], 8 << 20).ok()).flatten();
+        let (png, revision) = match png {
+            Some(png) => (png, old.preview_revision),
+            None => (preview(src, doc), doc.revision),
         };
-        if self.publish(&old, out)? {
-            self.clean_stage(src, &old, doc);
-        }
-        Ok(())
+        let keep = whole.then_some(&keep);
+        let (out, copied) = self.write(&old, src, doc, &data, (&png, revision), keep)?;
+        self.publish(&old, out)?;
+        self.clean_stage(src, &old, doc);
+        Ok(copied)
     }
 }
