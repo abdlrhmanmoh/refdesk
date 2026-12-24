@@ -113,7 +113,7 @@ pub fn note_at(item: &Item, point: Pt) -> Option<NoteHit> {
             continue;
         }
         let boxed = matches!(line.mark, Some(Mark::Todo | Mark::Done));
-        if boxed && if line.rtl { x > l.width - 34. } else { x < 28. } {
+        if boxed && if line.rtl { x > l.width - 28. } else { x < 28. } {
             return Some(NoteHit::Check(line.row));
         }
         let link = line

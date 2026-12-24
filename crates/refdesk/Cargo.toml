@@ -34,9 +34,10 @@ x11-dl = "2.21"
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
-# To let go of the console that older versions of Windows open for us.
+# To let go of the console that older versions of Windows open for us, and to
+# open links.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_System_Com", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # As in refdesk-mcp: Windows has these sockets, the standard library not.
 uds_windows = "1"
 

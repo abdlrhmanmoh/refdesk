@@ -55,6 +55,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Frame all / selection", "F / Shift F"),
     ("Zoom to 100% / grid / grayscale", "1 / G / Shift G"),
     ("Edit note / look at image and return", "Double-click"),
+    ("Open a link in a note", "Ctrl + click"),
     ("Previous / next image", "Page Up / Page Down"),
     ("Return to previous view", "Alt Left"),
     ("Find, save views and sets", "Ctrl F"),

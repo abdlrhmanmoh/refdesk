@@ -131,6 +131,10 @@ pub struct BoardWidget {
     sample: Option<refdesk_core::Pt>,
     /// Something to tell the person, until the shell takes it.
     message: Option<&'static str>,
+    /// An address to open, until the shell takes it.
+    open: Option<Arc<str>>,
+    /// The link under the pointer.
+    link: Option<Arc<str>>,
 }
 
 impl Default for BoardWidget {
@@ -168,6 +172,8 @@ impl BoardWidget {
             editor: None,
             sample: None,
             message: None,
+            open: None,
+            link: None,
         }
     }
 
@@ -200,6 +206,18 @@ impl BoardWidget {
     /// Something to tell the person, once.
     pub fn take_message(&mut self) -> Option<&'static str> {
         self.message.take()
+    }
+
+    /// The address of a link that was clicked, once. It comes from the board
+    /// as it is: the shell decides whether it is safe to open.
+    pub fn take_link(&mut self) -> Option<Arc<str>> {
+        self.open.take()
+    }
+
+    /// The address of the link under the pointer while a click would not open
+    /// it, for the shell to say what does.
+    pub fn link(&self) -> Option<&Arc<str>> {
+        self.link.as_ref()
     }
 
     fn cropping(&self) -> bool {
@@ -428,6 +446,7 @@ impl BoardWidget {
                 }
                 Effect::Tool(tool) => self.tools.set_tool(tool),
                 Effect::Sample(at) => self.sample = Some(at),
+                Effect::Open(address) => self.open = Some(address),
             }
         }
     }
@@ -626,6 +645,7 @@ impl BoardWidget {
         if self.busy() || response.hovered() {
             ctx.set_cursor_icon(preview.cursor);
         }
+        self.link = preview.link.filter(|_| !self.busy());
         {
             let mut paint = lock(&self.paint);
             paint.view = source.view();

@@ -1,8 +1,12 @@
-//! The select tool: click, Shift+click, box select and moving with snapping.
+//! The select tool: click, Shift+click, box select and moving with snapping, and
+//! the boxes and links of notes.
 
 use super::{Cx, Effect, Handler, Pointer, Preview, resize::Resize};
 use crate::Mark;
-use refdesk_core::{Change, Edit, Pt, Rect, View, align, bounds, changed, dist, movable};
+use refdesk_core::{
+    Change, Edit, Item, Pt, Rect, Shape, View, align, bounds, changed, dist, movable,
+};
+use refdesk_text::{NoteHit, note_at, toggle_check};
 use std::collections::HashSet;
 
 /// How far the pointer goes, in screen pixels, before a press moves items and
@@ -19,6 +23,12 @@ pub(super) struct Select {
 }
 
 enum Gesture {
+    /// On a box or link, which a click acts on and a drag moves with its note.
+    Part {
+        from: Pointer,
+        id: u64,
+        part: NoteHit,
+    },
     Move {
         from: Pointer,
         now: Pointer,
@@ -47,6 +57,30 @@ pub(super) fn hit(cx: &Cx, world: Pt) -> Option<u64> {
         .rev()
         .find(|item| !item.hidden && !item.locked && item.hit(world, near))
         .map(|item| item.id)
+}
+
+/// The box or link of a note under the pointer. With Shift a click is about the
+/// selection, wherever on the note it is.
+fn part<'a>(cx: &Cx<'a>, p: Pointer) -> Option<(&'a Item, NoteHit)> {
+    if p.shift || p.pan {
+        return None;
+    }
+    let id = hit(cx, p.world)?;
+    let item = cx.source.items().iter().find(|i| i.id == id)?;
+    let Shape::Note { text, .. } = &item.shape else {
+        return None;
+    };
+    // The window must not wait for the system's fonts; without them the note is
+    // not on screen yet either.
+    if refdesk_text::needs_system_fonts(text) && !refdesk_text::system_fonts_ready() {
+        return None;
+    }
+    Some((item, note_at(item, p.world)?))
+}
+
+/// The same, if a click there is not one on the note: a link needs Ctrl.
+fn clickable<'a>(cx: &Cx<'a>, p: Pointer) -> Option<(&'a Item, NoteHit)> {
+    part(cx, p).filter(|(_, part)| p.free || matches!(part, NoteHit::Check(_)))
 }
 
 pub(super) fn between([a, b]: Pt, [x, y]: Pt) -> Rect {
@@ -95,6 +129,25 @@ fn moving(cx: &Cx, ids: &[u64], from: Pointer, to: Pointer) -> (Vec<(u64, Change
     (changes, guides)
 }
 
+impl Select {
+    /// Take hold of an item, to move it or to select it by a click.
+    fn take(&mut self, cx: &Cx, p: Pointer, id: u64) -> Vec<Effect> {
+        let selection = cx.source.selection();
+        let already = selection.contains(&id);
+        self.gesture = Some(Gesture::Move {
+            from: p,
+            now: p,
+            ids: None,
+            click: (already && selection.len() > 1).then_some(id),
+        });
+        if already {
+            vec![]
+        } else {
+            vec![Effect::Select(vec![id], false)]
+        }
+    }
+}
+
 impl Handler for Select {
     fn press(&mut self, cx: &Cx, p: Pointer) -> Vec<Effect> {
         if self.resize.grabs(cx, p) {
@@ -114,32 +167,51 @@ impl Handler for Select {
         if p.shift {
             return vec![Effect::Toggle(id)];
         }
+        if let Some((note, part)) = clickable(cx, p) {
+            self.gesture = Some(Gesture::Part {
+                from: p,
+                id: note.id,
+                part,
+            });
+            return vec![];
+        }
         // What a double-click on an image goes back to.
         if self.clicked.is_none()
             && cx
                 .source
                 .items()
                 .iter()
-                .any(|i| i.id == id && matches!(i.shape, refdesk_core::Shape::Image(_)))
+                .any(|i| i.id == id && matches!(i.shape, Shape::Image(_)))
         {
             self.clicked = Some((id, selection.to_vec()));
         }
-        let already = selection.contains(&id);
-        self.gesture = Some(Gesture::Move {
-            from: p,
-            now: p,
-            ids: None,
-            click: (already && selection.len() > 1).then_some(id),
-        });
-        if already {
-            vec![]
-        } else {
-            vec![Effect::Select(vec![id], false)]
-        }
+        self.take(cx, p, id)
     }
 
     fn drag(&mut self, cx: &Cx, p: Pointer) -> Vec<Effect> {
         match &mut self.gesture {
+            Some(Gesture::Part { from, id, .. }) => {
+                let (from, id) = (*from, *id);
+                if dist(from.screen, p.screen) < SLOP {
+                    return vec![];
+                }
+                // Not a click after all: as if the note itself had been pressed.
+                let out = self.take(cx, from, id);
+                // The board selects it only after this, which is too late when
+                // this is also the release.
+                let items = cx.source.items();
+                let group = items.iter().find(|i| i.id == id).and_then(|i| i.group);
+                let mut moved = cx.source.selection().to_vec();
+                if !out.is_empty() {
+                    let with = |i: &&Item| i.id == id || group.is_some() && i.group == group;
+                    moved = items.iter().filter(with).map(|i| i.id).collect();
+                }
+                if let Some(Gesture::Move { now, ids, .. }) = &mut self.gesture {
+                    *now = p;
+                    *ids = Some(moved);
+                }
+                out
+            }
             Some(Gesture::Move { from, now, ids, .. }) => {
                 *now = p;
                 if ids.is_none() && dist(from.screen, p.screen) >= SLOP {
@@ -172,6 +244,27 @@ impl Handler for Select {
         // The release may be further on than the last move.
         let mut out = self.drag(cx, p);
         match self.gesture.take() {
+            Some(Gesture::Part { from, id, part }) => {
+                // The note may have been changed by someone else meanwhile.
+                let Some((note, now)) = clickable(cx, from) else {
+                    return out;
+                };
+                if note.id != id || now != part {
+                    return out;
+                }
+                match (part, &note.shape) {
+                    (NoteHit::Link(address), _) => out.push(Effect::Open(address)),
+                    (NoteHit::Check(row), Shape::Note { text, .. }) => {
+                        let change = Change::Text {
+                            text: toggle_check(text, row),
+                            // A tick takes no room, so the note keeps its size.
+                            bounds: note.bounds,
+                        };
+                        out.push(Effect::Apply(Edit::Change(vec![(id, change)])));
+                    }
+                    _ => {}
+                }
+            }
             Some(Gesture::Move {
                 from, ids, click, ..
             }) => {
@@ -195,20 +288,24 @@ impl Handler for Select {
         if p.shift {
             return vec![];
         }
+        // Both clicks have been acted on.
+        if clickable(cx, p).is_some() {
+            return vec![];
+        }
         let hit = hit(cx, p.world);
         // A picture is framed alone, and framed again to go back.
         let picture = hit.is_some_and(|id| {
             cx.source
                 .items()
                 .iter()
-                .any(|i| i.id == id && matches!(i.shape, refdesk_core::Shape::Image(_)))
+                .any(|i| i.id == id && matches!(i.shape, Shape::Image(_)))
         });
         // A note is typed into.
         let note = cx
             .source
             .items()
             .iter()
-            .find(|i| Some(i.id) == hit && matches!(i.shape, refdesk_core::Shape::Note { .. }));
+            .find(|i| Some(i.id) == hit && matches!(i.shape, Shape::Note { .. }));
         if let Some(note) = note {
             return vec![Effect::Write(Box::new(note.clone()))];
         }
@@ -252,8 +349,26 @@ impl Handler for Select {
             }
             _ => {}
         }
-        if matches!(self.gesture, None | Some(Gesture::Resize)) {
+        if matches!(
+            self.gesture,
+            None | Some(Gesture::Resize | Gesture::Part { .. })
+        ) {
             self.resize.preview(cx, hover, out);
+        }
+        if let Some(p) = hover
+            && matches!(self.gesture, None | Some(Gesture::Part { .. }))
+            && !self.resize.grabs(cx, p)
+        {
+            match part(cx, p) {
+                Some((note, NoteHit::Check(_))) if !note.locked => {
+                    out.cursor = egui::CursorIcon::PointingHand;
+                }
+                Some((_, NoteHit::Link(_))) if p.free => {
+                    out.cursor = egui::CursorIcon::PointingHand;
+                }
+                Some((_, NoteHit::Link(address))) => out.link = Some(address),
+                _ => {}
+            }
         }
     }
 }
