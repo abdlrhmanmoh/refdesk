@@ -32,6 +32,8 @@ The five downloads are installed, used and removed on clean systems by the Downl
 - An AI app that still runs an old `refdesk mcp` gets “EOF while parsing a value” until it is reloaded.
 - An AI client that silently gives up on `board_watch` can still take the next message unread. Idea: hold it in `Desk`
   until that AI calls again.
+- On Windows, saving to a USB stick with exFAT or FAT needs the board's file closed for a moment, and Refdesk does that
+  (`Package::publish`). It is tested with a stand-in, never on such a stick.
 - In a folder shared by several users, only the one whose lock file it is can edit a board.
 - egui decodes a pasted picture on the window's thread, about 0.2 s for 24 megapixels. Turning off eframe's
   `clipboard_shortcuts` would avoid it, but then text fields need a paste of our own.

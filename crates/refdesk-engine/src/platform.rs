@@ -314,19 +314,49 @@ fn retry(
     attempt()
 }
 
-/// Atomically put `out` in the place of `path`, which the app itself may still
-/// have open for reading. When this fails the old file is as it was.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(all(test, target_os = "linux"))]
+    if stubborn::refuses(from, to) {
+        return Err(io::Error::from_raw_os_error(5));
+    }
+    fs::rename(from, to)
+}
+
+/// Stands for Windows on a disk that is not NTFS, which renames no open file and
+/// nothing over one.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod stubborn {
+    use std::{cell::Cell, fs, path::Path};
+    thread_local! {
+        pub static HERE: Cell<bool> = const { Cell::new(false) };
+    }
+    pub(super) fn refuses(from: &Path, to: &Path) -> bool {
+        let mut open = fs::read_dir("/proc/self/fd").unwrap().flatten();
+        HERE.get()
+            && open.any(|fd| fs::read_link(fd.path()).is_ok_and(|file| file == from || file == to))
+    }
+}
+
+/// Atomically put `out` in the place of `path`. When this fails the old file is
+/// as it was.
 pub fn persist(out: NamedTempFile, path: &Path) -> Result<()> {
+    persist_open(out, path, || ())
+}
+/// The same for files the app itself may still have open. `close` lets go of them
+/// where that is refused.
+fn persist_open(out: NamedTempFile, path: &Path, close: impl FnOnce()) -> Result<()> {
     // Once more: the rules may have changed while the file was written.
     keep_access(out.as_file(), path)?;
     // MoveFileEx, which tempfile uses on Windows, refuses to replace an open
     // file. std's rename then asks for POSIX semantics, which NTFS allows as
     // long as every handle shares deletion, as File::open and tempfile's reopen
-    // do. Other file systems may still refuse; the save then fails.
+    // do. Others, such as exFAT on USB sticks, rename no open file and nothing
+    // over one (FILE_RENAME_INFORMATION in Microsoft's documentation).
     let (file, tmp) = out.keep()?;
     drop(file);
     let seen = path.metadata().ok().map(|m| stamp(&m));
     let mut again = false;
+    let mut close = Some(close);
     let renamed = retry(
         |e| cfg!(windows) && may_pass(e, path),
         || {
@@ -338,7 +368,13 @@ pub fn persist(out: NamedTempFile, path: &Path) -> Result<()> {
                     "Project changed outside Refdesk; use Save As instead",
                 ));
             }
-            fs::rename(&tmp, path)
+            rename(&tmp, path).or_else(|e| match close.take() {
+                Some(close) => {
+                    close();
+                    rename(&tmp, path)
+                }
+                None => Err(e),
+            })
         },
     );
     if let Err(e) = renamed {
@@ -364,7 +400,11 @@ pub fn persist_new(out: NamedTempFile, path: &Path) -> Result<()> {
 }
 /// `persist` that survives a power cut.
 pub fn replace(out: NamedTempFile, path: &Path) -> Result<()> {
-    persist(out, path)?;
+    replace_open(out, path, || ())
+}
+/// `replace` for files that the app has open: see `persist_open`.
+pub fn replace_open(out: NamedTempFile, path: &Path, close: impl FnOnce()) -> Result<()> {
+    persist_open(out, path, close)?;
     sync_parent(path);
     Ok(())
 }

@@ -24,12 +24,13 @@ pub const MIME: &[u8] = b"application/x-refdesk";
 pub const FORMAT: &str = "refdesk-zip/1";
 /// Adds `videos/`, `models/` and `posters/<id>.png`. Holds `refdesk/2` boards.
 pub const FORMAT_2: &str = "refdesk-zip/2";
+pub const CLOSED: &str = "the board's file cannot be read any more";
 pub const MAX_THUMB: u64 = 2 << 20;
 /// Largest video or model file.
 pub const MAX_MEDIA: u64 = 256 << 20;
 pub const MAX_POSTER: u64 = 16 << 20;
 pub const MAX_DOC: u64 = 128 << 20;
-type Reader = ZipArchive<BufReader<File>>;
+pub type Reader = ZipArchive<BufReader<File>>;
 
 /// A read-only snapshot. Image bytes are read on demand from the same open file,
 /// even if the editor replaces the project while a background load is running.
@@ -163,7 +164,8 @@ fn member(zip: &mut Reader, name: &str, limit: u64) -> Result<Vec<u8>> {
 
 /// Archive metadata retained by the editor for incremental saves.
 pub struct Index {
-    pub reader: Mutex<Reader>,
+    /// `None` when the file had to be let go of and did not come back.
+    pub reader: Mutex<Option<Reader>>,
     pub metadata: Metadata,
     pub images: HashSet<String>,
     pub tail: u64,
@@ -213,10 +215,14 @@ impl Index {
         }
     }
 
+    pub fn reader(f: File) -> Result<Reader> {
+        ZipArchive::new(BufReader::new(f)).context("Not a readable Refdesk ZIP")
+    }
+
     /// Check the container without deserializing a document just written by the editor.
     pub fn parse(f: File) -> Result<Self> {
         let metadata = f.metadata()?;
-        let mut zip = ZipArchive::new(BufReader::new(f)).context("Not a readable Refdesk ZIP")?;
+        let mut zip = Self::reader(f)?;
         ensure!(
             zip.len() >= 5
                 && zip.len() <= 1_000_005
@@ -315,7 +321,7 @@ impl Index {
         );
         let document = member(&mut zip, TAIL[1], MAX_DOC)?;
         Ok(Self {
-            reader: Mutex::new(zip),
+            reader: Mutex::new(Some(zip)),
             metadata,
             images,
             tail,
@@ -357,6 +363,7 @@ impl Index {
     }
 
     pub fn read(&self, name: &str, limit: u64) -> Result<Vec<u8>> {
-        member(&mut self.reader.lock().unwrap(), name, limit)
+        let mut reader = self.reader.lock().unwrap();
+        member(reader.as_mut().context(CLOSED)?, name, limit)
     }
 }

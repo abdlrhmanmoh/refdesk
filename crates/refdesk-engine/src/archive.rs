@@ -13,7 +13,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use refdesk_core::{
     AssetKind, Assets, BG, Extra, Item, View,
-    archive::{FORMAT, FORMAT_2, Index, MAX_DOC, MAX_MEDIA, MAX_POSTER, MIME, TAIL},
+    archive::{CLOSED, FORMAT, FORMAT_2, Index, MAX_DOC, MAX_MEDIA, MAX_POSTER, MIME, TAIL},
     document::{Document, Lost, V2},
 };
 use serde_json::json;
@@ -278,7 +278,8 @@ fn keep_available(files: &mut Files, src: &Storage, doc: &Document) {
 /// Copy a member as it is stored. A damaged picture then does not stop the board
 /// from saving, and stays for whoever can repair it.
 fn copy_member(w: &mut Writer<'_>, old: &Index, name: &str) -> Result<()> {
-    let mut zip = old.reader.lock().unwrap();
+    let mut reader = old.reader.lock().unwrap();
+    let zip = reader.as_mut().context(CLOSED)?;
     if let Some(n) = zip.index_for_name(name) {
         w.raw_copy_file(zip.by_index_raw(n)?)?;
     }
@@ -442,11 +443,25 @@ impl Package {
         Ok(())
     }
     fn publish(&self, old: &Index, out: NamedTempFile) -> Result<()> {
-        let next = Index::parse(out.reopen()?)?;
+        let mut next = Some(Index::parse(out.reopen()?)?);
         let mut current = self.current.lock().unwrap();
         self.unchanged(old)?;
-        platform::replace(out, &self.path)?;
-        *current = Arc::new(next);
+        // Held, so that whoever reads meanwhile waits and misses nothing.
+        let mut reader = old.reader.lock().unwrap();
+        let replaced = platform::replace_open(out, &self.path, || {
+            *reader = None;
+            next = None;
+        });
+        let open = || Ok(File::open(&self.path)?);
+        if reader.is_none() {
+            // The new file has all that the old one is still asked for.
+            *reader = open().and_then(Index::reader).ok();
+        }
+        replaced?;
+        *current = Arc::new(match next {
+            Some(next) => next,
+            None => Index::parse(open()?)?,
+        });
         Ok(())
     }
     /// Whether the file has some that `doc` does not need.
