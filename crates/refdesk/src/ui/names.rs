@@ -137,10 +137,7 @@ fn the_menus_have_names() {
 #[test]
 fn the_dialogs_have_names() {
     let mut w = Window::new();
-    for (help, name) in [
-        (Help::Shortcuts, "Keyboard shortcuts"),
-        (Help::OnTop, "Always on top"),
-    ] {
+    for (help, name) in [(Help::Shortcuts, "Keyboard shortcuts")] {
         w.h.state_mut().help = Some(help);
         w.h.run();
         w.check(name);

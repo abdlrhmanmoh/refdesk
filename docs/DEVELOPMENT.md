@@ -107,7 +107,7 @@ Pushing a change to the packaging, or **Actions → Downloads → Run workflow**
 
 CI runs the tests on Linux and Windows; macOS is a manual job.
 
-On Wayland the desktop decides which windows stay on top. `WAYLAND_DISPLAY= refdesk` uses XWayland instead, where **Always on top** can work, but dragging may feel less direct.
+**Always on top** is only in the menu where a window may do that by itself, which is not so on Wayland.
 
  Windows and macOS desktop behavior needs hands-on verification.
 

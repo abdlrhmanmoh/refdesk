@@ -71,19 +71,3 @@ fn above(window: x11_dl::xlib::Window) -> Option<bool> {
         state
     }
 }
-
-/// How to do it when the window cannot.
-pub(super) fn help() -> &'static str {
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    if desktop
-        .split(':')
-        .any(|d| d.eq_ignore_ascii_case("umbriel"))
-    {
-        "With Refdesk focused, press Mod+P (Umbriel’s default) to pin or unpin this window. \
-         If you changed the shortcut, use the one assigned to window-toggle-pinned."
-    } else {
-        "Your desktop controls which windows stay on top. Right-click the title bar and look \
-         for Always on Top or Keep Above Others. If your desktop supports window rules, match \
-         the application ID io.refdesk.Refdesk."
-    }
-}

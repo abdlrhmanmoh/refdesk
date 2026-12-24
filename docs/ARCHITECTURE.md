@@ -54,6 +54,8 @@ appears.
   nothing.
 - **Undo is separate.** Ctrl+Z takes back the person's own last change and never the AI's; an AI can only take back its
   own. What the other has changed since is left alone and reported. "Undo AI" is the person's.
+- **The same on every system.** What the desktop does not leave to us is not offered. No desktop is named or explained in
+  the window.
 - **AI is an option.** It is off until the person switches it on, and one switch closes the only way in. Nothing in the
   window may speak of AI while it is off, and nothing may need one.
 - **Refdesk is a board, not an AI app.** No built-in chat, sign-in, API keys or agent, and nothing that only works with

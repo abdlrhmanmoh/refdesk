@@ -62,7 +62,6 @@ const SHORTCUTS: [(&str, &str); 22] = [
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Help {
     Shortcuts,
-    OnTop,
     Assistants,
     Settings,
 }
@@ -268,12 +267,11 @@ impl BoardApp {
                 .on_top
                 .seen
                 .get_or_insert_with(|| pin::state(frame, self.on_top.wanted));
-            let state = match state {
-                Some(true) => "On",
-                Some(false) => "Off",
-                None => "How to…",
-            };
-            entry(ui, true, "Always on top", state, Press::OnTop);
+            // Not there where the desktop does not leave it to us.
+            if let Some(on) = state {
+                let state = if on { "On" } else { "Off" };
+                entry(ui, true, "Always on top", state, Press::OnTop);
+            }
             if assistants {
                 entry(ui, true, "AI assistants…", "", Press::Assistants);
             }
@@ -318,19 +316,17 @@ impl BoardApp {
             Some(Press::Help) => self.help = Some(Help::Shortcuts),
             Some(Press::Assistants) => self.help = Some(Help::Assistants),
             Some(Press::Settings) => self.help = Some(Help::Settings),
-            Some(Press::OnTop) => match self.on_top.seen.take().flatten() {
-                Some(on) => {
-                    use egui::viewport::WindowLevel;
-                    self.on_top.wanted = !on;
-                    let level = match on {
-                        true => WindowLevel::Normal,
-                        false => WindowLevel::AlwaysOnTop,
-                    };
-                    ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
-                    self.on_top.check = Some(ctx.input(|i| i.time) + 0.5);
-                }
-                None => self.help = Some(Help::OnTop),
-            },
+            Some(Press::OnTop) => {
+                use egui::viewport::WindowLevel;
+                let on = self.on_top.seen.take().flatten() == Some(true);
+                self.on_top.wanted = !on;
+                let level = match on {
+                    true => WindowLevel::Normal,
+                    false => WindowLevel::AlwaysOnTop,
+                };
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
+                self.on_top.check = Some(ctx.input(|i| i.time) + 0.5);
+            }
             Some(Press::Edit(at)) => {
                 if !lock(&self.board).selection.is_empty() {
                     self.menu.show_at(at);
@@ -342,7 +338,7 @@ impl BoardApp {
         ctx.request_repaint();
     }
 
-    /// A desktop that ignored the wish to be on top gets explained instead.
+    /// Say so if the desktop ignored the wish to be on top.
     pub(super) fn check_on_top(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let Some(at) = self.on_top.check else {
             return;
@@ -354,7 +350,7 @@ impl BoardApp {
         }
         self.on_top.check = None;
         if pin::state(frame, self.on_top.wanted) != Some(self.on_top.wanted) {
-            self.help = Some(Help::OnTop);
+            self.toast.show("Your desktop does not allow this");
             ctx.request_repaint();
         }
     }
@@ -591,7 +587,6 @@ impl BoardApp {
         };
         let name = match help {
             Help::Shortcuts => "Keyboard shortcuts",
-            Help::OnTop => "Always on top",
             Help::Assistants => "AI assistants",
             Help::Settings => "Settings",
         };
@@ -623,12 +618,6 @@ impl BoardApp {
                 Help::Settings => {
                     ui.heading(name);
                     self.settings(ui);
-                }
-                Help::OnTop => {
-                    ui.set_max_width(380.);
-                    ui.heading(name);
-                    ui.add_space(8.);
-                    ui.label(pin::help());
                 }
             }
             ui.add_space(8.);
@@ -803,7 +792,7 @@ mod tests {
 
     #[test]
     fn a_dialog_keeps_its_size_so_that_its_button_can_be_clicked() {
-        for help in [Help::Shortcuts, Help::Assistants, Help::OnTop] {
+        for help in [Help::Shortcuts, Help::Assistants, Help::Settings] {
             let (_dir, mut h) = window(1280.);
             h.state_mut().help = Some(help);
             // Measured, then drawn.
@@ -820,15 +809,13 @@ mod tests {
         }
     }
 
-    /// The harness has no real window, as under native Wayland on Linux.
+    /// The harness has no real window, so it is as where the desktop decides.
     #[cfg(target_os = "linux")]
     #[test]
-    fn a_desktop_that_does_not_offer_it_gets_always_on_top_explained() {
+    fn always_on_top_is_only_offered_where_it_works() {
         let (_dir, mut h) = window(1280.);
-        pick(&mut h, "Always on top");
-        assert!(shows(&h, pin::help()));
-        click(&mut h, "Close");
-        assert!(!shows(&h, pin::help()));
+        click(&mut h, "Board menu");
+        assert!(shows(&h, "Keyboard shortcuts") && !shows(&h, "Always on top"));
     }
 
     #[test]

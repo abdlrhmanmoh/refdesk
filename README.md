@@ -50,7 +50,7 @@ Made a mistake? **Ctrl+Z** undoes it.
 | Select several things | Drag a box around them, or hold **Shift** and click |
 | Find a picture or note, or save a view | **Ctrl+F** |
 | Hide all buttons | **Tab** |
-| Keep Refdesk above other windows | **Always on top**, in the menu with the board's name |
+| Keep Refdesk above other windows | **Always on top**, in the menu with the board's name. If it isn't there, your desktop decides that itself. |
 | Send someone a picture of the board | **Ctrl+E** |
 | See every shortcut | **?** |
 
