@@ -31,7 +31,6 @@ jobs:
           sudo apt-get install -y desktop-file-utils squashfs-tools dpkg-dev rpm mingw-w64 nsis \
             libxkbcommon0 libxkbcommon-x11-0 libxcursor1 libxi6 libwayland-client0 libwayland-egl1
           rustup update stable && rustup default stable
-          rustup target add x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |

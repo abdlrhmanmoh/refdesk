@@ -59,7 +59,6 @@ if [ $# -gt 0 ]; then
     inside "$@"
     exit
 fi
-rustup target add x86_64-pc-windows-gnu
 inside python3 packaging/build.py
 mkdir -p "$repo/target/dist"
 cp "$work/build/dist/"* "$repo/target/dist/"
