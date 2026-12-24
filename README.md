@@ -20,7 +20,8 @@ Refdesk isn't signed yet, so Windows may warn you: **More info → Run anyway**.
 ## What it does
 
 - **Images:** drag them in or paste them. The originals are never changed; crops and turns can always be undone.
-- **Sketches and notes** right on the board.
+- **Sketches and notes** right on the board, with checkboxes and links.
+- **Slideshow** with a timer, to practise drawing from your references.
 - **One `.refdesk` file** with everything in it, saved as you work.
 - **Opens PureRef boards** (`.pur`), without their drawings.
 
@@ -31,7 +32,9 @@ Refdesk isn't signed yet, so Windows may warn you: **More info → Run anyway**.
 | Move around | Scroll, **Space** + drag |
 | See everything / one image | **F** / double-click |
 | Select, pen, arrow, rectangle, note, eraser | **V P A R N E** |
+| Circle | **R** twice |
 | Crop, rotate, mirror | **C T M** |
+| Lock, unlock | **L**, right-click |
 | Tidy into rows | **Ctrl+P** |
 | Pick a color | **I** |
 | Grayscale | **Shift+G** |

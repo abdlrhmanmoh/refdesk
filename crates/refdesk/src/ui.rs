@@ -1043,6 +1043,10 @@ impl BoardApp {
         let Some(command) = self.widget.command(&mut source, command) else {
             return;
         };
+        if let Some(action) = Action::from_command(command) {
+            drop(board);
+            return self.act(action);
+        }
         let result = shell_command(source.board, command);
         source.note(result);
         drop(board);
@@ -1214,9 +1218,6 @@ fn surface(frame: &eframe::Frame) -> Option<Surface> {
 
 /// The keyboard commands that act on the engine board.
 fn shell_command(board: &mut Board, command: Command) -> anyhow::Result<()> {
-    if let Some(action) = Action::from_command(command) {
-        return action.run(board);
-    }
     match command {
         Command::Undo => board.history(false)?,
         Command::Redo => board.history(true)?,

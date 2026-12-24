@@ -572,6 +572,19 @@ mod tests {
     }
 
     #[test]
+    fn what_cannot_be_done_is_said_for_a_moment() {
+        let mut w = Window::new();
+        w.select(&[2]);
+        w.key(Modifiers::COMMAND, Key::P);
+        let hint = "Select two or more items first";
+        assert!(w.h.query_by_label(hint).is_some());
+        let now = w.h.ctx.input(|i| i.time);
+        w.h.input_mut().time = Some(now + 3.);
+        w.h.run();
+        assert!(w.h.query_by_label(hint).is_none());
+    }
+
+    #[test]
     fn ctrl_g_groups_and_ungroups() {
         let mut w = Window::new();
         w.select(&[2, 3]);

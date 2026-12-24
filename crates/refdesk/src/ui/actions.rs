@@ -211,12 +211,17 @@ impl Action {
 }
 
 impl BoardApp {
-    /// Do an action and say what went wrong, if anything.
+    /// Do an action, or say for a moment why it cannot be done.
     pub(super) fn act(&mut self, action: Action) {
         let mut board = lock(&self.board);
-        let done = action.run(&mut board);
-        if let Err(e) = done {
-            self.error = Some(format!("{e:#}"));
+        let any = !board.chosen().is_empty();
+        match action.run(&mut board) {
+            Err(e) => self.toast.show(format!("{e:#}")),
+            // It no longer reacts to a click, and nothing shows why.
+            Ok(()) if action == Action::Lock && any => {
+                self.toast.show("Locked. Right-click to unlock.");
+            }
+            Ok(()) => {}
         }
         self.wake.after_save(&board);
     }

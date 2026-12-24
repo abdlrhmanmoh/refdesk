@@ -764,14 +764,7 @@ fn rotate_and_mirror_only_images() {
     let revision = lock(&h.state().board).doc.revision;
     h.key_press(egui::Key::T);
     h.run();
-    assert!(
-        h.state()
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("image")),
-        "{:?}",
-        h.state().error
-    );
+    assert!(h.query_by_label("Select an image first").is_some());
     assert_eq!(lock(&h.state().board).doc.revision, revision, "no step");
 
     let picture = Shape::Image(refdesk_core::Picture {
