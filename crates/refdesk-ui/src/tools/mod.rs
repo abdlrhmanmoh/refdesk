@@ -14,14 +14,14 @@ mod select;
 
 pub(crate) use crop::croppable;
 
-use crate::{BoardSource, Mark};
+use crate::{Area, BoardSource, Mark};
 use refdesk_core::{Edit, Item, Pt, View};
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tool {
     #[default]
     Select,
@@ -55,7 +55,7 @@ impl Tool {
 /// The pointer over the board.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pointer {
-    /// Logical pixels from the board area's top left.
+    /// See [`Area::pixel`].
     pub screen: Pt,
     pub world: Pt,
     pub shift: bool,
@@ -68,11 +68,18 @@ pub struct Pointer {
 /// What a tool sees of the board.
 pub struct Cx<'a> {
     pub source: &'a dyn BoardSource,
-    /// The board area's size in logical pixels.
-    pub size: Pt,
+    pub area: Area,
     pub tool: Tool,
     pub color: &'a str,
     pub weight: f64,
+}
+
+impl Cx<'_> {
+    /// Points to a board unit, for handles and how near counts. What is drawn on
+    /// the board goes by the view's own zoom, which no setting changes.
+    fn zoom(&self) -> f64 {
+        self.area.zoom(self.source.view())
+    }
 }
 
 /// What a tool asks to have done.
@@ -260,10 +267,10 @@ impl ToolState {
         self.pan.cancel();
     }
 
-    pub fn input(&mut self, source: &dyn BoardSource, size: Pt, input: Input) -> Vec<Effect> {
+    pub fn input(&mut self, source: &dyn BoardSource, area: Area, input: Input) -> Vec<Effect> {
         let cx = Cx {
             source,
-            size,
+            area,
             tool: self.tool,
             color: &self.color,
             weight: self.weight,
@@ -310,13 +317,13 @@ impl ToolState {
     pub fn preview(
         &self,
         source: &dyn BoardSource,
-        size: Pt,
+        area: Area,
         space: bool,
         hover: Option<Pointer>,
     ) -> Preview {
         let cx = Cx {
             source,
-            size,
+            area,
             tool: self.tool,
             color: &self.color,
             weight: self.weight,

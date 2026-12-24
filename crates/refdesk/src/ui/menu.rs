@@ -2,8 +2,8 @@
 
 use super::actions::{Action, Chosen};
 use super::icons::swatch;
-use super::toolbar::INKS;
-use super::{BoardApp, lock};
+use super::toolbar::{INKS, MENU_ROOM, legible_keys};
+use super::{BoardApp, lock, scrolled, width_for};
 use egui::containers::menu::menu_style;
 use egui::{Align, Button, Layout, PointerButton, Popup, PopupKind, Pos2, Ui};
 use refdesk_core::arrange::How;
@@ -139,34 +139,37 @@ impl BoardApp {
             })
             .open_bool(&mut open)
             .show(|ui| {
-                ui.set_min_width(200.);
-                if can_ask {
-                    let about = match any {
-                        true => "Ask AI about this…",
-                        false => "Ask AI here…",
-                    };
-                    if entry(ui, about, "/") {
-                        pick = Some(Pick::Ask);
+                ui.set_min_width(width_for(ui.ctx(), 200.));
+                legible_keys(ui);
+                scrolled(ui, MENU_ROOM, |ui| {
+                    if can_ask {
+                        let about = match any {
+                            true => "Ask AI about this…",
+                            false => "Ask AI here…",
+                        };
+                        if entry(ui, about, "/") {
+                            pick = Some(Pick::Ask);
+                        }
+                        ui.separator();
                     }
-                    ui.separator();
-                }
-                if let Some(id) = locked {
-                    if entry(ui, "Unlock", "") {
-                        pick = Some(Pick::Action(Action::Unlock(id)));
-                    }
-                } else if any {
-                    selection_entries(ui, &chosen, &mut pick);
-                } else {
-                    for (what, name, keys) in [
-                        (Command::AddImages, "Add images…", "Ctrl O"),
-                        (Command::SelectAll, "Select all", "Ctrl A"),
-                        (Command::Fit, "See everything", "F"),
-                    ] {
-                        if entry(ui, name, keys) {
-                            pick = Some(Pick::Command(what));
+                    if let Some(id) = locked {
+                        if entry(ui, "Unlock", "") {
+                            pick = Some(Pick::Action(Action::Unlock(id)));
+                        }
+                    } else if any {
+                        selection_entries(ui, &chosen, &mut pick);
+                    } else {
+                        for (what, name, keys) in [
+                            (Command::AddImages, "Add images…", "Ctrl O"),
+                            (Command::SelectAll, "Select all", "Ctrl A"),
+                            (Command::Fit, "See everything", "F"),
+                        ] {
+                            if entry(ui, name, keys) {
+                                pick = Some(Pick::Command(what));
+                            }
                         }
                     }
-                }
+                });
             });
         if !open || pick.is_some() {
             self.menu.at = None;
@@ -191,7 +194,7 @@ impl BoardApp {
         self.menu.show_at(at);
         let world = self.board_point(at);
         let mut board = lock(&self.board);
-        let near = 5. / board.doc.view.zoom;
+        let near = 5. / self.widget.area().zoom(board.doc.view);
         let mut items = board.doc.items.iter().rev();
         let under = items.find(|i| !i.hidden && i.hit(world, near));
         if let Some((id, locked)) = under.map(|i| (i.id, i.locked)) {
@@ -217,18 +220,20 @@ fn selection_entries(ui: &mut Ui, chosen: &Chosen, pick: &mut Option<Pick>) {
             act(pick, Action::Arrange(How::Tidy));
         }
         ui.menu_button("Arrange", |ui| {
-            for (how, name) in ARRANGE {
-                let sizes = matches!(how, How::SameHeight | How::SameWidth | How::SameSize);
-                if sizes && chosen.media < 2 {
-                    continue;
+            scrolled(ui, MENU_ROOM, |ui| {
+                for (how, name) in ARRANGE {
+                    let sizes = matches!(how, How::SameHeight | How::SameWidth | How::SameSize);
+                    if sizes && chosen.media < 2 {
+                        continue;
+                    }
+                    if matches!(how, How::Left | How::SpreadX) {
+                        ui.separator();
+                    }
+                    if entry(ui, name, "") {
+                        act(pick, Action::Arrange(how));
+                    }
                 }
-                if matches!(how, How::Left | How::SpreadX) {
-                    ui.separator();
-                }
-                if entry(ui, name, "") {
-                    act(pick, Action::Arrange(how));
-                }
-            }
+            });
         });
         ui.separator();
     }

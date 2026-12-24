@@ -168,7 +168,7 @@ fn draw(h: &mut egui_kittest::Harness<State>, through: &[Vec2]) -> Pos2 {
 /// What is shown while drawing.
 fn shown(h: &egui_kittest::Harness<State>) -> Item {
     let State { source, widget, .. } = h.state();
-    let mut top = widget.tools.preview(source, [800., 600.], false, None).top;
+    let mut top = widget.tools.preview(source, widget.area(), false, None).top;
     assert_eq!(top.len(), 1);
     top.remove(0)
 }

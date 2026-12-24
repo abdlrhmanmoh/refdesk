@@ -6,9 +6,9 @@ use super::{Cx, Effect, Handler, Pointer, Preview, Tool};
 use crate::Mark;
 use refdesk_core::{Change, Edit, Item, Pt, Rect, Shape, inside, rotate};
 
-/// How near an edge, in screen pixels, a press takes hold of it.
+/// How near an edge, in points, a press takes hold of it.
 const NEAR: f64 = 10.;
-/// The least side of a crop, in screen pixels.
+/// The least side of a crop, in points.
 const LEAST: f64 = 8.;
 /// A whole picture file, in fractions of it.
 const WHOLE: Rect = [0., 0., 1., 1.];
@@ -156,7 +156,7 @@ fn cursor([left, top, right, bottom]: Edges, rot: f64) -> egui::CursorIcon {
 
 impl Handler for Crop {
     fn press(&mut self, cx: &Cx, p: Pointer) -> Vec<Effect> {
-        let zoom = cx.source.view().zoom;
+        let zoom = cx.zoom();
         let hold = self.picture(cx).and_then(|item| {
             let edges = edges_at(item, self.frame(item)?, p.world, zoom)?;
             Some((edges, self.kept.unwrap_or_else(|| shown(item))))
@@ -190,7 +190,7 @@ impl Handler for Crop {
             p.world[1] - drag.from.world[1],
         ];
         let by = rotate(by, [0., 0.], -item.rot);
-        let keep = dragged(frame, full, drag.edges, by, cx.source.view().zoom);
+        let keep = dragged(frame, full, drag.edges, by, cx.zoom());
         let mut cropped = item.clone();
         if cropped.crop_to(Some(keep)).is_ok() {
             self.kept = Some(shown(&cropped));
@@ -233,7 +233,7 @@ impl Handler for Crop {
         out.marks.push(Mark::Crop(
             corners.map(|p| rotate(p, item.center(), item.rot)),
         ));
-        let zoom = cx.source.view().zoom;
+        let zoom = cx.zoom();
         let edges = match &self.drag {
             Some(drag) => Some(drag.edges),
             None => hover.and_then(|p| edges_at(item, keep, p.world, zoom)),

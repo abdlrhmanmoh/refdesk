@@ -6,7 +6,7 @@ use crate::Mark;
 use refdesk_core::{Edit, Pt};
 use std::collections::HashSet;
 
-/// The brush's radius, in screen pixels, as in GTK.
+/// The brush's radius, in points, as in GTK.
 const RADIUS: f64 = 7.;
 
 #[derive(Default)]
@@ -24,7 +24,7 @@ struct Sweep {
 impl Sweep {
     /// Take in the segment from `last` to `to`, then move on.
     fn through(&mut self, cx: &Cx, to: Pt) {
-        let radius = RADIUS / cx.source.view().zoom;
+        let radius = RADIUS / cx.zoom();
         for item in cx.source.items().iter() {
             if !self.erased.contains(&item.id)
                 && !item.hidden

@@ -4,7 +4,7 @@
 use super::jobs::Task;
 use super::{BoardApp, lock};
 use crate::host::same_storage;
-use refdesk_core::{BG, Item, Pt, View};
+use refdesk_core::{Item, Pt, View};
 use refdesk_engine::archive::Storage;
 use refdesk_render::{Scene, sample};
 use std::sync::Arc;
@@ -55,7 +55,7 @@ impl BoardApp {
             self.eyedropper.next = Some(Click {
                 storage: board.storage.clone(),
                 items: board.doc.items.clone(),
-                background: board.doc.background.clone().unwrap_or_else(|| BG.into()),
+                background: self.widget.background(board.doc.background.as_deref()),
                 at,
                 before: self.widget.tools.color.clone(),
             });

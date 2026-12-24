@@ -5,19 +5,16 @@
 use super::comments::Comments;
 use super::icons::{dot, lamp};
 use super::toolbar::Help;
-use super::{BoardApp, Notice, lock};
+use super::{BoardApp, Notice, lock, width_for};
 use crate::company::{Doing, News, plainly, who, whom};
 use crate::others::Wish;
-use crate::settings;
-use egui::{Color32, Pos2, RichText, Ui, vec2};
-use refdesk_core::{CORAL, Pt};
+use crate::{settings, theme};
+use egui::{Pos2, RichText, Ui, vec2};
+use refdesk_core::Pt;
 use refdesk_engine::platform;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-const LISTENING: Color32 = Color32::from_rgb(0x8a, 0xe0, 0xb4);
-const QUIET: Color32 = Color32::from_rgb(0x7c, 0x80, 0x86);
 
 /// The message being written to an AI.
 #[derive(Default)]
@@ -50,10 +47,6 @@ enum Done {
 
 pub(super) fn field() -> egui::Id {
     egui::Id::unique("ask_ai")
-}
-
-fn coral() -> Color32 {
-    Color32::from_hex(CORAL).unwrap_or(Color32::WHITE)
 }
 
 /// What the person starts this Refdesk with, for an AI app to start too.
@@ -160,11 +153,12 @@ impl BoardApp {
     /// Who is there. A click goes on to a message, or first to connecting one.
     pub(super) fn who_is_there(&mut self, ui: &mut Ui, compact: bool) {
         let summary = self.company.summary();
+        let colors = theme::colors(ui.ctx());
         let (ink, text) = match (&summary.listener, summary.working) {
-            _ if !self.has_door() => (QUIET, "AI is at your other window"),
-            (Some(_), _) => (LISTENING, &*summary.text),
-            (None, true) => (coral(), &*summary.text),
-            _ => (QUIET, &*summary.text),
+            _ if !self.has_door() => (colors.weak, "AI is at your other window"),
+            (Some(_), _) => (colors.good, &*summary.text),
+            (None, true) => (colors.accent, &*summary.text),
+            _ => (colors.weak, &*summary.text),
         };
         let hint = match self.can_ask() {
             true => "Write to the AI   /",
@@ -217,17 +211,6 @@ impl BoardApp {
         }
     }
 
-    /// What the dialog with the settings shows.
-    pub(super) fn settings(&mut self, ui: &mut Ui) {
-        ui.set_width(400_f32.min(ui.ctx().content_rect().width() - 60.));
-        title(ui, "AI assistants");
-        self.ai_switch(ui);
-        ui.weak("AI apps on this computer can then see and edit your board.");
-        if self.ai() && ui.button("Connect an AI…").clicked() {
-            self.help = Some(Help::Assistants);
-        }
-    }
-
     /// Whether there is an AI to write to.
     pub(super) fn can_ask(&self) -> bool {
         self.has_door() && !self.company.ais().is_empty()
@@ -255,16 +238,15 @@ impl BoardApp {
         let board = self.widget.rect();
         if let Some(here) = here {
             // The view can move under the box.
-            let size = [f64::from(board.width()), f64::from(board.height())];
-            let [x, y] = lock(&self.board).doc.view.screen(here, size);
-            let spot = board.min + vec2(x as f32, y as f32);
+            let spot = self.widget.area().at(lock(&self.board).doc.view, here);
+            let colors = theme::colors(ctx);
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Middle,
                 egui::Id::unique("here"),
             ));
             painter
                 .with_clip_rect(board)
-                .circle(spot, 5., coral(), (2., Color32::WHITE));
+                .circle(spot, 5., colors.mark, (2., colors.pale));
         }
         let mut done = None;
         let above = here.is_none();
@@ -326,14 +308,15 @@ impl BoardApp {
     fn ask_form(&mut self, ui: &mut Ui, here: bool) -> Option<Done> {
         let mut done = None;
         let listener = self.company.summary().listener;
+        let colors = theme::colors(ui.ctx());
         ui.horizontal(|ui| {
             match &listener {
                 Some(name) => {
-                    lamp(ui, LISTENING);
+                    lamp(ui, colors.good);
                     ui.strong(format!("To {}", whom(name)));
                 }
                 None => {
-                    lamp(ui, QUIET);
+                    lamp(ui, colors.weak);
                     ui.strong("To the next AI that looks");
                 }
             }
@@ -433,15 +416,12 @@ impl BoardApp {
 
     /// The point of the board at a point of the window.
     pub(super) fn board_point(&self, at: Pos2) -> Pt {
-        let rect = self.widget.rect();
-        let size = [f64::from(rect.width()), f64::from(rect.height())];
-        let from = [at.x - rect.min.x, at.y - rect.min.y].map(f64::from);
-        lock(&self.board).doc.view.world(from, size)
+        self.widget.area().world(lock(&self.board).doc.view, at)
     }
 
     /// What the dialog about the AIs shows.
     pub(super) fn assistants(&mut self, ui: &mut Ui) {
-        ui.set_width(460_f32.min(ui.ctx().content_rect().width() - 60.));
+        ui.set_width(width_for(ui.ctx(), 460.));
         if !self.has_door() {
             ui.label("AI is connected to your other window.");
             if ui.button("Use AI in this window").clicked() {
@@ -449,15 +429,16 @@ impl BoardApp {
             }
             ui.add_space(4.);
         }
+        let colors = theme::colors(ui.ctx());
         let ais = self.company.ais();
         if ais.is_empty() && self.has_door() {
             ui.label("No AI connected yet.");
         }
         for (name, doing) in ais.iter().take(6) {
             let (ink, state) = match doing {
-                Doing::Listening => (LISTENING, "waiting for your message".to_owned()),
-                Doing::Working => (coral(), "working".into()),
-                Doing::Nothing(time) => (QUIET, format!("last here {}", ago(*time))),
+                Doing::Listening => (colors.good, "waiting for your message".to_owned()),
+                Doing::Working => (colors.accent, "working".into()),
+                Doing::Nothing(time) => (colors.weak, format!("last here {}", ago(*time))),
             };
             ui.horizontal(|ui| {
                 lamp(ui, ink);
@@ -533,7 +514,7 @@ impl BoardApp {
                 self.copied = Some(name);
             }
             if self.copied == Some(name) {
-                ui.colored_label(LISTENING, "Copied");
+                ui.colored_label(theme::colors(ui.ctx()).good, "Copied");
             }
         };
         ui.horizontal_wrapped(|ui| copy(ui, message, false));

@@ -359,7 +359,7 @@ impl BoardApp {
                 egui::Event::Copy => self.copy_selection(),
                 egui::Event::Paste(text) => {
                     if !self.paste_own(Some(&text)) {
-                        let look = self.look.clone();
+                        let look = self.look_in_clipboard.clone();
                         self.paste_found(move || look());
                     }
                 }
@@ -643,7 +643,7 @@ mod tests {
                 *lock(&kept) = Some(out.clone());
                 Ok(out)
             });
-            h.state_mut().look = Arc::new(move || match &*lock(&seen) {
+            h.state_mut().look_in_clipboard = Arc::new(move || match &*lock(&seen) {
                 Some(Out::Picture(p)) => Found::Picture(seen_by_egui(p)),
                 _ => Found::Nothing,
             });

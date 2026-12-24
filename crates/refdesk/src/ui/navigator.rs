@@ -5,7 +5,7 @@
 //! The list follows the board, which an AI can change meanwhile. The choice is
 //! an identity, never a row number: what was chosen is acted on, or nothing is.
 
-use super::{BoardApp, EngineSource, dialog, lock};
+use super::{BoardApp, EngineSource, dialog, lock, width_for};
 use anyhow::{Result, ensure};
 use egui::{Id, Key, Modifiers, vec2};
 use refdesk_core::{Item, Shape, View, document::Navigation};
@@ -222,7 +222,7 @@ impl Navigator {
     /// Draw the dialog's contents; `selected` items are selected on the board.
     fn ui(&mut self, ui: &mut egui::Ui, selected: usize) -> Option<Action> {
         let screen = ui.ctx().content_rect();
-        ui.set_width(WIDTH.min(screen.width() - 32.));
+        ui.set_width(width_for(ui.ctx(), WIDTH));
         // A blinking caret would keep an idle window drawing.
         ui.visuals_mut().text_cursor.blink = false;
         let mut action = None;
@@ -294,7 +294,7 @@ impl Navigator {
         if name.changed() {
             self.error = None;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Save current view").clicked() {
                 action = Some(Action::SaveView);
             }
@@ -309,7 +309,7 @@ impl Navigator {
             }
         });
         if let Some(error) = &self.error {
-            ui.colored_label(egui::Color32::LIGHT_RED, error);
+            ui.colored_label(ui.visuals().error_fg_color, error);
         }
         action
     }

@@ -18,6 +18,7 @@ use crate::left_out;
 use crate::others::{Ear, Wish};
 use crate::pdf;
 use crate::settings;
+use crate::theme::{self, Look};
 use refdesk_core::{Assets, Edit, Item, Pt, View};
 use refdesk_engine::{archive::Storage, assets, board::Board, data_dir};
 use refdesk_ui::{BoardSource, BoardWidget, Command, Surface, Tool, commands};
@@ -44,6 +45,8 @@ mod flows;
 mod icons;
 mod jobs;
 mod links;
+#[cfg(test)]
+mod looks;
 mod menu;
 #[cfg(test)]
 mod names;
@@ -61,6 +64,8 @@ mod toolbar;
 mod windows;
 
 pub use files::{last_board, remember, startup};
+#[cfg(test)]
+pub use toolbar::INKS;
 
 use actions::Action;
 use assistants::Ask;
@@ -180,7 +185,7 @@ pub struct BoardApp {
     copying: Option<(u64, Task<Result<PathBuf, String>>)>,
     /// Copied items and pasted pictures, through the system clipboard.
     clipboard: Clipboard,
-    look: clipboard::Look,
+    look_in_clipboard: clipboard::Look,
     put: clipboard::Put,
     /// The right-click menu of the selection.
     menu: Menu,
@@ -194,6 +199,10 @@ pub struct BoardApp {
     /// The list of shortcuts or other help, while it is up.
     help: Option<Help>,
     slideshow: Slideshow,
+    look: Look,
+    /// The look that is in the settings, or being written there.
+    kept: Look,
+    keeping: Option<Task<anyhow::Result<()>>>,
     on_top: OnTop,
     /// Since when pictures have been on their way, in egui's time.
     loading_since: Option<f64>,
@@ -336,6 +345,8 @@ impl BoardApp {
         let home = data_dir();
         let ai = settings::ai(&home) == Some(true);
         let mut app = Self::build(board, home.join("ipc").join("live.sock"), ai);
+        app.look = settings::look(&home);
+        app.kept = app.look;
         app.note_boards_in(home);
         app.meet_others();
         app.notices.extend(notices.into_iter().map(Notice::Text));
@@ -409,10 +420,10 @@ impl BoardApp {
             copying: None,
             clipboard: Clipboard::default(),
             #[cfg(not(test))]
-            look: Arc::new(clipboard::look),
+            look_in_clipboard: Arc::new(clipboard::look),
             // Never the clipboard of whoever runs the tests.
             #[cfg(test)]
-            look: Arc::new(|| clipboard::Found::Nothing),
+            look_in_clipboard: Arc::new(|| clipboard::Found::Nothing),
             #[cfg(not(test))]
             put: clipboard::put(),
             #[cfg(test)]
@@ -425,6 +436,9 @@ impl BoardApp {
             navigator: None,
             help: None,
             slideshow: Slideshow::default(),
+            look: Look::default(),
+            kept: Look::default(),
+            keeping: None,
             on_top: OnTop::default(),
             loading_since: None,
             leaving: None,
@@ -764,7 +778,8 @@ impl BoardApp {
             && self.copying.is_none()
             // Ends by itself, in `poll_files`.
             && !matches!(self.leaving, Some(Leaving::SaveAs { .. }))
-            && !(self.files.busy() && matches!(self.leaving, Some(Leaving::Close)))
+            && !((self.files.busy() || self.keeping.is_some())
+                && matches!(self.leaving, Some(Leaving::Close)))
             && !(adding && matches!(self.leaving, Some(Leaving::Close)))
             && !lock(&self.board).save_pending()
     }
@@ -851,7 +866,7 @@ impl BoardApp {
                 ));
             }
             Some(Err(why)) => {
-                ui.colored_label(egui::Color32::LIGHT_RED, why);
+                ui.colored_label(ui.visuals().error_fg_color, why);
             }
             _ => {}
         }
@@ -871,7 +886,7 @@ impl BoardApp {
         drop(board);
         let mut choice = None;
         egui::Panel::top("not_saved").show(ui, |ui| {
-            ui.colored_label(egui::Color32::LIGHT_RED, not_saved(&name, error));
+            ui.colored_label(ui.visuals().error_fg_color, not_saved(&name, error));
             ui.weak(error);
             self.copy_status(ui, revision);
             ui.horizontal(|ui| {
@@ -942,10 +957,10 @@ impl BoardApp {
         drop(board);
         let mut choice = None;
         dialog("leaving", title).show(ctx, |ui| {
-            ui.set_max_width(460.);
+            ui.set_max_width(width_for(ctx, 460.));
             match &self.failed {
                 Some(error) if !saving => {
-                    ui.colored_label(egui::Color32::LIGHT_RED, not_saved(&name, error));
+                    ui.colored_label(ui.visuals().error_fg_color, not_saved(&name, error));
                     ui.weak(error);
                     self.copy_status(ui, revision);
                     // A copy that is being written has to finish first.
@@ -1067,10 +1082,9 @@ impl eframe::App for BoardApp {
     /// Also runs while the window is minimized, when it can still be closed.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // Before the board is read, so no edit falls between the two unseen.
-        self.window.get_or_init(|| {
-            toolbar::style(ctx);
-            ctx.clone()
-        });
+        self.window.get_or_init(|| ctx.clone());
+        self.look.apply(ctx);
+        self.widget.colors = theme::colors(ctx).of_board();
         self.poll_saves(ctx);
         self.poll_dialog();
         self.poll_files(ctx);
@@ -1078,6 +1092,7 @@ impl eframe::App for BoardApp {
         self.poll_adding();
         self.poll_copy();
         self.poll_clipboard(ctx);
+        self.keep_look();
         self.close_requested(ctx);
         if self.leaving.is_some() && self.ready() {
             self.leave(ctx);
@@ -1103,6 +1118,7 @@ impl eframe::App for BoardApp {
                 error: &mut self.error,
             },
         );
+        self.size_keys(ui.ctx());
         // What the AIs did meanwhile is told once it is over.
         if self.slideshow(ui, frame) {
             return;
@@ -1154,9 +1170,8 @@ impl eframe::App for BoardApp {
         for command in commands(ui.ctx(), typing || self.leaving()) {
             self.command(command);
         }
-        // What an export has behind a board without a color of its own.
-        let background = egui::Color32::from_hex(refdesk_core::BG).unwrap_or(egui::Color32::BLACK);
-        let board_panel = egui::CentralPanel::default().frame(egui::Frame::new().fill(background));
+        let behind = egui::Frame::new().fill(self.widget.colors.board);
+        let board_panel = egui::CentralPanel::default().frame(behind);
         board_panel.show(ui, |ui| {
             let mut board = lock(&self.board);
             let mut source = EngineSource {
@@ -1252,8 +1267,55 @@ fn in_field(ui: &egui::Ui, just: bool) -> bool {
     })
 }
 
-/// A dialog over the window, with a name for screen readers.
-fn dialog(id: &'static str, name: &str) -> egui::Modal {
+/// A dialog over the window.
+struct Dialog(egui::Modal);
+
+/// `name` is for screen readers.
+fn dialog(id: &'static str, name: &str) -> Dialog {
     let id = egui::Id::unique(id);
-    egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(name))
+    Dialog(egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(name)))
+}
+
+impl Dialog {
+    fn show<T>(
+        self,
+        ctx: &egui::Context,
+        contents: impl FnOnce(&mut egui::Ui) -> T,
+    ) -> egui::ModalResponse<T> {
+        let margin = if ctx.content_rect().width() < 400. {
+            8
+        } else {
+            16
+        };
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(margin);
+        let around = 16. + 2. * f32::from(margin);
+        self.0
+            .frame(frame)
+            .show(ctx, |ui| scrolled(ui, around, contents))
+    }
+}
+
+/// The width of a dialog's contents, or what a narrow window has for them.
+fn width_for(ctx: &egui::Context, width: f32) -> f32 {
+    width.min(ctx.content_rect().width() - 40.).max(0.)
+}
+
+/// Contents that scroll where they are higher than the window without `room`
+/// points of it, as with large controls in a small one.
+fn scrolled<T>(ui: &mut egui::Ui, room: f32, contents: impl FnOnce(&mut egui::Ui) -> T) -> T {
+    let height = (ui.ctx().content_rect().height() - room).max(60.);
+    // Shown also at rest, or nobody would know that there is more.
+    let scroll = &mut ui.spacing_mut().scroll;
+    (
+        scroll.dormant_handle_opacity,
+        scroll.floating_allocated_width,
+    ) = (0.6, 6.);
+    egui::ScrollArea::vertical()
+        .id_salt("scrolled")
+        .max_height(height)
+        // At once, or a dialog grows with every frame and its button moves away
+        // from the pointer.
+        .min_scrolled_height(height)
+        .show(ui, contents)
+        .inner
 }

@@ -2,12 +2,12 @@
 //! the work: it takes no keys, and no clicks until the pointer has been at rest
 //! since it came up. Until then what is pressed there is meant for the board.
 
-use super::{BoardApp, Notice};
+use super::{BoardApp, Notice, scrolled};
 use crate::company::{plainly, who};
 use crate::gate::{Answer, Question};
-use egui::{Align2, Color32, Context, Order, RichText, Sense, Ui, UserAttentionType};
+use crate::theme;
+use egui::{Align2, Context, Order, RichText, Sense, Ui, UserAttentionType};
 use egui::{ViewportCommand, vec2};
-use refdesk_core::CORAL;
 use refdesk_engine::platform;
 use std::time::Duration;
 
@@ -108,23 +108,25 @@ impl BoardApp {
             .pivot(Align2::RIGHT_TOP)
             .fixed_pos(board.right_top() + vec2(-12., 12.))
             .show(ctx, |ui| {
-                let coral = Color32::from_hex(CORAL).unwrap_or(Color32::WHITE);
                 egui::Frame::popup(ui.style())
-                    .stroke((1.5, coral))
+                    .stroke((1.5, theme::colors(ctx).accent))
                     .inner_margin(12.)
                     .show(ui, |ui| {
                         ui.set_max_width(WIDTH.min(board.width() - 50.));
                         ui.style_mut().interaction.selectable_labels = false;
-                        ui.label(RichText::new(headline(&question)).strong());
-                        if occupied {
-                            ui.weak("Finish what you are doing here to answer.");
-                        } else {
-                            answer = card(ui, &question, more, ready, board.height());
-                        }
-                        if soon {
-                            let left = left.as_secs() + 1;
-                            ui.weak(format!("The AI stops waiting in {left} s."));
-                        }
+                        let room = ctx.content_rect().height() - board.height() + 60.;
+                        scrolled(ui, room, |ui| {
+                            ui.label(RichText::new(headline(&question)).strong());
+                            if occupied {
+                                ui.weak("Finish what you are doing here to answer.");
+                            } else {
+                                answer = card(ui, &question, more, ready, board.height());
+                            }
+                            if soon {
+                                let left = left.as_secs() + 1;
+                                ui.weak(format!("The AI stops waiting in {left} s."));
+                            }
+                        });
                     });
             });
         if let Some(answer) = answer {

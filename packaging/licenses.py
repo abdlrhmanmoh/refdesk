@@ -33,6 +33,7 @@ UNPACKED = {
 # texts in the crate, or one of `license-texts`.
 PARTS = {
     'epaint_default_fonts': 'fonts/*.txt',
+    'refdesk': 'assets/icons/LICENSE',
     'refdesk-cutout': 'model/LICENSE-APACHE',
     'refdesk-text': 'fonts/OFL.txt',
     # The letters of the title bar on Wayland.

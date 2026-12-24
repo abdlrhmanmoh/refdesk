@@ -506,7 +506,7 @@ mod tests {
         fs::create_dir(w.dir.path().join("refs")).unwrap();
         w.file("refs/a.pdf", &samples::pages(2));
         let folder = Arc::new(w.dir.path().join("refs"));
-        w.drop(&[folder.to_path_buf()]);
+        w.drop(std::slice::from_ref(&*folder));
         w.idle();
         assert_eq!(w.names(), ["a, page 1", "a, page 2"]);
     }

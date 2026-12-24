@@ -4,13 +4,13 @@
 
 use super::{Cx, Effect, Handler, Pointer, Preview};
 use crate::Mark;
-use refdesk_core::{Change, Edit, Item, LONGEST, Pt, Shape, View, bounds, changed, dist, rotate};
+use refdesk_core::{Change, Edit, Item, LONGEST, Pt, Shape, bounds, changed, dist, rotate};
 use refdesk_text::note_bounds;
 use std::collections::HashSet;
 
-/// Distance from the selection box to a handle's centre, in screen pixels.
+/// Distance from the selection box to a handle's centre, in points.
 const OFFSET: f64 = 4.;
-/// Radius of a corner handle, in screen pixels.
+/// Radius of a corner handle, in points.
 const RADIUS: f64 = 11.;
 /// How small and how large a corner drag may scale the selection.
 const SCALE: [f64; 2] = [0.02, 100.];
@@ -56,14 +56,15 @@ impl Frame {
         );
         [self.center[0] + dx, self.center[1] + dy]
     }
-    /// Where a handle's centre is, `OFFSET` outside the box in screen pixels.
+    /// Where a handle's centre is, `OFFSET` outside the box in points.
     fn handle(self, x: f64, y: f64, zoom: f64) -> Pt {
         let p = self.at(x, y);
         let [dx, dy] = rotate([x * OFFSET / zoom, y * OFFSET / zoom], [0., 0.], self.rot);
         [p[0] + dx, p[1] + dy]
     }
-    fn handle_screen(self, view: View, size: Pt, x: f64, y: f64) -> Pt {
-        view.screen(self.handle(x, y, view.zoom), size)
+    /// How far the pointer is from a handle's centre, in points.
+    fn distance(self, cx: &Cx, p: Pointer, x: f64, y: f64) -> f64 {
+        dist(p.world, self.handle(x, y, cx.zoom())) * cx.zoom()
     }
 }
 
@@ -103,13 +104,13 @@ fn frame(cx: &Cx) -> Option<Frame> {
     })
 }
 
-/// How near a handle a press counts, in screen pixels. A small picture's is
+/// How near a handle a press counts, in points. A small picture's is
 /// smaller, so that its body stays easy to grab and move.
 fn radius(cx: &Cx, frame: &Frame) -> f64 {
     let mut chosen = chosen(cx);
     match chosen.pop() {
         Some(picture) if chosen.is_empty() && matches!(picture.shape, Shape::Image(_)) => {
-            (frame.size[0].min(frame.size[1]) * cx.source.view().zoom * 0.18).clamp(5., RADIUS)
+            (frame.size[0].min(frame.size[1]) * cx.zoom() * 0.18).clamp(5., RADIUS)
         }
         _ => RADIUS,
     }
@@ -118,12 +119,10 @@ fn radius(cx: &Cx, frame: &Frame) -> f64 {
 /// The handle under the pointer, if any.
 fn handle_at(cx: &Cx, p: Pointer) -> Option<Handle> {
     let frame = frame(cx)?;
-    let view = cx.source.view();
     let radius = radius(cx, &frame);
     let mut best: Option<(Handle, f64)> = None;
     for (x, y) in [(1., 1.), (-1., 1.), (1., -1.), (-1., -1.)] {
-        let at = frame.handle_screen(view, cx.size, x, y);
-        let d = dist(p.screen, at);
+        let d = frame.distance(cx, p, x, y);
         if d < radius && best.is_none_or(|(_, nearest)| d < nearest) {
             best = Some((
                 Handle::Corner {
@@ -138,12 +137,10 @@ fn handle_at(cx: &Cx, p: Pointer) -> Option<Handle> {
         return best.map(|(handle, _)| handle);
     }
     if only_note(cx).is_some() {
-        let width = frame.handle_screen(view, cx.size, 1., 0.);
-        if dist(p.screen, width) < radius {
+        if frame.distance(cx, p, 1., 0.) < radius {
             return Some(Handle::Width);
         }
-        let height = frame.handle_screen(view, cx.size, 0., 1.);
-        if dist(p.screen, height) < radius {
+        if frame.distance(cx, p, 0., 1.) < radius {
             return Some(Handle::Height);
         }
     }
@@ -333,17 +330,17 @@ impl Handler for Resize {
         let note = only_note(cx).is_some();
         for (x, y) in [(1., 1.), (-1., 1.), (1., -1.), (-1., -1.)] {
             out.marks.push(Mark::Handle {
-                at: frame.handle(x, y, cx.source.view().zoom),
+                at: frame.handle(x, y, cx.zoom()),
                 size: [RADIUS as f32; 2],
             });
         }
         if note {
             out.marks.push(Mark::Handle {
-                at: frame.handle(1., 0., cx.source.view().zoom),
+                at: frame.handle(1., 0., cx.zoom()),
                 size: [6., 16.],
             });
             out.marks.push(Mark::Handle {
-                at: frame.handle(0., 1., cx.source.view().zoom),
+                at: frame.handle(0., 1., cx.zoom()),
                 size: [16., 6.],
             });
         }

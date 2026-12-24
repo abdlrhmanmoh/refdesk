@@ -534,7 +534,7 @@ fn shift_keeps_a_move_level_or_upright_even_at_rest() {
             board,
             error: &mut error,
         };
-        let shown = widget.tools.preview(&source, [800., 600.], false, None);
+        let shown = widget.tools.preview(&source, widget.area(), false, None);
         let [x, y, ..] = shown.moved[&1].bounds;
         [x, y]
     };
@@ -841,7 +841,7 @@ fn a_picture_or_files_behind_pasted_text_are_found() {
     let mut h = app(board, &dir.path().join("live.sock"));
     let count = |h: &Harness<BoardApp>| lock(&h.state().board).doc.items.len();
     let paste = |h: &mut Harness<BoardApp>, text: &str, look: clipboard::Look| {
-        h.state_mut().look = look;
+        h.state_mut().look_in_clipboard = look;
         h.event(egui::Event::Paste(text.into()));
         h.step();
         until(h, |app| !app.clipboard.busy() && app.adding.is_none());

@@ -40,6 +40,7 @@ The five downloads are installed, used and removed on clean systems by the Downl
 - `BoardApp` in `ui.rs` does a lot: leaving and saving, dialogs, the queue of files, the clipboard. Take the state
   machines out when the next feature touches them.
 - A PDF that uses Chinese, Japanese or Korean fonts without bringing them along is shown without those letters.
+- What an AI is shown of a board, and the preview in a file, have the dark background also where the window is light.
 
 ## Built but not used
 
