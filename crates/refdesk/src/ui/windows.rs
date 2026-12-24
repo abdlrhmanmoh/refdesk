@@ -237,14 +237,12 @@ mod tests {
         // Switched off in the one that the AIs do not even come to.
         b.state_mut().help = Some(Help::Settings);
         b.run();
-        b.get_by_label("Let AI assistants see and change my boards")
-            .click();
+        b.get_by_label("Allow AI assistants").click();
         b.run();
         until(&mut [&mut a], "off", |w| !w[0].state().ai);
         assert_eq!(reached(home.path()), None);
         assert!(!shows(&a, "AI"));
-        b.get_by_label("Let AI assistants see and change my boards")
-            .click();
+        b.get_by_label("Allow AI assistants").click();
         b.run();
         until(&mut [&mut a], "on", |w| w[0].state().ai);
         assert_eq!(reached(home.path()), Some(root(&b)));

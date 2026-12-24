@@ -147,8 +147,7 @@ impl BoardApp {
             self.notices.retain(|n| !matches!(n, Notice::Missed(_)));
             let file = file.file_name().unwrap_or_default().to_string_lossy();
             self.notices.push(Notice::Missed(format!(
-                "{} wanted to add {} from another folder, but had no answer in time. Ask it to \
-                 try again, then answer here.",
+                "{} wanted to add {}, but got no answer in time. Ask it to try again.",
                 who(&by),
                 plainly(&file),
             )));
@@ -169,7 +168,7 @@ impl BoardApp {
         };
         let hint = match self.can_ask() {
             true => "Write to the AI   /",
-            false => "AI assistants: connect one, and see what they may do",
+            false => "AI assistants",
         };
         let lamp = dot(ui, ink, text, compact).on_hover_text(hint);
         if lamp.clicked() {
@@ -201,7 +200,7 @@ impl BoardApp {
     /// The one switch for all of it, which is remembered.
     pub(super) fn ai_switch(&mut self, ui: &mut Ui) {
         let mut on = self.ai();
-        let text = "Let AI assistants see and change my boards";
+        let text = "Allow AI assistants";
         if ui.checkbox(&mut on, text).changed() {
             self.switch_ai(on);
             // The dialog about them goes with them.
@@ -223,19 +222,9 @@ impl BoardApp {
         ui.set_width(400_f32.min(ui.ctx().content_rect().width() - 60.));
         title(ui, "AI assistants");
         self.ai_switch(ui);
-        if self.ai() {
-            ui.label(
-                "An AI app on this computer can look at your open board, draw on it and ask you \
-                 questions, once you have connected it.",
-            );
-            if ui.button("Connect an AI…").clicked() {
-                self.help = Some(Help::Assistants);
-            }
-        } else {
-            ui.label(
-                "Off. Refdesk needs no AI for anything. No AI can reach your boards through it, and \
-                 nothing in this window will mention one.",
-            );
+        ui.weak("AI apps on this computer can then see and edit your board.");
+        if self.ai() && ui.button("Connect an AI…").clicked() {
+            self.help = Some(Help::Assistants);
         }
     }
 
@@ -397,8 +386,8 @@ impl BoardApp {
     pub(super) fn messages(&mut self, ui: &mut Ui) {
         if self.desk.kept() {
             ui.horizontal_wrapped(|ui| {
-                ui.weak("Your message waits here until an AI looks at the board.")
-                    .on_hover_text("Go to your AI app and ask it to look at the Refdesk board.");
+                ui.weak("Your message waits for an AI.")
+                    .on_hover_text("Ask your AI app to look at the board.");
             });
         }
         let Some((said, before)) = self.company.unread() else {
@@ -454,7 +443,7 @@ impl BoardApp {
     pub(super) fn assistants(&mut self, ui: &mut Ui) {
         ui.set_width(460_f32.min(ui.ctx().content_rect().width() - 60.));
         if !self.has_door() {
-            ui.label("AIs work with one Refdesk window at a time, and now that is your other one.");
+            ui.label("AI is connected to your other window.");
             if ui.button("Use AI in this window").clicked() {
                 self.take_door();
             }
@@ -462,7 +451,7 @@ impl BoardApp {
         }
         let ais = self.company.ais();
         if ais.is_empty() && self.has_door() {
-            ui.label("No AI has looked at this board yet.");
+            ui.label("No AI connected yet.");
         }
         for (name, doing) in ais.iter().take(6) {
             let (ink, state) = match doing {
@@ -477,7 +466,7 @@ impl BoardApp {
             });
         }
         if !ais.is_empty() {
-            ui.weak("To work together live, tell your AI: “work with me live on the board”.");
+            ui.weak("To work live, tell your AI: “work with me live on the board”.");
         }
         self.ai_switch(ui);
 
@@ -499,20 +488,19 @@ impl BoardApp {
         self.list_comments(ui);
         // What there is to do first comes first.
         if ais.is_empty() {
-            self.connecting(ui, true);
+            self.connecting(ui);
             self.allowed(ui);
         } else {
             self.allowed(ui);
-            self.connecting(ui, false);
+            self.connecting(ui);
         }
     }
 
     fn allowed(&mut self, ui: &mut Ui) {
         title(ui, "Files AIs may read");
-        ui.label("The folder of this board.");
+        ui.label("The board's folder.");
         let (folders, files) = self.gate.list();
-        let folders = folders.iter().map(|f| (f, "with all that is in it"));
-        for (path, what) in folders.chain(files.iter().map(|f| (f, ""))) {
+        for path in folders.iter().chain(&files) {
             let name = plainly(&platform::shown(path));
             ui.horizontal_wrapped(|ui| {
                 let stop = ui.small_button("Stop allowing");
@@ -523,17 +511,16 @@ impl BoardApp {
                     self.gate.revoke(path);
                 }
                 ui.label(RichText::new(&name).monospace());
-                ui.weak(what);
             });
         }
-        ui.weak("For any other file Refdesk asks you first.");
+        ui.weak("Refdesk asks for anything else.");
     }
 
-    fn connecting(&mut self, ui: &mut Ui, first: bool) {
+    fn connecting(&mut self, ui: &mut Ui) {
         title(ui, "Connect an AI");
         ui.label(
-            "Copy this message and paste it into Claude Code, Codex, OpenCode, Pi or another AI \
-             that can change files on this computer. It sets itself up.",
+            "Paste this message into Claude Code, Codex, OpenCode, Pi or another AI app. It sets \
+             itself up.",
         );
         let [message, others @ ..] = ways(&program());
         let mut copy = |ui: &mut Ui, (name, text): (&'static str, String), small: bool| {
@@ -556,9 +543,6 @@ impl BoardApp {
                 copy(ui, way, true);
             }
         });
-        if first {
-            ui.weak("Then ask it what is on your board. It appears at the top here when it looks.");
-        }
     }
 }
 
@@ -751,7 +735,7 @@ mod tests {
         assert_eq!((after.center, after.zoom), (before.center, before.zoom));
     }
 
-    const SWITCH: &str = "Let AI assistants see and change my boards";
+    const SWITCH: &str = "Allow AI assistants";
 
     #[test]
     fn one_switch_ends_everything_about_ais() {
@@ -802,12 +786,11 @@ mod tests {
         assert!(!w.shows("AI assistants"));
         w.h.get_by_label_contains("Settings…").click();
         w.h.run();
-        assert!(w.shows("Refdesk needs no AI"));
 
         w.click(SWITCH);
         assert_eq!(settings::ai(home.path()), Some(true));
         w.click("Connect an AI…");
-        assert!(w.shows("No AI has looked") && w.shows("Copy message for your AI"));
+        assert!(w.shows("No AI connected") && w.shows("Copy message for your AI"));
         w.click("Close");
         refdesk_mcp::call(&socket, "board_read", json!({})).unwrap();
         w.h.run();

@@ -170,10 +170,8 @@ fn card(ui: &mut Ui, question: &Question, more: usize, ready: bool, room: f32) -
             }
         });
     });
-    ui.weak(format!(
-        "“This folder” is {folder} with all that is in it. What you allow holds until you close \
-         Refdesk or open another board."
-    ));
+    ui.weak(format!("Folder: {folder}, with subfolders"));
+    ui.weak("Allowed until you close Refdesk or open another board.");
     match more {
         0 => {}
         1 => drop(ui.weak("1 more question is waiting.")),

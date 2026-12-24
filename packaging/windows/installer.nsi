@@ -29,7 +29,7 @@ VIAddVersionKey LegalCopyright "MIT license"
 !define MUI_UNICON "${ICON}"
 ; Twice the usual size, for sharp screens.
 !define MUI_WELCOMEFINISHPAGE_BITMAP "${__FILEDIR__}/side.bmp"
-!define MUI_WELCOMEPAGE_TEXT "This puts Refdesk ${VERSION}, a reference board for artists, on this computer for you alone.$\r$\n$\r$\nYour boards stay where they are.$\r$\n$\r$\nClick Install to go on."
+!define MUI_WELCOMEPAGE_TEXT "This installs Refdesk ${VERSION} for your user account."
 !define MUI_FINISHPAGE_RUN "${PROGRAM}"
 !define MUI_FINISHPAGE_RUN_TEXT "Open Refdesk"
 ; The second tick box of this page, used for the desktop.

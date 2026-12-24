@@ -2,7 +2,7 @@
 
 [Back to the start](../README.md) · [Tool details](DEVELOPMENT.md#bridge)
 
-AI assistants are switched off until you switch them on: click the board's name at the top left, choose **Settings…** and tick **Let AI assistants see and change my boards**.
+AI assistants are switched off until you switch them on: click the board's name at the top left, choose **Settings…** and tick **Allow AI assistants**.
 
 Most people don't need the rest of this page. **Connect an AI…**, just below that box, copies a message that lets your AI set itself up, and the exact commands below with the right path already in them.
 

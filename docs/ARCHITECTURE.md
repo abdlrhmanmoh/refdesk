@@ -54,6 +54,7 @@ appears.
   nothing.
 - **Undo is separate.** Ctrl+Z takes back the person's own last change and never the AI's; an AI can only take back its
   own. What the other has changed since is left alone and reported. "Undo AI" is the person's.
+- **Few words.** Say what a thing does, once. Do not explain what everyone who uses a computer knows, and do not reassure.
 - **The same on every system.** What the desktop does not leave to us is not offered. No desktop is named or explained in
   the window.
 - **AI is an option.** It is off until the person switches it on, and one switch closes the only way in. Nothing in the
