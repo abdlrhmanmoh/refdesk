@@ -232,8 +232,8 @@ pub(super) struct Found {
 }
 
 /// What the GTK editor takes from a folder, and the other pictures we can read.
-const PICTURES: [&str; 10] = [
-    "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "tif", "tiff", "ico",
+const PICTURES: [&str; 11] = [
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "tif", "tiff", "ico", "pdf",
 ];
 
 /// As the GTK editor does it: files that were named are all taken; inside a

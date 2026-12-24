@@ -20,6 +20,7 @@ Refdesk isn't signed yet, so Windows may warn you: **More info → Run anyway**.
 ## What it does
 
 - **Images:** drag them in or paste them. The originals are never changed; crops and turns can always be undone.
+- **PDFs:** each page becomes a picture. For a long one you choose the pages.
 - **Sketches and notes** right on the board, with checkboxes and links.
 - **Slideshow** with a timer, to practise drawing from your references.
 - **One `.refdesk` file** with everything in it, saved as you work.

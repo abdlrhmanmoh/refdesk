@@ -1,5 +1,7 @@
 //! Runs the built binary for the behaviour that needs no window.
 
+mod pdf;
+
 use refdesk_core::archive::Index;
 use serde_json::{Value, json};
 use std::{
@@ -499,4 +501,57 @@ fn packing_takes_the_files_of_unknown_fields_along() {
     let mask = fs::read(dir.path().join("again/images/mask-1.png")).unwrap();
     assert_eq!(mask, fs::read(PNG).unwrap());
     assert_eq!(document(&dir, "again")["backdrop"], doc["backdrop"]);
+}
+
+/// The names of the pictures in what `--read` prints.
+fn pictures(board: &Value) -> Vec<&str> {
+    let items = board["items"].as_array().unwrap();
+    items.iter().filter_map(|i| i["name"].as_str()).collect()
+}
+
+#[test]
+fn the_pages_of_a_pdf_are_imported() {
+    let dir = tempdir().unwrap();
+    let pages = [pdf::page(1), pdf::bomb(), pdf::page(3)];
+    fs::write(dir.path().join("a.pdf"), pdf::file(&pages, "")).unwrap();
+    fs::write(dir.path().join("locked.pdf"), pdf::locked()).unwrap();
+    fs::write(dir.path().join("long.pdf"), pdf::pages(201)).unwrap();
+    let out = run(&dir, &["-b", BOARD, "--import", "a.pdf", "--read"]);
+    assert!(out.status.success(), "{out:?}");
+    let board = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(pictures(&board), ["a, page 1", "a, page 3"]);
+    let said = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(said, "Not added: a.pdf (page 2 could not be read)\n");
+    for (name, why) in [
+        ("locked.pdf", "This PDF has a password."),
+        ("long.pdf", "This PDF has 201 pages"),
+    ] {
+        let out = run(&dir, &["-b", BOARD, "--import", name]);
+        assert!(!out.status.success());
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(said.contains(why), "{said}");
+    }
+    assert_eq!(pictures(&read(&dir, BOARD)).len(), 2);
+
+    fs::create_dir(dir.path().join("refs")).unwrap();
+    fs::write(dir.path().join("refs/b.pdf"), pdf::pages(2)).unwrap();
+    ok(&dir, &["build", "built.refdesk", "refs"]);
+    assert_eq!(
+        pictures(&read(&dir, "built.refdesk")),
+        ["b, page 1", "b, page 2"]
+    );
+}
+
+#[test]
+fn an_ai_can_add_a_short_pdf() {
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("a.pdf"), pdf::pages(2)).unwrap();
+    fs::write(dir.path().join("long.pdf"), pdf::pages(41)).unwrap();
+    let add = |name: &str| {
+        let path = dir.path().join(name);
+        one_call(&dir, &[BOARD], "board_add_image", json!({"path": path}))
+    };
+    assert_eq!(add("a.pdf").unwrap()["ids"].as_array().unwrap().len(), 2);
+    let refused = add("long.pdf").unwrap_err();
+    assert!(refused.contains("has 41 pages"), "{refused}");
 }

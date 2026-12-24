@@ -156,7 +156,7 @@ fn build() -> Value {
             "Puts a picture on the board from SVG code you write, base64 data or a file on this computer. Files outside the board's own folder need the person's OK, asked in the window: tell them first. SVG is good for clean diagrams, icons and shapes.",
             json!({"svg": text("A complete <svg> with width and height"),
                 "data": text("Base64 of a PNG, JPG, WebP or GIF"),
-                "path": text("Absolute path of a picture file on this computer"),
+                "path": text("Absolute path of a picture or PDF on this computer"),
                 "x": of("number", "Centre, with y"), "y": num(),
                 "width": of("number", "Width in board units")}),
             &[]

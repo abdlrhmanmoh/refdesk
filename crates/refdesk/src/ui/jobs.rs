@@ -1,8 +1,8 @@
 //! What the window must not do itself. Dialogs and file work run on threads of
 //! their own, which wake the window when they are done.
 
-use super::{files, lock};
-use crate::{convert::LeftOut, dialog, host::Wake};
+use super::{files, lock, pages::Reading};
+use crate::{convert::LeftOut, dialog, host::Wake, pdf};
 use anyhow::Result;
 use refdesk_core::{Item, Pt, Shape, document::Document};
 use refdesk_engine::{archive, archive::Storage, assets, board::Board, platform};
@@ -163,10 +163,10 @@ pub fn system_dialog(pick: Pick) -> Picking {
         Pick::Files => {
             let dialog = rfd::AsyncFileDialog::new()
                 .add_filter(
-                    "Pictures",
+                    "Pictures and PDFs",
                     &[
                         "png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "tif", "tiff", "ico",
-                        "zip",
+                        "zip", "pdf",
                     ],
                 )
                 .add_filter("All files", &["*"])
@@ -286,6 +286,8 @@ pub struct Adding {
     pub done: Arc<AtomicUsize>,
     /// Set when the items are no longer wanted.
     pub cancel: Arc<AtomicBool>,
+    /// The PDF being read.
+    pub pdf: Arc<Reading>,
     pub storage: Storage,
     /// Where on the board they go.
     pub at: Pt,
@@ -308,6 +310,8 @@ impl Adding {
         let done = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (count, unwanted, files) = (done.clone(), cancel.clone(), storage.clone());
+        let pdf = Arc::new(Reading::default());
+        let reading = pdf.clone();
         let progress = wake.clone();
         let task = Task::start(wake, move || {
             let mut added = Added::default();
@@ -333,8 +337,20 @@ impl Adding {
                 }
                 let name = path.file_name().unwrap_or(path.as_os_str());
                 let name = name.to_string_lossy();
+                let read = || {
+                    let pages = reading.read(&files, path, &unwanted, &progress)?;
+                    match pages {
+                        Some(pages) => {
+                            let failed = pages.failed.map(|why| format!("{name} ({why})"));
+                            added.failed.extend(failed);
+                            added.items.extend(pages.items);
+                            Ok(Vec::new())
+                        }
+                        None => importer(&files, path),
+                    }
+                };
                 // Files are untrusted; a decoder that panics costs one file.
-                match catch_unwind(AssertUnwindSafe(|| importer(&files, path))) {
+                match catch_unwind(AssertUnwindSafe(read)) {
                     Ok(Ok(mut items)) => {
                         if let [item] = &mut items[..]
                             && let Shape::Image(picture) = &mut item.shape
@@ -343,7 +359,10 @@ impl Adding {
                         }
                         added.items.extend(items);
                     }
-                    Ok(Err(e)) => added.failed.push(format!("{name} ({e:#})")),
+                    Ok(Err(e)) => added.failed.push(match format!("{e:#}") {
+                        why if why == pdf::LOCKED && found.files.len() == 1 => why,
+                        why => format!("{name} ({why})"),
+                    }),
                     Err(_) => added.failed.push(format!("{name} (it could not be read)")),
                 }
                 count.fetch_add(1, Ordering::SeqCst);
@@ -359,11 +378,18 @@ impl Adding {
             total,
             done,
             cancel,
+            pdf,
             storage,
             at,
             task,
             ready: None,
         }
+    }
+
+    /// Read no further, and add nothing of it.
+    pub fn stop(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.pdf.dismiss();
     }
 
     /// Such as "Adding 3 of 12".
@@ -373,7 +399,11 @@ impl Adding {
             return "Looking for pictures".into();
         }
         let at = (self.done.load(Ordering::SeqCst) + 1).min(total);
-        format!("Adding {at} of {total}")
+        match self.pdf.progress() {
+            Some(page) if total == 1 => format!("Adding {page}"),
+            Some(page) => format!("Adding {at} of {total}, {page}"),
+            None => format!("Adding {at} of {total}"),
+        }
     }
 }
 
