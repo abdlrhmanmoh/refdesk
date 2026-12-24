@@ -3,7 +3,7 @@
 //!
 //! Everything here reads and decodes, so call it from a worker.
 use crate::archive::Storage;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use image::{DynamicImage, ImageFormat};
 use refdesk_core::{
     FileKind, Item, MAX_IMAGE, Model, PAPER, Picture, Shape, archive::MAX_MEDIA, decode,
@@ -13,7 +13,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{Cursor, Read},
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 pub(crate) mod gltf;
@@ -25,6 +25,8 @@ const MEDIA_LIMIT: u64 = MAX_MEDIA;
 const ZIP_ENTRIES: usize = 10_000;
 const ZIP_BYTES: u64 = 1 << 30;
 /// Width of an imported picture or video when none is asked for.
+/// The most files beside a model that someone can be asked about.
+const SIDE_FILES: usize = 1000;
 const WIDTH: f64 = 480.;
 const MODEL_SIDE: f64 = 420.;
 
@@ -346,23 +348,52 @@ pub fn import_with(
         .context("missing filename")?
         .to_string_lossy()
         .into_owned();
-    let dir = crate::platform::parent(path);
     let side = |uri: &str| {
-        // Only files at or below the model's folder, never an address elsewhere.
-        let relative = Path::new(uri);
-        let inside = relative
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-        let found = match inside.then(|| open(&dir.join(relative))) {
-            Some(Ok(file)) => Ok(file),
-            _ => open(&dir.join(base_name(uri))),
-        };
+        let mut found = Err(anyhow!("missing filename"));
+        for place in beside(path, uri) {
+            found = open(&place);
+            if found.is_ok() {
+                break;
+            }
+        }
         found
             .and_then(|file| read_file(file, MEDIA_LIMIT))
             .with_context(|| format!("This model needs another file: {}", base_name(uri)))
     };
     let bytes = read_file(open(path)?, MEDIA_LIMIT)?;
     one(storage, &name, &bytes, width, &side)
+}
+
+/// Where a file that the model at `path` names is looked for, in this order.
+/// Only at or below the model's folder, never at an address elsewhere.
+fn beside(path: &Path, uri: &str) -> Vec<PathBuf> {
+    let dir = crate::platform::parent(path);
+    let relative = Path::new(uri);
+    let inside = relative
+        .components()
+        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    let mut places = vec![dir.join(base_name(uri))];
+    if inside && dir.join(relative) != places[0] {
+        places.insert(0, dir.join(relative));
+    }
+    places
+}
+
+/// For each file that the `.gltf` model at `path` needs, the places where
+/// [`import_with`] looks for it, in its order. Empty for any other file.
+pub fn side_files(path: &Path, open: &Open) -> Result<Vec<Vec<PathBuf>>> {
+    if !path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gltf"))
+    {
+        return Ok(Vec::new());
+    }
+    let uris = gltf::side_files(&read_file(open(path)?, MEDIA_LIMIT)?);
+    ensure!(
+        uris.len() <= SIDE_FILES,
+        "This model is made of too many files"
+    );
+    Ok(uris.iter().map(|uri| beside(path, uri)).collect())
 }
 
 /// Delete the staged files of items that will not be added after all.

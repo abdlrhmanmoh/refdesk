@@ -12,7 +12,7 @@
 
 use crate::host::Wake;
 use anyhow::{Context, Result, bail, ensure};
-use refdesk_engine::{archive::Storage, platform};
+use refdesk_engine::{archive::Storage, assets, platform};
 use refdesk_mcp::{Agent, LONGEST_ASK, Stop};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -59,6 +59,10 @@ impl Allowed {
         self.folders.iter().any(|f| real.starts_with(f)) || self.files.iter().any(|f| f == real)
     }
 
+    fn may(&self, path: &Path) -> bool {
+        self.resolve(path).is_ok_and(|real| self.covers(&real))
+    }
+
     fn resolve(&self, path: &Path) -> Result<PathBuf> {
         ensure!(path.is_absolute(), "provide an absolute file path");
         ensure!(
@@ -73,9 +77,28 @@ impl Allowed {
         Ok(platform::resolve(path))
     }
 
+    /// The files that the models among `paths` are made of and that may not be
+    /// read yet. What a model names is only known once it may be read itself.
+    fn beside(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
+        let open = |path: &Path| self.open(path);
+        let mut out = Vec::new();
+        for path in paths {
+            // Whatever is wrong with the model is said when it is added.
+            for places in assets::side_files(path, &open).unwrap_or_default() {
+                // The next place counts only when nothing is at the one before.
+                let next = places.into_iter().find_map(|place| {
+                    let closed = !self.may(&place);
+                    (closed || self.open(&place).is_ok()).then_some((closed, place))
+                });
+                out.extend(next.and_then(|(closed, place)| closed.then_some(place)));
+            }
+        }
+        out
+    }
+
     /// Open exactly the file that was decided on.
     pub fn open(&self, path: &Path) -> Result<File> {
-        let real = self.resolve(path)?; std::fs::metadata(&real)?;
+        let real = self.resolve(path)?;
         let shown = path.display();
         if !self.covers(&real) {
             match self.person {
@@ -210,9 +233,14 @@ impl Gate {
             // Looked at again after each answer, as it can cover several.
             let allowed = self.allowed(storage);
             // In this order a folder comes before those in it.
-            let mut wanted: BTreeMap<PathBuf, (&Path, BTreeSet<PathBuf>)> = BTreeMap::new();
+            let mut wanted: BTreeMap<PathBuf, (PathBuf, BTreeSet<PathBuf>)> = BTreeMap::new();
+            let mut paths = paths.to_vec();
+            // The files of a model come after the model itself.
+            if paths.iter().all(|path| allowed.may(path)) {
+                paths = allowed.beside(&paths);
+            }
             for path in paths {
-                let real = allowed.resolve(path)?;
+                let real = allowed.resolve(&path)?;
                 if !allowed.covers(&real) {
                     let folder = real.parent().unwrap_or(&real).to_owned();
                     let of = wanted.entry(folder);
@@ -587,6 +615,29 @@ mod tests {
         fs::remove_file(d.root.join("board/link.png")).unwrap();
         symlink(d.root.join("pics2/d.png"), d.root.join("board/link.png")).unwrap();
         assert!(d.read("board/link.png").is_err());
+    }
+
+    #[test]
+    fn a_model_asks_for_the_files_it_is_made_of_once_it_may_be_read() {
+        let d = Desk::new();
+        let model = r#"{"buffers": [{"uri": "sub/m%20.bin"}, {"uri": "data:,x"}],
+            "images": [{"uri": "a.png"}, {"uri": "gone/b.png"}, {"uri": "../../etc/c.png"}]}"#;
+        fs::write(d.root.join("pics/m.gltf"), model).unwrap();
+        fs::write(d.root.join("pics/sub/m .bin"), "").unwrap();
+        let answers = [Answer::Files; 5];
+        let (done, asked) = d.asked(&["pics/m.gltf"], &answers);
+        assert_eq!(done, Ok(()));
+        let files: Vec<_> = asked.iter().map(|q| q.files.clone()).collect();
+        let at = |names: &[&str]| -> Vec<PathBuf> {
+            names.iter().map(|n| d.root.join("pics").join(n)).collect()
+        };
+        // An address outside is looked for beside the model, as when it is
+        // added, and so is one that is not where the model says.
+        assert_eq!(files[0], at(&["m.gltf"]));
+        assert_eq!(files[1], at(&["a.png", "c.png"]));
+        assert_eq!(files[2], at(&["gone/b.png"]));
+        assert_eq!(files[3], at(&["b.png"]));
+        assert_eq!(files[4], at(&["sub/m .bin"]));
     }
 
     #[test]
