@@ -2,6 +2,12 @@
 
 Every build that is given to someone has a number of its own. It is under **About Refdesk** in the board menu.
 
+## 0.4.2 - 2026-12-24
+
+- The corner handles of a thick line are on its frame again.
+- The first key after writing a note is no longer lost.
+- For the web: Refdesk runs in a browser, keeps the board there, and opens and saves the same files. Not published yet.
+
 ## 0.4.1 - 2026-12-24
 
 - Select a line, a note or a picture, and its color, size and opacity are at the bottom.

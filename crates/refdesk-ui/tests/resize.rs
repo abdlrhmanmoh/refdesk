@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use egui::vec2;
-use refdesk_core::{Change, Edit, Shape};
+use refdesk_core::{Change, Edit, Item, Shape};
 use refdesk_ui::Mark;
 
 #[test]
@@ -22,10 +22,14 @@ fn a_group_scales_from_a_corner_as_one_edit() {
         panic!("not a change: {:?}", source.applied)
     };
     assert_eq!(changes.len(), 2);
-    let [x, y, w, e] = source.items[0].bounds;
-    assert!((x, y) == (0., 0.), "the anchor corner stays: {x} {y}");
+    // With the lines of 2 around them, as they are seen.
+    let [x, y, w, e] = source.items[0].framed();
     assert!(
-        (w - 110.).abs() < 0.01 && (e - 110.).abs() < 0.01,
+        (x + 1.).abs() < 1e-6 && (y + 1.).abs() < 1e-6,
+        "the anchor corner stays: {x} {y}"
+    );
+    assert!(
+        (w - 112.2).abs() < 0.1 && (e - 112.2).abs() < 0.1,
         "{w} {e}"
     );
 }
@@ -121,12 +125,12 @@ fn a_rotated_item_keeps_its_angle_and_anchor() {
     let mut item = rect(1, [0., 0., 100., 50.]);
     item.rot = 30.;
     let mut h = harness(vec![item], vec![1], 1.);
-    let [x, y, w, e] = h.state().source.items[0].outline();
+    let [x, y, w, e] = h.state().source.items[0].framed();
     let at = screen(&h, [x + w, y + e]) + vec2(4., 4.);
     drag(&mut h, at, vec2(30., 20.));
     let item = &h.state().source.items[0];
     assert_eq!(item.rot, 30.);
-    let [nx, ny, ..] = item.outline();
+    let [nx, ny, ..] = item.framed();
     assert!((nx - x).abs() < 0.01 && (ny - y).abs() < 0.01, "{nx} {ny}");
     assert!(item.bounds[2] > 100.);
 }
@@ -209,4 +213,29 @@ fn a_note_scales_along_its_own_axes() {
         "{moved:?} from {anchor:?}"
     );
     assert!(matches!(after.shape, Shape::Note { .. }));
+}
+
+/// The frame goes around the painted line, and so do its handles: with a thick
+/// line they were inside it.
+#[test]
+fn the_handles_of_a_thick_line_are_on_its_frame() {
+    let shape = Shape::Stroke {
+        points: vec![[0., 0.], [100., 100.]],
+        pressure: vec![],
+    };
+    let thick = Item::path(1, shape, "#ff855e", 60.);
+    let mut h = harness(vec![thick], vec![1], 1.);
+    // The frame is 30 outside the points, and the handle 4 outside of that.
+    let at = screen(&h, [130., 130.]) + vec2(4., 4.);
+    drag(&mut h, at, vec2(40., 40.));
+    let item = &h.state().source.items[0];
+    let [x, y, w, _] = item.framed();
+    assert!((x + 30.).abs() < 1e-6 && (y + 30.).abs() < 1e-6, "{x} {y}");
+    assert!((w - 200.).abs() < 0.01, "{w}");
+    assert_eq!(h.state().source.applied.len(), 1);
+    // Where they were before there is only the line.
+    let at = screen(&h, [0., 0.]) - vec2(4., 4.);
+    drag(&mut h, at, vec2(20., 0.));
+    let moved = h.state().source.items[0].framed();
+    assert!((moved[0] + 10.).abs() < 1e-6 && (moved[2] - w).abs() < 1e-6);
 }

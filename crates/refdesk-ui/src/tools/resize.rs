@@ -96,7 +96,7 @@ fn frame(cx: &Cx) -> Option<Frame> {
             rot: note.rot,
         });
     }
-    let [x, y, w, h] = bounds(chosen(cx).iter().map(|i| i.outline()))?;
+    let [x, y, w, h] = bounds(chosen(cx).iter().map(|i| i.framed()))?;
     Some(Frame {
         center: [x + w / 2., y + h / 2.],
         size: [w, h],

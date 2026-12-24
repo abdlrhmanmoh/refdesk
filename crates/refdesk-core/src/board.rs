@@ -330,6 +330,20 @@ impl Item {
         }
         bounds(self.corners().into_iter().map(|[x, y]| [x, y, 0., 0.])).unwrap()
     }
+    /// How far a line is painted beyond the item's bounds: half its width.
+    pub fn half_line(&self) -> f64 {
+        match self.shape {
+            Shape::Stroke { .. } | Shape::Arrow { .. } | Shape::Rect => self.size / 2.,
+            _ => 0.,
+        }
+    }
+    /// The outline with the width of the line: what the frame and the handles of
+    /// a selection go around.
+    pub fn framed(&self) -> Rect {
+        let [x, y, w, h] = self.outline();
+        let half = self.half_line();
+        [x - half, y - half, w + 2. * half, h + 2. * half]
+    }
     /// Upright box around everything the item paints.
     pub fn ink_bounds(&self) -> Rect {
         let pad = match self.shape {

@@ -788,19 +788,13 @@ fn outlines(
         .collect();
     let around = |[x, y, w, h]: Rect, pad: f64| [x - pad, y - pad, w + 2. * pad, h + 2. * pad];
     out.extend(chosen.iter().map(|item| {
-        // Lines are painted half their width beyond their bounds.
-        let half = if item.is_path() || matches!(item.shape, Shape::Rect) {
-            item.size / 2.
-        } else {
-            0.
-        };
-        let bounds = around(item.bounds, GAP / zoom + half);
+        let bounds = around(item.bounds, GAP / zoom + item.half_line());
         let mut outline = Item::new(item.id, Shape::Rect, bounds, ink, OUTLINE / zoom);
         outline.rot = item.rot;
         outline
     }));
     if chosen.len() > 1
-        && let Some(all) = refdesk_core::bounds(chosen.iter().map(|i| i.outline()))
+        && let Some(all) = refdesk_core::bounds(chosen.iter().map(|i| i.framed()))
     {
         let all = around(all, 2. * GAP / zoom);
         out.push(Item::new(0, Shape::Rect, all, ink, OUTLINE / 2. / zoom));

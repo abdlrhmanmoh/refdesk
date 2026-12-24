@@ -329,9 +329,10 @@ fn a_circle_is_resized_and_erased_like_any_line() {
     h.state_mut().source.selection = vec![id];
     tool(&mut h, Tool::Select);
     let from = corner(&h);
-    drag(&mut h, from, vec2(80., 60.));
+    // Twice as large, with the line of 3 around it, whose corner stays.
+    drag(&mut h, from, vec2(83., 63.));
     let bigger = &h.state().source.items[0];
-    for (a, b) in points(bigger).iter().zip(ellipse([0., 0., 160., 120.])) {
+    for (a, b) in points(bigger).iter().zip(ellipse([1.5, 1.5, 160., 120.])) {
         near(*a, b);
     }
     // The eraser goes for the line, not for what is inside.

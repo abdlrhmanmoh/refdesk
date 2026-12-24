@@ -150,7 +150,7 @@ pub fn drag(h: &mut Harness<State>, from: Pos2, by: egui::Vec2) {
 
 /// The bottom-right handle of the whole selection, on screen.
 pub fn corner(h: &Harness<State>) -> Pos2 {
-    let [x, y, w, e] = refdesk_core::bounds(h.state().source.items.iter().map(|i| i.outline()))
-        .unwrap_or_default();
+    let [x, y, w, e] =
+        refdesk_core::bounds(h.state().source.items.iter().map(|i| i.framed())).unwrap_or_default();
     screen(h, [x + w, y + e]) + vec2(4., 4.)
 }
