@@ -59,6 +59,8 @@ if [ $# -gt 0 ]; then
     inside "$@"
     exit
 fi
+# Nothing of an older version among the downloads.
+rm -rf "$work/build/dist" "$repo/target/dist"
 inside python3 packaging/build.py
 mkdir -p "$repo/target/dist"
 cp "$work/build/dist/"* "$repo/target/dist/"
