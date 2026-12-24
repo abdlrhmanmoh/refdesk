@@ -90,6 +90,21 @@ Untested. `cargo build --release --locked` is the expected way to build; the [ma
 
 **Claude Code**, **Codex CLI** and other MCP (Model Context Protocol) clients can work on your open board. Keep the board window open. After connecting, click an image to select it and ask: *“What do I have selected? Describe it without changing the board.”* **Undo AI** takes back its last change; **Ctrl+Z** only takes back yours.
 
+### The easy way: let your AI set it up
+
+[Install Refdesk](#install), open it, then paste this into your AI assistant:
+
+```text
+Connect yourself to Refdesk, the reference board app on this computer, so you can see and edit my open board.
+Add it to your own MCP settings, for all my projects, as a local (stdio) server named "refdesk". The command is the full path of the refdesk program (refdesk.exe on Windows) and its only argument is "mcp". If you can't find the program, ask me where it is.
+Keep my other servers and settings as they are, and change nothing else on my computer.
+Then tell me in simple words whether I need to restart or reload you, and what I can ask you first.
+```
+
+This is for assistants that can change files or run commands on your computer, such as Claude Code, Codex, OpenCode and Pi. It may ask you to approve the change. Restart or reload it if it says so, then ask: *“What’s on my Refdesk board?”*
+
+An AI chat on a website can't reach a program on your computer. For Claude Desktop, or to do it yourself, use the steps below.
+
 ### Claude Code and Codex CLI
 
 Run **only the line for your client**, replacing `YOU` with your username. Use the absolute path to your executable.
