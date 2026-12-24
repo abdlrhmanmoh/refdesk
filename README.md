@@ -133,7 +133,7 @@ On Linux with Pi installed, run `sh install.sh --pi` from the source folder **in
 
 Add a local **stdio** server named `refdesk`. Set the command to the absolute executable path and pass `mcp` as a separate argument.
 
-**To work without a window**, use a separate project. Set `args` to `["mcp", "--headless", "C:\\Users\\YOU\\Study.refdesk"]` on Windows or `["mcp", "--headless", "/home/YOU/Study.refdesk"]` on Linux. The server opens the board, or creates it. Stop it before opening that file in the window. The marks stay editable, but undo history ends with the session.
+**To work without a window**, use a separate project. Set `args` to `["mcp", "--headless", "C:\\Users\\YOU\\Study.refdesk"]` on Windows or `["mcp", "--headless", "/home/YOU/Study.refdesk"]` on Linux. The server opens the board, or creates it. It reads files only from the board's folder; add `"--allow", "FOLDER"` to `args` for each other folder it may read. Stop it before opening that file in the window. The marks stay editable, but undo history ends with the session.
 
 The tools are `board_read`, `board_view`, `board_edit`, `board_watch`, `board_say`, `board_add_image`, `board_focus` and `board_history`. [Tool details and command-line examples](DEVELOPMENT.md#bridge)
 
@@ -149,7 +149,7 @@ Nothing else you do calls it, so it doesn't spend your usage while you work. If 
 - **Explore a design:** “Sketch a version of this camera with a deeper grip to the right of the reference. Leave the original where it is.”
 - **Organize a mood board:** “Arrange only my selected images in tidy rows. Leave space below for sketches.”
 
-**Privacy:** Refdesk shares board snapshots on request, not a continuous view of your desktop. Selecting an image doesn’t limit access to that image. Only connect clients you trust. They can read and edit the whole board, import local files and send data to their model provider. Close the Refdesk window to stop desktop access, or disconnect the headless server in your client.
+**Privacy:** Refdesk shares board snapshots on request, not a continuous view of your desktop. Selecting an image doesn’t limit access to that image. Only connect clients you trust. They can read and edit the whole board and send data to their model provider. They can add files from the board's own folder; for a file anywhere else, Refdesk asks you first, in the window. Your answer holds until you close Refdesk or open another board. Close the Refdesk window to stop desktop access, or disconnect the headless server in your client.
 
 ## Build a board without opening a window
 

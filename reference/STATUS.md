@@ -23,22 +23,24 @@ saving a note all worked; the note reached disk and `board_read`. At idle the de
 222 MB RSS for 79 items. Not tried by hand: crop, Save as, export, closing with unsaved work or a failed save,
 native Wayland, Windows and macOS. No code changed; the follow-ups are at the end of this file.
 
+**Asking about folders (24 Dec 2026).** Merged and tried by hand on Umbriel with native Wayland, with a virtual mouse and
+keyboard: allowing a folder, one file or nothing, links and `..`, a question while typing a note, closing with a question
+open, `.gltf` models, and `--allow` without a window. In the same session crop, export, Save as, a failed save, and closing
+with one all worked, and the GTK editor read and drew a version 1 board saved here. Not tried: Windows, macOS, and
+a real AI client. 562 tests pass on Linux.
+
+Seen on the way, small: the Save as and export dialogs start in the home folder instead of the board's, and export
+suggests `refdesk.png` instead of the board's name.
+
 Next, in this order:
-1. **Asking before an AI reads other folders.** Unfinished, on `wip/ask-folders`. The rule the owner chose: the board's own
-   folder and pictures sent as data are free; anywhere else the window asks once per folder, with the full path (allow the
-   folder until Refdesk closes, only this file, or no). Headless refuses unless started with `--allow FOLDER`. Review it,
-   finish it, merge it. Reads to gate are in `crates/refdesk/src/host.rs` (`read_files`, `read_image`),
-   `crates/refdesk-engine/src/board/ops.rs` (`Op::prepare`) and the `.gltf` side files in
-   `crates/refdesk-engine/src/assets.rs`. Resolve links first so an allowed folder cannot lead out of itself, and test
-   `..`, symlinked folders and refused calls.
+1. **See and revoke what an AI may read** (ROADMAP.md). Asking itself is done: `crates/refdesk/src/gate.rs` and
+   `ui/question.rs`. What is allowed is in `Gate`, but the window does not list it yet.
 2. **What the GTK editor does and this does not:** a second launch hands its board to the open window or brings it forward;
    dropped pictures land where they are dropped; `--import` and `build` take folders with their subfolders; the messages
    "Board saved" and, after an AI's edit, that it can be undone; the words "Missing image" on a lost picture.
 3. Build the AppImage and Windows ZIP again: only CI can prove the licence step, and the older ones lack the texts.
 4. The owner has tried dragging, dropping and pasting on Umbriel with native Wayland, and they work. The 24 Dec review
-   tried notes and Find on XWayland and they worked. Still not tried by hand: crop, Save as, export, closing with
-   unsaved work or a failed save, and the native Wayland equivalents. On Windows and macOS nothing desktop-facing has
-   been checked yet.
+   tried notes and Find on XWayland and they worked. On Windows and macOS nothing desktop-facing has been checked yet.
 5. Later: keep a half-typed note through a crash, store the same picture once, then actions (ROADMAP.md).
 
 Small and open: an AI client that silently gives up on `board_watch` can still take the next message unread (idea: hold it
@@ -68,8 +70,7 @@ in `Desk` until that AI's next call).
   leaving/saving, dialogs, adding queues, clipboard and menus. Headless tests cover it well today; keep it that way
   and extract the leave/save and add-queue state machines rather than letting them grow in place.
 
-Don't run `install.sh` on the owner's computer: it replaces the GTK Refdesk. Disk space is short: no release builds or
-large test files; `cargo clean` frees about 9 GB.
+Don't run `install.sh` on the owner's computer: it replaces the GTK Refdesk.
 
 **When this replaces `main`:** only once every feature of the GTK editor on `main` is ported here and
 works, checked by hand on a real desktop. Until then `main` stays the GTK app and this branch is not

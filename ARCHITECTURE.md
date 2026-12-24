@@ -66,8 +66,8 @@ appears.
 - **Files are untrusted.** Every parser has size and count limits and returns an error instead of panicking.
 - **AI file reads need consent.** The board's own folder and data sent directly in a call are free; any other path is
   read only after the person allows that folder (until Refdesk closes) or that file. Headless MCP refuses unless
-  started with `--allow FOLDER`. Resolve links before checking so an allowed folder cannot lead out of itself. (Not
-  enforced on this tip yet; see `wip/ask-folders` and `reference/STATUS.md`.)
+  started with `--allow FOLDER`. Links are resolved before checking, so an allowed folder cannot lead out of itself.
+  `crates/refdesk/src/gate.rs` decides this; every path from an AI goes through it.
 - **Format.** Boards that only use what version 1 knows are saved as `refdesk/1`, so older editors open them. Videos,
   models and `rot` make a board `refdesk/2`. See [FORMAT.md](FORMAT.md).
 - **Bridges.** AI clients reach the window through a private Unix socket. `refdesk-mcp` can also serve a

@@ -116,7 +116,7 @@ Configure a local stdio server with an absolute executable path and a board path
 {"mcpServers":{"refdesk-study":{"command":"/home/YOU/.local/bin/refdesk","args":["mcp","--headless","/home/YOU/Study.refdesk"]}}}
 ```
 
-The server opens the board, or creates a missing `.refdesk` file, and keeps selection and undo history for the session. It saves edits before replying and refreshes the stored preview when it exits after edits. Use absolute file paths in calls. It locks the board, so stop it before editing the same board elsewhere. To work on the board in the open window, use plain `refdesk mcp`.
+The server opens the board, or creates a missing `.refdesk` file, and keeps selection and undo history for the session. It saves edits before replying and refreshes the stored preview when it exits after edits. Use absolute file paths in calls. It reads files only from the board's folder and from each folder given with `--allow FOLDER` after the board path, with their subfolders. It locks the board, so stop it before editing the same board elsewhere. To work on the board in the open window, use plain `refdesk mcp`.
 
 ## Connect an AI assistant
 
@@ -130,7 +130,7 @@ The assistant sees the board **when it calls a tool**, not as a continuous scree
 
 To work live, tell the assistant to, then type in **Ask AI** at the bottom of the window (empty is fine and means "look at what I did"). See [Waking the AI](#waking-the-ai).
 
-In this mode `refdesk mcp` passes calls to the open window through a Unix socket, `ipc/live.sock` in the data directory (also on Windows). No TCP port is opened. Only configure trusted clients: while the window is open, processes running as you can read and change the board and import local files. A client may send board data to its model provider.
+In this mode `refdesk mcp` passes calls to the open window through a Unix socket, `ipc/live.sock` in the data directory (also on Windows). No TCP port is opened. Only configure trusted clients: while the window is open, processes running as you can read and change the board. [Files outside the board's folder](#files-an-ai-may-read) need your OK. A client may send board data to its model provider.
 
 ## Bridge
 
@@ -155,6 +155,16 @@ refdesk board_history '{"direction":"undo"}'
 - Pass the `revision` from `board_read` to reject stale edits.
 
 Coordinates grow right and down.
+
+### Files an AI may read
+
+A `board_add_image` or `board_edit` that names a file in the board's own folder (for a packed board, the folder the file is in, with its subfolders) just works, and so does a picture sent as `data` or `svg`. For any other path the window asks the person, once per folder: allow the folder, only these files, or no. This includes `refdesk board_*` from a shell. What they allow is kept in memory until the window closes or opens another board.
+
+- `..` and links are resolved first, and the question shows where the file really is. The file that was decided on is the one that is opened, also if a link is put in its place meanwhile.
+- The files a `.gltf` model is made of are asked about too, once the model itself may be read.
+- A question waits 50 s, then the call fails and says that the person has not answered. Other calls go on meanwhile. After a no, the same AI is not asked about again for that folder for 5 s.
+- A refusal does not say whether the file exists.
+- Jobs with `-b` are the person's own and read what the person can.
 
 ### Undo
 

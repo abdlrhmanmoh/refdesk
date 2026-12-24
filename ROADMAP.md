@@ -14,7 +14,7 @@ desktop basics, then new artist features.
 
 ### Before wider AI use
 
-- [ ] Ask before an AI reads files outside the board's folder; headless refuses
+- [x] Ask before an AI reads files outside the board's folder; headless refuses
   unless started with `--allow FOLDER`. Resolve links so an allowed folder cannot
   lead out of itself.
 - [ ] Show which AI clients are connected and which folders they may read, with a
@@ -37,7 +37,7 @@ desktop basics, then new artist features.
   clear message. A second window must not run without the live MCP socket.
 - [ ] Name board items and selections for screen readers, complete keyboard access
   to menus, dialogs and Find, and check UI scaling and contrast.
-- [ ] Check notes, crop, Find, Save as, export, closing with unsaved work and a failed
+- [x] Check notes, crop, Find, Save as, export, closing with unsaved work and a failed
   save by hand, and confirm a version 1 board opens in the GTK editor.
 - [ ] Before publishing, check file dialogs, clipboard, drag-and-drop and MCP
   on clean native X11 and Wayland desktops.
