@@ -47,6 +47,8 @@ Made a mistake? **Ctrl+Z** undoes it.
 | Pick a color from a picture | **I**, then click the color |
 | See it in grayscale | **Shift+G** |
 | Look at one picture closely | Double-click it. Double-click again to go back. |
+| Tick a box in a note | Click it. A line that starts with `- [ ]` has one. |
+| Open a link in a note | **Ctrl**+click it |
 | Select several things | Drag a box around them, or hold **Shift** and click |
 | Find a picture or note, or save a view | **Ctrl+F** |
 | Hide all buttons | **Tab** |

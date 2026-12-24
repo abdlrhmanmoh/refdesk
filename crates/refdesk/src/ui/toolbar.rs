@@ -33,7 +33,7 @@ const TOOLS: [(Tool, &str, &str); 8] = [
     (Tool::Picker, "Color picker", "I"),
 ];
 
-const SHORTCUTS: [(&str, &str); 22] = [
+const SHORTCUTS: [(&str, &str); 23] = [
     ("Select / pan", "V / H"),
     ("Pen / arrow / rectangle / note", "P / A / R / N"),
     ("Eraser / color picker", "E / I"),
@@ -50,6 +50,7 @@ const SHORTCUTS: [(&str, &str); 22] = [
     ("Frame all / selection", "F / Shift F"),
     ("Zoom to 100% / grid / grayscale", "1 / G / Shift G"),
     ("Edit note / look at image and return", "Double-click"),
+    ("Open a link in a note", "Ctrl + click"),
     ("Previous / next image", "Page Up / Page Down"),
     ("Return to previous view", "Alt Left"),
     ("Find, save views and sets", "Ctrl F"),

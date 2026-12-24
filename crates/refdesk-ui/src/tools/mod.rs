@@ -16,7 +16,10 @@ pub(crate) use crop::croppable;
 
 use crate::{BoardSource, Mark};
 use refdesk_core::{Edit, Item, Pt, View};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tool {
@@ -91,6 +94,8 @@ pub enum Effect {
     /// Find the color of the originals at this board point. See
     /// [`crate::BoardWidget::take_sample`].
     Sample(Pt),
+    /// Open the address of a link. See [`crate::BoardWidget::take_link`].
+    Open(Arc<str>),
 }
 
 /// What to show over the board.
@@ -106,6 +111,8 @@ pub struct Preview {
     /// The picture being cropped, shown whole.
     pub crop: Option<refdesk_canvas::Crop>,
     pub cursor: egui::CursorIcon,
+    /// The address of the link under the pointer, which a click would not open.
+    pub link: Option<Arc<str>>,
 }
 
 /// One tool. Everything does nothing unless a tool says otherwise. Presses that

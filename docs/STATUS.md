@@ -10,7 +10,7 @@ Refdesk was rewritten from GTK to egui and wgpu, and that is `main` since today.
 
 - **Linux** (Umbriel, native Wayland, NVIDIA): dragging, dropping, pasting, notes, crop, export, Save as, a failed save,
   closing with unsaved work, what an AI may read, and working live with a real Pi: message, comment, answer, change.
-- **Windows 10** laptop: both downloads install and open, with no console window. Not yet: an AI app, Windows 11.
+- **Windows 10** laptop: both downloads install and open, with no console window. Not yet: an AI app, opening a link, Windows 11.
 - **macOS**: never started.
 
 The five downloads are installed, used and removed on clean systems by the Downloads workflow; see
@@ -45,7 +45,6 @@ The five downloads are installed, used and removed on clean systems by the Downl
 - `refdesk-figure` (posable body) and `refdesk-cutout` (background removal) work and are tested. `refdesk-media` (video)
   and `refdesk-model` (3D) are empty; unfinished code for them is on the branches `wip/media` and `wip/model3d`. The
   workspace lists none of the four as a dependency: add them back when they are used.
-- `note_at` and `toggle_check` in `refdesk-text` are for ticking the boxes and opening the links of a note.
 - `apps/refdesk-web` compiles and has never been seen in a browser. Nothing is kept there yet. An older web version is on
   the branch `web-app-1.2.0`.
 - The tools for AIs leave out what does not work: `figure`, `pose`, `paint`, `unpaint`, `cutout`, `labels` and `url`.

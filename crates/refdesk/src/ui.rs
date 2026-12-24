@@ -42,6 +42,7 @@ mod files;
 mod flows;
 mod icons;
 mod jobs;
+mod links;
 mod menu;
 #[cfg(test)]
 mod names;
@@ -65,6 +66,7 @@ use comments::Comments;
 use eyedropper::Eyedropper;
 use files::Files;
 use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Releases, Task, block_on};
+use links::Links;
 use menu::Menu;
 use navigator::Navigator;
 use question::Asking;
@@ -178,6 +180,7 @@ pub struct BoardApp {
     /// The right-click menu of the selection.
     menu: Menu,
     eyedropper: Eyedropper,
+    links: Links,
     toast: Toast,
     /// The last board, and a picture being exported.
     files: Files,
@@ -405,6 +408,7 @@ impl BoardApp {
             look: Arc::new(|| clipboard::Found::Nothing),
             menu: Menu::default(),
             eyedropper: Eyedropper::default(),
+            links: Links::default(),
             toast: Toast::default(),
             files: Files::default(),
             navigator: None,
@@ -1150,6 +1154,7 @@ impl eframe::App for BoardApp {
         // A batch that waited for a drag to end.
         self.poll_adding();
         self.eyedropper(ui.ctx());
+        self.links(ui.ctx());
         let off = typing || self.leaving.is_some() || self.may_close || self.widget.busy();
         self.clipboard(ui.ctx(), off);
         self.menu(
