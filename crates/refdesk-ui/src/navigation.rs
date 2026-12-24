@@ -85,10 +85,14 @@ impl Navigation {
     /// Frame the next or previous image, walking the stack once and wrapping.
     pub fn step(&mut self, source: &mut dyn BoardSource, forward: bool) {
         let items = source.items().clone();
+        // A locked image can be looked at, but is not selected then.
+        let focused = self.origin.as_ref().map(|o| o.focused);
         let pivot = source
             .selection()
             .first()
-            .and_then(|id| items.iter().position(|i| i.id == *id))
+            .copied()
+            .or(focused)
+            .and_then(|id| items.iter().position(|i| i.id == id))
             .map_or(0, |n| n + usize::from(forward));
         let (before, after) = items.split_at(pivot.min(items.len()));
         let mut images = after

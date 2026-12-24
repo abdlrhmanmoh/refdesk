@@ -76,7 +76,8 @@ impl Board {
         Ok(())
     }
 
-    /// Select a named group with its subgroups and frame it.
+    /// Select a named group with its subgroups and frame it. What is locked is
+    /// framed too, but not selected.
     pub fn focus_group(&mut self, name: &str) -> Result<()> {
         let groups = &self.doc.navigation.groups;
         let mut members = HashSet::new();
@@ -95,7 +96,9 @@ impl Board {
         let mut selection = Vec::with_capacity(members.len());
         let region = bounds(self.doc.items.iter().filter_map(|item| {
             if members.contains(&item.id) && !item.is_unknown() {
-                selection.push(item.id);
+                if !item.locked {
+                    selection.push(item.id);
+                }
                 Some(item.outline())
             } else {
                 None

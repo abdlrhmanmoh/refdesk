@@ -24,6 +24,13 @@ pub enum Command {
     Duplicate,
     Rotate,
     Mirror,
+    /// Mirror from top to bottom.
+    Flip,
+    Lock,
+    /// Group the selection, or take it apart if it is one group.
+    Group,
+    /// Show the selected images in grayscale, or in color again.
+    GrayImage,
     Front,
     Back,
     Arrange(arrange::How),
@@ -83,7 +90,11 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
             ),
             (Command::Duplicate, command && i.key_pressed(Key::D)),
             (Command::Rotate, plain && i.key_pressed(Key::T)),
-            (Command::Mirror, plain && i.key_pressed(Key::M)),
+            (Command::Mirror, plain && !shift && i.key_pressed(Key::M)),
+            (Command::Flip, plain && shift && i.key_pressed(Key::M)),
+            (Command::Lock, plain && i.key_pressed(Key::L)),
+            (Command::Group, command && i.key_pressed(Key::G)),
+            (Command::GrayImage, alt && !command && i.key_pressed(Key::G)),
             (Command::Front, plain && i.key_pressed(Key::CloseBracket)),
             (Command::Back, plain && i.key_pressed(Key::OpenBracket)),
             (

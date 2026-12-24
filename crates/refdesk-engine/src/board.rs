@@ -189,7 +189,7 @@ impl Board {
                 .map(Item::ink_bounds),
         )
     }
-    /// Frame one item and select it, or the whole board.
+    /// Frame one item and select it unless it is locked, or the whole board.
     pub fn focus(&mut self, id: Option<u64>) -> Result<()> {
         let region = match id {
             Some(id) => Some(self.doc.items[self.index(id)?].outline()),
@@ -199,7 +199,8 @@ impl Board {
             .map(|r| View::fit(r, self.screen, 48.))
             .unwrap_or_else(View::new);
         if let Some(id) = id {
-            self.selection = vec![id]
+            self.selection = vec![id];
+            self.prune_selection();
         }
         Ok(())
     }

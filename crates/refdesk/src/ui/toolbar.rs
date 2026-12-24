@@ -13,7 +13,7 @@ use refdesk_ui::{Command, Tool};
 use std::time::Duration;
 
 /// The inks of the GTK editor.
-const INKS: [(&str, &str); 6] = [
+pub(super) const INKS: [(&str, &str); 6] = [
     (refdesk_core::CORAL, "Coral"),
     (refdesk_core::PAPER, "Sand"),
     ("#8ae0b4", "Mint"),
@@ -33,7 +33,7 @@ const TOOLS: [(Tool, &str, &str); 8] = [
     (Tool::Picker, "Color picker", "I"),
 ];
 
-const SHORTCUTS: [(&str, &str); 22] = [
+const SHORTCUTS: [(&str, &str); 25] = [
     ("Select / pan", "V / H"),
     ("Pen / arrow / rectangle / note", "P / A / R / N"),
     ("Eraser / color picker", "E / I"),
@@ -42,9 +42,12 @@ const SHORTCUTS: [(&str, &str); 22] = [
     ("Select all / duplicate", "Ctrl A / Ctrl D"),
     ("Copy / paste items or pictures", "Ctrl C / Ctrl V"),
     ("Undo / redo", "Ctrl Z / Ctrl Shift Z"),
-    ("Tidy selection into rows", "Ctrl P"),
+    ("Tidy selection into rows, or everything", "Ctrl P"),
+    ("Group / ungroup", "Ctrl G"),
+    ("Lock / unlock", "L / right-click"),
+    ("Selected images in grayscale", "Alt G"),
     ("Crop image", "C"),
-    ("Rotate / mirror image", "T / M"),
+    ("Rotate / mirror / flip image", "T / M / Shift M"),
     ("Send back / bring front", "[ / ]"),
     ("Pan / zoom", "Space + drag / wheel"),
     ("Frame all / selection", "F / Shift F"),

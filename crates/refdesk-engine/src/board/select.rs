@@ -81,7 +81,8 @@ impl Board {
             _ => None,
         }
     }
-    /// Positions of the selected items, back to front.
+    /// Positions of the selected items, back to front. A locked item is never
+    /// one of them, whatever locked it.
     pub fn chosen(&self) -> Vec<usize> {
         let ids: HashSet<u64> = self.selection.iter().copied().collect();
         if ids.is_empty() {
@@ -90,7 +91,7 @@ impl Board {
         (0..self.doc.items.len())
             .filter(|&n| {
                 let item = &self.doc.items[n];
-                ids.contains(&item.id) && !item.is_unknown()
+                ids.contains(&item.id) && !item.locked && !item.is_unknown()
             })
             .collect()
     }
@@ -104,9 +105,9 @@ impl Board {
         }
     }
 
-    /// The item and the unlocked members of its group, which are chosen together.
+    /// The item and its group, which are chosen together, without what is locked.
     pub fn family(&self, id: u64) -> Vec<u64> {
-        let Some(item) = self.get(id) else {
+        let Some(item) = self.get(id).filter(|i| !i.locked) else {
             return vec![];
         };
         match item.group {
@@ -115,12 +116,23 @@ impl Board {
                 .doc
                 .items
                 .iter()
-                .filter(|i| i.id == id || (i.group == Some(group) && !i.locked))
+                .filter(|i| i.group == Some(group) && !i.locked)
                 .map(|i| i.id)
                 .collect(),
         }
     }
+    /// The members of the group that all of the selection belongs to, if it has
+    /// others than one.
+    pub fn chosen_group(&self) -> Option<Vec<u64>> {
+        let chosen = self.chosen();
+        let first = &self.doc.items[*chosen.first()?];
+        first.group?;
+        let same = |&n: &usize| self.doc.items[n].group == first.group;
+        let family = self.family(first.id);
+        (family.len() > 1 && chosen.iter().all(same)).then_some(family)
+    }
     /// Select items and their groups, instead of or in addition to the others.
+    /// Locked ones are left out.
     pub fn select(&mut self, ids: &[u64], add: bool) {
         if !add {
             self.selection.clear();
@@ -128,9 +140,11 @@ impl Board {
         let mut seen: HashSet<u64> = self.selection.iter().copied().collect();
         let mut groups = HashSet::new();
         for &id in ids {
+            let Some(item) = self.get(id).filter(|i| !i.locked) else {
+                continue;
+            };
             // A large marquee over one group must not rescan it for every member.
-            let group = self.get(id).and_then(|i| i.group);
-            let members = match group {
+            let members = match item.group {
                 Some(g) if !groups.insert(g) => vec![id],
                 _ => self.family(id),
             };
@@ -169,7 +183,6 @@ impl Board {
         }
         let mut at = self.chosen();
         let items = &self.doc.items;
-        at.retain(|&n| !items[n].locked);
         let seen: HashSet<u64> = at
             .iter()
             .filter(|&&n| !items[n].hidden)
@@ -200,7 +213,7 @@ impl Board {
             .chosen()
             .into_iter()
             .map(|n| &self.doc.items[n])
-            .filter(|i| !i.hidden && !i.locked)
+            .filter(|i| !i.hidden)
             .map(|i| i.id)
             .collect();
         if !gone.is_empty() {
@@ -247,7 +260,11 @@ impl Board {
 
     /// Restack the selection, keeping its own order.
     pub fn reorder(&mut self, to: Layer) -> Result<bool> {
-        let chosen: HashSet<u64> = self.selection.iter().copied().collect();
+        let chosen: HashSet<u64> = self
+            .chosen()
+            .into_iter()
+            .map(|n| self.doc.items[n].id)
+            .collect();
         ensure!(!chosen.is_empty(), "Select something first");
         self.change(|items| {
             let on = |i: &Item| chosen.contains(&i.id);
