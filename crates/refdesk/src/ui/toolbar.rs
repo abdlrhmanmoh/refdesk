@@ -33,7 +33,7 @@ const TOOLS: [(Tool, &str, &str); 8] = [
     (Tool::Picker, "Color picker", "I"),
 ];
 
-const SHORTCUTS: [(&str, &str); 22] = [
+const SHORTCUTS: [(&str, &str); 23] = [
     ("Select / pan", "V / H"),
     ("Pen / arrow / rectangle / note", "P / A / R / N"),
     ("Eraser / color picker", "E / I"),
@@ -41,6 +41,7 @@ const SHORTCUTS: [(&str, &str); 22] = [
     ("Move without snapping", "Ctrl + drag"),
     ("Select all / duplicate", "Ctrl A / Ctrl D"),
     ("Copy / paste items or pictures", "Ctrl C / Ctrl V"),
+    ("Save selection as picture", "Right-click"),
     ("Undo / redo", "Ctrl Z / Ctrl Shift Z"),
     ("Tidy selection into rows", "Ctrl P"),
     ("Crop image", "C"),
@@ -645,13 +646,21 @@ impl BoardApp {
     /// What `command` asks the person for, if it is about files.
     pub(super) fn wanted(&self, command: Command) -> Option<(Asked, Pick)> {
         let storage = || lock(&self.board).storage.clone();
+        let selection = || lock(&self.board).selection.clone();
         Some(match command {
             Command::New => (Asked::New, Pick::New),
             Command::Open => (Asked::Open, Pick::Board),
-            Command::SaveAs => (Asked::SaveAs(storage()), Pick::SaveAs),
+            Command::SaveAs => (Asked::SaveAs(storage()), Pick::SaveAs(self.near("refdesk"))),
             Command::AddImages => (Asked::Add, Pick::Files),
             Command::AddFolder => (Asked::Folder, Pick::Folder),
-            Command::Export if !self.files.exporting() => (Asked::Export(storage()), Pick::Export),
+            Command::Export if !self.files.exporting() => (
+                Asked::Export(storage(), None),
+                Pick::Export(self.near("png")),
+            ),
+            Command::ExportSelection if !self.files.exporting() => (
+                Asked::Export(storage(), Some(selection())),
+                Pick::Selection(self.near("png")),
+            ),
             _ => return None,
         })
     }

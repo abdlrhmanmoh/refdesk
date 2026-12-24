@@ -2,7 +2,7 @@
 //! folders of pictures and dropped boards. Where the GTK editor, which shares
 //! the data folder, keeps something, it is kept the same way here.
 
-use super::jobs::{Opened, Releases, Task};
+use super::jobs::{Near, Opened, Releases, Task};
 use super::{BoardApp, Leaving, Notice, dialog, lock, name_of};
 use crate::host::same_storage;
 use anyhow::{Result, anyhow};
@@ -182,21 +182,32 @@ fn write_new(path: &Path, from: Option<(Storage, Document)>) -> Result<Board, St
         .map_err(failed)
 }
 
-/// Write the board as it was to a PNG. The dialog asked before replacing the
-/// name it showed, so a name that still needs its ending replaces nothing. That
-/// also keeps an export off a board.
-fn write_png(storage: Storage, doc: Document, path: PathBuf) -> Result<PathBuf, String> {
-    let confirmed = has_extension(&path, "png");
-    let path = with_extension(path, "png");
+/// Write the board as it was to a PNG, or `only` some items of it, without the
+/// background and also to a JPG. The dialog asked before replacing the name it
+/// showed, so a name that still needs its ending replaces nothing. That also
+/// keeps an export off a board.
+fn write_picture(
+    storage: Storage,
+    doc: Document,
+    path: PathBuf,
+    only: Option<Vec<u64>>,
+) -> Result<PathBuf, String> {
+    let jpeg = only.is_some() && ["jpg", "jpeg"].iter().any(|e| has_extension(&path, e));
+    let confirmed = jpeg || has_extension(&path, "png");
+    let path = if jpeg {
+        path
+    } else {
+        with_extension(path, "png")
+    };
     let write = || -> Result<()> {
         let options = ExportOptions {
-            only: None,
-            jpeg: false,
-            transparent: false,
+            only: only.as_deref(),
+            jpeg,
+            transparent: only.is_some(),
         };
-        let png = refdesk_render::export(&doc, &storage, &options)?;
+        let picture = refdesk_render::export(&doc, &storage, &options)?;
         let mut out = platform::temp_beside(&path)?;
-        out.write_all(&png)?;
+        out.write_all(&picture)?;
         out.as_file().sync_all()?;
         if confirmed {
             platform::replace(out, &path)
@@ -304,7 +315,7 @@ pub(super) struct Files {
     /// The board noted last, or being noted.
     noted: PathBuf,
     noting: Option<Task<Result<(), String>>>,
-    /// A PNG being written.
+    /// A picture being written.
     exporting: Option<Task<Result<PathBuf, String>>>,
 }
 
@@ -325,7 +336,21 @@ impl BoardApp {
     /// must not take its place.
     pub(super) fn note_boards_in(&mut self, home: PathBuf) {
         self.files.noted = lock(&self.board).root.clone();
-        self.files.home = Some(home);
+        // As boards name their place, to tell which are in there.
+        self.files.home = Some(platform::canonical(&home).unwrap_or(home));
+    }
+
+    /// Where to save something of the board on screen: beside it under its name.
+    /// Nobody looks for their files in the data folder, where the workspace is.
+    pub(super) fn near(&self, extension: &str) -> Near {
+        let board = lock(&self.board);
+        let hidden = self.files.home.as_ref();
+        let hidden = hidden.is_some_and(|home| board.root.starts_with(home));
+        let stem = board.root.file_stem().unwrap_or(board.root.as_os_str());
+        Near {
+            folder: board.root.parent().filter(|_| !hidden).map(Into::into),
+            name: format!("{}.{extension}", stem.to_string_lossy()),
+        }
     }
 
     /// A board dropped on its own is opened; everything else is added.
@@ -435,7 +460,8 @@ impl BoardApp {
         }
     }
 
-    pub(super) fn export(&mut self, storage: Storage, path: PathBuf) {
+    /// Write a picture of the board, or of `only` some items of it.
+    pub(super) fn export(&mut self, storage: Storage, path: PathBuf, only: Option<Vec<u64>>) {
         let board = lock(&self.board);
         if !same_storage(&board.storage, &storage) {
             drop(board);
@@ -447,7 +473,7 @@ impl BoardApp {
         let doc = board.snapshot();
         drop(board);
         self.files.exporting = Some(Task::start(&self.wake, move || {
-            write_png(storage, doc, path)
+            write_picture(storage, doc, path, only)
         }));
     }
 
@@ -1005,6 +1031,53 @@ mod tests {
     }
 
     #[test]
+    fn save_as_picture_writes_only_the_selection() {
+        let mut other = note(2, [1000., 0., 100., 100.]);
+        other.color = "#89bfff".into();
+        let (mut h, dir) = exporting(vec![note(1, [0., 0., 100., 50.]), other]);
+        let save = |h: &mut Window, name: &str| {
+            let path = dir.path().join(name);
+            choose(h, &path);
+            lock(&h.state().board).selection = vec![1];
+            let at = h.state().widget.rect().center();
+            h.state_mut().menu.show_at(at);
+            h.run();
+            h.get_by_label("Save as picture…").click();
+            h.step();
+            idle(h);
+            path
+        };
+        let png = save(&mut h, "one.png");
+        assert_eq!(size(&png), (296, 196));
+        let picture = image::open(&png).unwrap().into_rgba8();
+        assert_eq!(picture.get_pixel(0, 0).0, [0; 4], "no background");
+        assert_eq!(picture.get_pixel(240, 140).0, [255, 228, 161, 255]);
+        for name in ["one.jpg", "two.JPEG"] {
+            let bytes = fs::read(save(&mut h, name)).unwrap();
+            assert!(bytes.starts_with(&[0xff, 0xd8, 0xff]), "{name}");
+        }
+        // Without an ending it is a PNG.
+        save(&mut h, "three");
+        size(&dir.path().join("three.png"));
+        // The whole board stays a PNG.
+        export_to(&mut h, &dir.path().join("all.jpg"));
+        assert_eq!(size(&dir.path().join("all.jpg.png")), (2296, 296));
+    }
+
+    #[test]
+    fn dialogs_start_beside_the_board_but_not_in_the_data_folder() {
+        let (mut h, dir) = exporting(vec![note(1, [0., 0., 100., 50.])]);
+        let folder = Some(canonical(dir.path()));
+        let near = |folder: &Option<PathBuf>, name: &str| Near {
+            folder: folder.clone(),
+            name: name.into(),
+        };
+        assert_eq!(h.state().near("png"), near(&folder, "board.png"));
+        h.state_mut().note_boards_in(dir.path().to_owned());
+        assert_eq!(h.state().near("png"), near(&None, "board.png"));
+    }
+
+    #[test]
     fn export_replaces_no_file_the_dialog_did_not_name() {
         let (mut h, dir) = exporting(vec![note(1, [0., 0., 100., 50.])]);
         let kept = dir.path().join("picture.png");
@@ -1029,7 +1102,7 @@ mod tests {
 
         let storage = lock(&h.state().board).storage.clone();
         h.state_mut()
-            .export(storage, dir.path().join("nowhere/b.png"));
+            .export(storage, dir.path().join("nowhere/b.png"), None);
         let sent = ask_to_close(&mut h);
         assert!(sent.contains(&ViewportCommand::CancelClose), "{sent:?}");
         idle(&mut h);
@@ -1173,10 +1246,10 @@ mod tests {
         }
         let expected = [
             Pick::Board,
-            Pick::SaveAs,
+            Pick::SaveAs(h.state().near("refdesk")),
             Pick::Files,
             Pick::Folder,
-            Pick::Export,
+            Pick::Export(h.state().near("png")),
         ];
         assert_eq!(*lock(&asked), expected);
 

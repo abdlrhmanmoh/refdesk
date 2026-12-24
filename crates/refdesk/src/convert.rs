@@ -166,7 +166,7 @@ fn store(board: &Board, image: &refdesk_pur::Image) -> Result<Option<String>> {
     Ok(None)
 }
 
-fn image_dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
+pub(crate) fn image_dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
     let reader = image::ImageReader::new(io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;

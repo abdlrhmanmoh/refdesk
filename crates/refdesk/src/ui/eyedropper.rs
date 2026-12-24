@@ -114,8 +114,8 @@ impl BoardApp {
         }
         match done {
             Some(Ok(color)) => {
-                self.toast.show(format!("Picked {color}"));
-                self.widget.picked(color);
+                self.widget.picked(color.clone());
+                self.copy_color(color);
             }
             Some(Err(why)) => self.toast.show(why),
             None => self.toast.show("Picking the color failed unexpectedly."),

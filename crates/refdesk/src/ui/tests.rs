@@ -752,9 +752,9 @@ fn copied_items_paste_back_as_new_items() {
     let revision = lock(&h.state().board).doc.revision;
     h.event(egui::Event::Copy);
     h.step();
-    until(&mut h, |app| app.clipboard.clip.is_some());
-    let marker = h.state().clipboard.clip.as_ref().unwrap().0.clone();
-    h.event(egui::Event::Paste(marker));
+    until(&mut h, |app| !app.clipboard.putting());
+    // What both notes say.
+    h.event(egui::Event::Paste("a\n\na".into()));
     h.run();
     let board = lock(&h.state().board);
     assert_eq!(board.doc.items.len(), 5);

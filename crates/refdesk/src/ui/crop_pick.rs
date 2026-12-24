@@ -373,8 +373,17 @@ fn the_picker_takes_the_original_color_and_returns_to_the_arrow() {
     let revision = w.revision();
     w.key(Key::I);
     assert_eq!(w.tool(), Tool::Picker);
+    let copied = Arc::new(Mutex::new(None));
+    let system = copied.clone();
+    w.h.state_mut().put = Arc::new(move |out| {
+        *lock(&system) = Some(out.clone());
+        Ok(out)
+    });
     assert_eq!(w.pick(100., -50.), GREEN);
-    assert!(w.shows(&format!("Picked {GREEN}")));
+    w.until("the copy", |app| !app.clipboard.putting());
+    w.h.step();
+    assert!(w.shows(&format!("{GREEN} copied")));
+    assert!(matches!(&*lock(&copied), Some(clipboard::Out::Text(text)) if text == GREEN));
     assert_eq!(w.tool(), Tool::Arrow);
     assert_eq!(w.revision(), revision);
 }
@@ -476,7 +485,7 @@ fn a_color_read_for_another_board_or_after_another_choice_is_dropped() {
         w.until("the color", |app| !app.eyedropper.busy());
         w.settle();
         assert_eq!(w.color(), expected, "other board: {other_board}");
-        assert!(!w.shows(&format!("Picked {RED}")));
+        assert!(!w.h.state().clipboard.putting());
     }
 }
 

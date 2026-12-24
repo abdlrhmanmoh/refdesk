@@ -170,6 +170,9 @@ impl BoardApp {
                                 action = Some(what);
                             }
                         }
+                        if entry(ui, "Save as picture…", "") {
+                            command = Some(Command::ExportSelection);
+                        }
                         if entry(ui, "Delete", "Del") {
                             action = Some(Action::Delete);
                         }
