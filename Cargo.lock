@@ -3183,6 +3183,7 @@ dependencies = [
  "refdesk-core",
  "rusqlite",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

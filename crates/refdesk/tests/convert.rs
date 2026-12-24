@@ -30,7 +30,12 @@ fn broken(name: &str, nth: usize) -> Vec<u8> {
 }
 
 fn run(dir: &TempDir, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_refdesk"))
+    command(dir, args).output().unwrap()
+}
+
+fn command(dir: &TempDir, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_refdesk"));
+    command
         .args(args)
         .current_dir(dir.path())
         .env("REFDESK_HOME", dir.path().join("home"))
@@ -39,9 +44,8 @@ fn run(dir: &TempDir, args: &[&str]) -> Output {
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("WAYLAND_SOCKET")
         .env_remove("DBUS_SESSION_BUS_ADDRESS")
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .stdin(Stdio::null());
+    command
 }
 
 fn read(dir: &TempDir, board: &str) -> (Value, String) {
@@ -128,6 +132,37 @@ fn a_failed_conversion_leaves_nothing_and_can_be_tried_again() {
     }
     fs::write(dir.path().join("old.pur"), fixture("v1.pur")).unwrap();
     assert_eq!(read(&dir, "old.pur").0["total"], 1);
+}
+
+/// The database in it is read from a temporary file.
+#[test]
+fn a_conversion_leaves_no_temporary_file() {
+    let dir = tempdir().unwrap();
+    let mut cut = fixture("v2.pur");
+    let half = cut.len() / 2;
+    // Pages in the middle, so that SQLite is what finds the damage.
+    cut[1000..half].fill(0xff);
+    fs::write(dir.path().join("good.pur"), fixture("v2.pur")).unwrap();
+    fs::write(dir.path().join("bad.pur"), cut).unwrap();
+    let temp = tempdir().unwrap();
+    let run = |board: &str| {
+        let mut command = command(&dir, &["-b", board, "--read"]);
+        let command = command.env("TMPDIR", temp.path()).env("TMP", temp.path());
+        command.output().unwrap()
+    };
+    assert!(run("good.pur").status.success());
+    assert!(!run("bad.pur").status.success());
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    // No place for it is no fault of the board.
+    fs::remove_dir(temp.path()).unwrap();
+    #[cfg(unix)]
+    {
+        fs::remove_file(dir.path().join("good.refdesk")).unwrap();
+        let out = run("good.pur");
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert!(said.contains("writing a temporary file"), "{said}");
+        assert!(!said.contains("Cannot read this PureRef board"), "{said}");
+    }
 }
 
 #[test]

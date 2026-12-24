@@ -7,13 +7,14 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use refdesk_core::{MAX_IMAGE, Rect};
-use rusqlite::{Connection, MAIN_DB, Row, config::DbConfig, limits::Limit, types::ValueRef};
+use rusqlite::{Connection, OpenFlags, Row, config::DbConfig, limits::Limit, types::ValueRef};
 use std::{
     cell::Cell,
     collections::{HashMap, HashSet},
-    io::Read,
+    io::{self, Read},
     sync::Arc,
 };
+use tempfile::{NamedTempFile, TempPath};
 
 /// Parents followed for one item, which also ends loops.
 const MAX_DEPTH: usize = 64;
@@ -22,16 +23,27 @@ const MAX_DEPTH: usize = 64;
 const MAX_PROGRESS: u32 = 50_000;
 const NOTE_COLOR: &str = "#383b40";
 
+/// SQLite takes no database over 2 GiB from memory, so it reads each from a
+/// temporary file, which is gone whatever comes of it.
+fn store(mut image: impl Read) -> io::Result<TempPath> {
+    let mut file = NamedTempFile::new()?;
+    io::copy(&mut image, file.as_file_mut())?;
+    Ok(file.into_temp_path())
+}
+
 /// The database, and how many more bytes may be taken out of it. Crafted
 /// files can make a few pages yield gigabytes; real ones store what they give.
 struct Database {
     db: Connection,
     budget: Cell<usize>,
+    /// Removed after `db` is closed, as fields are dropped in this order.
+    _file: TempPath,
 }
 
 impl Database {
-    fn open(image: impl Read, size: usize) -> Result<Self> {
-        let mut db = Connection::open_in_memory()?;
+    fn open(file: TempPath, size: usize) -> Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut db = Connection::open_with_flags(&file, flags)?;
         let longest = size.saturating_add(1 << 20).min(256 << 20);
         for (limit, value) in [
             (Limit::SQLITE_LIMIT_LENGTH, longest as i32),
@@ -54,7 +66,6 @@ impl Database {
         ] {
             db.set_db_config(config, value)?;
         }
-        db.deserialize_read_exact(MAIN_DB, image, size, true)?;
         db.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA cell_size_check = ON;")?;
         let mut calls = 0;
         db.progress_handler(
@@ -67,6 +78,7 @@ impl Database {
         Ok(Self {
             db,
             budget: Cell::new(size.saturating_mul(2).saturating_add(16 << 20)),
+            _file: file,
         })
     }
 
@@ -252,7 +264,8 @@ fn database(b: &[u8]) -> Result<Database> {
         DAMAGED
     );
     // The last `cut` bytes of the file are the start of the database.
-    Database::open(b[size..].chain(&b[cut..size]), size).context(DAMAGED)
+    let file = store(b[size..].chain(&b[cut..size])).context("writing a temporary file")?;
+    Database::open(file, size).context(DAMAGED)
 }
 
 pub(crate) fn read(b: &[u8]) -> Result<(Vec<Found>, Skipped)> {
