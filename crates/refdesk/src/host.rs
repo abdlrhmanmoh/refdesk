@@ -17,6 +17,7 @@
 
 use crate::company::{self, Company, News};
 use crate::gate::{Allowed, Gate, LEAVING};
+use crate::pdf::{self, Pages};
 use crate::settings::AI_OFF;
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -275,6 +276,8 @@ struct Files {
     items: Vec<Item>,
     /// The batch that puts them there, or `None` for `board_add_image`.
     ops: Option<Vec<Op>>,
+    /// Which pages of a PDF are missing.
+    failed: Option<String>,
 }
 
 impl Files {
@@ -305,7 +308,10 @@ impl Files {
         if done.is_err() {
             assets::discard(&self.storage, &self.items);
         }
-        done
+        done.map(|reply| match self.failed {
+            Some(failed) => reply.and(failed),
+            None => reply,
+        })
     }
 }
 
@@ -423,17 +429,19 @@ impl BoardHost {
         let allowed = allowed(&storage);
         let open = |path: &Path| allowed.open(path);
         let Some(ops) = ops else {
-            let items = read_image(&storage, args, &open)?;
+            let Pages { items, failed } = read_image(&storage, args, &open)?;
             return Ok(Some(Files {
                 storage,
                 items,
                 ops: None,
+                failed,
             }));
         };
         let mut files = Files {
             storage,
             items: Vec::new(),
             ops: None,
+            failed: None,
         };
         let mut ready = Vec::with_capacity(ops.len());
         for (n, op) in ops.into_iter().enumerate() {
@@ -1176,21 +1184,26 @@ fn view(board: &Board, args: &Value) -> Result<Reply> {
     .picture("image/png", png))
 }
 
-/// The picture `board_add_image` names, read into `storage`.
-fn read_image(storage: &Storage, args: &Value, open: &assets::Open) -> Result<Vec<Item>> {
+/// The picture or PDF `board_add_image` names, read into `storage`.
+fn read_image(storage: &Storage, args: &Value, open: &assets::Open) -> Result<Pages> {
     let width = args["width"].as_f64();
     if let Some(path) = args["path"].as_str() {
-        assets::import_with(storage, Path::new(path), width, open)
-    } else if let Some(svg) = args["svg"].as_str() {
-        assets::import_bytes(storage, "drawing.svg", svg.as_bytes(), width)
+        return pdf::import_any(storage, Path::new(path), width, open, pdf::UNASKED);
+    }
+    let items = if let Some(svg) = args["svg"].as_str() {
+        assets::import_bytes(storage, "drawing.svg", svg.as_bytes(), width)?
     } else if let Some(data) = args["data"].as_str() {
         let bytes = B64.decode(data).context("expected base64 data")?;
-        assets::import_bytes(storage, sniff_name(&bytes), &bytes, width)
+        assets::import_bytes(storage, sniff_name(&bytes), &bytes, width)?
     } else if args.get("url").is_some() {
         bail!("web addresses are not fetched in this build; download the picture first");
     } else {
         bail!("expected one of path, svg or data");
-    }
+    };
+    Ok(Pages {
+        items,
+        failed: None,
+    })
 }
 
 fn add(board: &mut Board, args: &Value, items: Vec<Item>) -> Result<Reply> {

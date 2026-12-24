@@ -117,7 +117,9 @@ A board is a `.refdesk` file or a folder with `board.json` and `images/`. With n
 
 Only one process can edit a board at a time. The window, `mcp --headless` and `-b` jobs that edit take a [lock](FORMAT.md#locking) and fail at once if someone else has it. Jobs that only read work beside them and see the last save. The lock files are those of the GTK versions.
 
-Imported originals are stored byte for byte. Pictures: PNG, JPEG, WebP, BMP and GIF, up to 64 MB and 20,000 pixels per side. SVG, TIFF and icons are converted. Video and 3D files (up to 256 MB) and ZIPs of pictures or a model are accepted. A folder dropped on the window, or chosen with **Add folder…**, adds the pictures in it and its subfolders; a board folder dropped on its own is opened. `--import` takes files only.
+Imported originals are stored byte for byte. Pictures: PNG, JPEG, WebP, BMP and GIF, up to 64 MB and 20,000 pixels per side. SVG, TIFF and icons are converted. Each page of a PDF (up to 1 GB) becomes a PNG or JPEG of 2,000 pixels on the longer side. Video and 3D files (up to 256 MB) and ZIPs of pictures or a model are accepted. A folder dropped on the window, or chosen with **Add folder…**, adds the pictures in it and its subfolders; a board folder dropped on its own is opened. `--import` takes files only.
+
+PDFs are drawn by [hayro](https://github.com/LaurenzV/hayro) in a second process, `refdesk pdf-pages PAGES`, that reads the file from its standard input (`crates/refdesk/src/pdf.rs`). It ends itself when a page takes over 30 seconds or drawing takes over 1.5 GB; that page is left out and another process goes on after it. Up to 200 pages are added at once. The window asks which when there are more than 40, the command line takes all, and an AI can only add PDFs of up to 40.
 
 ```sh
 refdesk build Vehicle.refdesk VehicleRefs    # a new board from the files directly inside a folder

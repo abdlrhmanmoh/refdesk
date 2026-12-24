@@ -25,6 +25,9 @@ rfd = "0.17"
 # The version and features of egui's own clipboard.
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 tempfile.workspace = true
+# Draws the pages of PDFs. Its default features are the fonts and character maps
+# that a PDF may expect to find.
+hayro = "0.10"
 
 # What eframe's X11 backend already loads, to ask whether the window is on top.
 [target.'cfg(target_os = "linux")'.dependencies]

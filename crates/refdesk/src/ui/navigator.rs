@@ -467,7 +467,7 @@ impl BoardApp {
 
     /// Open the dialog, unless something is under way on the board.
     pub(super) fn find(&mut self) {
-        if self.leaving.is_some() || self.may_close || self.widget.busy() {
+        if self.leaving() || self.widget.busy() || self.asks_pages() {
             return;
         }
         if self.widget.editing() || self.widget.tools.tool() == Tool::Crop {

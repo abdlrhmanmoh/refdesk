@@ -350,6 +350,8 @@ fn one(
             picture(storage, title, ext, &encode(&image, format)?, width)?
         }
         FileKind::Pur => bail!("This is a PureRef board. Open it instead of adding it to a board"),
+        // Drawn in a process of its own, which only the app starts.
+        FileKind::Pdf => bail!("This is a PDF, not a picture"),
         FileKind::Heic => {
             bail!("Refdesk cannot read HEIC photos. Export it as JPG or PNG first")
         }

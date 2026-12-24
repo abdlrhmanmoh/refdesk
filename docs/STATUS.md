@@ -39,6 +39,7 @@ The five downloads are installed, used and removed on clean systems by the Downl
   each. A burst of them has no limit.
 - `BoardApp` in `ui.rs` does a lot: leaving and saving, dialogs, the queue of files, the clipboard. Take the state
   machines out when the next feature touches them.
+- A PDF that uses Chinese, Japanese or Korean fonts without bringing them along is shown without those letters.
 
 ## Built but not used
 

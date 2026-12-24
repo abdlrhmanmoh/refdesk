@@ -69,7 +69,8 @@ appears.
 - **One look.** A board drawn by `refdesk-canvas` and by `refdesk-render` has to match. Notes are the same pixels. How a line bends and how colors are
   mixed is written once, in `refdesk-core/src/look.rs`, and `refdesk-canvas/tests/same.rs` compares the two.
 - **Originals are never changed.** Files are stored byte for byte; crops, turns and grayscale are drawn.
-- **Files are untrusted.** Every parser has size and count limits and returns an error instead of panicking.
+- **Files are untrusted.** Every parser has size and count limits and returns an error instead of panicking. PDFs are
+  drawn in a process of their own with limits on time and memory, because their parser has neither.
 - **AI file reads need consent.** The board's own folder and data sent directly in a call are free; any other path is
   read only after the person allows that folder (until Refdesk closes) or that file. Headless MCP refuses unless
   started with `--allow FOLDER`. Links are resolved before checking, so an allowed folder cannot lead out of itself.

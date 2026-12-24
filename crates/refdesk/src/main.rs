@@ -5,14 +5,16 @@ mod failed;
 mod gate;
 mod host;
 mod left_out;
+mod memory;
 mod others;
+mod pdf;
 mod settings;
 mod ui;
 
 use anyhow::{Context, Result, bail, ensure};
 use convert::LeftOut;
-use refdesk_core::Assets;
-use refdesk_engine::{archive, assets, board::Board, data_dir, lock, platform};
+use refdesk_core::{Assets, Item};
+use refdesk_engine::{archive, archive::Storage, assets, board::Board, data_dir, lock, platform};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -20,6 +22,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+
+#[global_allocator]
+static MEMORY: memory::Limited = memory::Limited;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
@@ -65,6 +70,8 @@ fn main() -> Result<()> {
             };
             build(Path::new(&out), Path::new(&folder))
         }
+        // Only for Refdesk itself.
+        Some(pdf::COMMAND) => pdf::draw(&args.next().unwrap_or_default()),
         Some("-h" | "--help") => {
             println!(
                 "refdesk                         Open the last board, or Workspace.refdesk
@@ -427,8 +434,7 @@ fn build(out: &Path, folder: &Path) -> Result<()> {
         .partition(|p| p.is_dir());
     files.sort();
     for file in files {
-        let items = refdesk_engine::assets::import(&board.storage, &file, None)?;
-        board.add_new(items, None)?;
+        board.add_new(import(&board.storage, &file)?, None)?;
     }
     archive::create(out, &board)?;
     match folders.len() {
@@ -437,6 +443,15 @@ fn build(out: &Path, folder: &Path) -> Result<()> {
         n => eprintln!("Left out {n} subfolders: build takes only the files directly in a folder."),
     }
     Ok(())
+}
+
+/// Items for a file of any kind, saying which pages of a PDF are missing.
+fn import(storage: &Storage, path: &Path) -> Result<Vec<Item>> {
+    let pages = pdf::import_any(storage, path, None, &assets::open_any, pdf::MOST)?;
+    if let Some(failed) = pages.failed {
+        eprintln!("{failed}");
+    }
+    Ok(pages.items)
 }
 
 struct Job {
@@ -453,7 +468,7 @@ fn apply_job(board: &mut Board, job: &Job, company: &company::Company) -> Result
     let mut imported = Vec::new();
     let result = (|| {
         for import in &job.imports {
-            let items = assets::import(&board.storage, import, None)
+            let items = self::import(&board.storage, import)
                 .with_context(|| format!("importing {}", import.display()))?;
             imported.extend(items.iter().cloned());
             board.add_new(items, None)?;

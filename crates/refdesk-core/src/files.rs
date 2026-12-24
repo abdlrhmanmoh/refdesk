@@ -12,6 +12,8 @@ pub enum FileKind {
     Zip,
     /// A PureRef board.
     Pur,
+    /// Pages that are drawn as pictures.
+    Pdf,
     /// The rest are pictures that have to be converted first.
     Svg,
     Tiff,
@@ -66,6 +68,8 @@ pub fn sniff(bytes: &[u8], name: &str) -> Option<FileKind> {
         Video("webm")
     } else if at(0, b"PK") {
         Zip
+    } else if at(0, b"%PDF-") {
+        Pdf
     } else if ext == "pur" {
         Pur
     } else if at(0, b"II*\0") || at(0, b"MM\0*") {
@@ -83,6 +87,8 @@ pub fn sniff(bytes: &[u8], name: &str) -> Option<FileKind> {
             "heic" | "heif" => Heic,
             "jxl" => Jxl,
             "ico" => Ico,
+            // Some programs write something before the header.
+            "pdf" => Pdf,
             _ if at(0, b"<svg ") => Svg,
             _ => return None,
         }

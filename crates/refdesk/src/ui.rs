@@ -16,6 +16,7 @@ use crate::gate::Gate;
 use crate::host::{BoardHost, Desk, Wake, Waking, same_storage};
 use crate::left_out;
 use crate::others::{Ear, Wish};
+use crate::pdf;
 use crate::settings;
 use refdesk_core::{Assets, Edit, Item, Pt, View};
 use refdesk_engine::{archive::Storage, assets, board::Board, data_dir};
@@ -49,6 +50,7 @@ mod names;
 mod navigator;
 #[cfg(test)]
 mod notes;
+mod pages;
 mod pin;
 mod question;
 mod slideshow;
@@ -595,6 +597,7 @@ impl BoardApp {
         let mut problem = !added.failed.is_empty() || added.folder && count == 0;
         if problem {
             let line = match added.failed.first() {
+                Some(only) if only == pdf::LOCKED => only.clone(),
                 Some(first) if added.folder => format!(
                     "Imported {count} · {} skipped. The first: {first}",
                     added.failed.len()
@@ -627,7 +630,7 @@ impl BoardApp {
     fn dont_add(&mut self) {
         self.queued.clear();
         if let Some(adding) = &self.adding {
-            adding.cancel.store(true, Ordering::SeqCst);
+            adding.stop();
         }
     }
 }
@@ -813,7 +816,7 @@ impl BoardApp {
         self.copy = None;
         self.error = None;
         if let Some(adding) = &self.adding {
-            adding.cancel.store(true, Ordering::SeqCst);
+            adding.stop();
         }
         // Its ids are those of the board being left.
         self.widget.tools.cancel();
@@ -1016,9 +1019,13 @@ impl BoardApp {
         }
         if let Some(adding) = &self.adding {
             let more: usize = self.queued.iter().map(|q| q.0.len()).sum();
+            let stop = match self.escape_stops_pages() {
+                true => "   Esc to stop",
+                false => "",
+            };
             busy.push(match more {
-                0 => format!("{}…", adding.progress()),
-                n => format!("{}, then {n} more…", adding.progress()),
+                0 => format!("{}…{stop}", adding.progress()),
+                n => format!("{}, then {n} more…{stop}", adding.progress()),
             });
         }
         if self.copying.is_some() {
@@ -1104,6 +1111,7 @@ impl eframe::App for BoardApp {
             || self.navigator.is_some()
             || self.help.is_some()
             || self.slideshow.asking()
+            || self.asks_pages()
             || self.ask.is_open()
             || in_field(ui, true);
         if !typing
@@ -1112,6 +1120,9 @@ impl eframe::App for BoardApp {
             && ui.input(|i| i.key_pressed(egui::Key::Tab))
         {
             self.hidden = !self.hidden;
+        }
+        if !typing {
+            self.stop_pages(ui.ctx());
         }
         // Escape also leaves the clean view, as in GTK.
         if self.hidden && !typing && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1188,6 +1199,7 @@ impl eframe::App for BoardApp {
         self.navigator_dialog(ui.ctx());
         self.help_dialog(ui.ctx());
         self.slideshow_dialog(ui.ctx());
+        self.pages_dialog(ui.ctx());
         self.check_on_top(ui.ctx(), frame);
         self.question(ui.ctx());
         self.toast.ui(ui.ctx(), self.widget.rect());

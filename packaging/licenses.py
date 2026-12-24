@@ -25,6 +25,7 @@ UNPACKED = {
                      'accesskit_windows', 'accesskit_winit', 'ecolor', 'eframe', 'egui',
                      'egui-wgpu', 'egui-winit', 'egui_glow', 'emath', 'epaint',
                      'epaint_default_fonts', 'profiling', 'spirv'], APACHE),
+    'alloc-stdlib': ('BSD-3-Clause', 'alloc-stdlib.txt'),
     'clipboard-win': ('BSL-1.0', 'BSL-1.0.txt'),
     'harfrust': ('MIT', 'harfrust.txt'),
 }
