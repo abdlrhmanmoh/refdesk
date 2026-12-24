@@ -2,6 +2,11 @@
 
 Every build that is given to someone has a number of its own. It is under **About Refdesk** in the board menu.
 
+## 0.4.4 - 2026-12-24
+
+- Write to an AI while it works, and it hears of it with its next step instead of when it is done.
+- With several AIs, a message goes to the one that the box names, not to whichever looks first.
+
 ## 0.4.3 - 2026-12-24
 
 - The chat with an AI has a place of its own: click who is there, at the bottom. It shows both sides and stays open while you work.

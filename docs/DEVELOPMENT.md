@@ -221,6 +221,8 @@ Coordinates grow right and down.
 
 ### Files an AI may read
 
+While a message of the person waits, the answers of all other calls have it as `person_wrote`. It stays there until the AI takes it with `board_read` or `board_watch`, because many apps run several calls in a program and drop answers. A message is for the AI that the box names, as long as its app holds the connection that says it is open.
+
 A `board_add_image` or `board_edit` that names a file in the board's own folder (for a packed board, the folder the file is in, with its subfolders) just works, and so does a picture sent as `data` or `svg`. For any other path the window asks the person, once per folder: allow the folder, only these files, or no. The dialog **AI assistants…** in the board menu lists what is allowed and takes it back. This includes `refdesk board_*` from a shell. What they allow is kept in memory until the window closes or opens another board.
 
 - `..` and links are resolved first, and the question shows where the file really is. The file that was decided on is the one that is opened, also if a link is put in its place meanwhile.

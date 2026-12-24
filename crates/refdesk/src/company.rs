@@ -272,6 +272,25 @@ impl Company {
         before != ai.kind()
     }
 
+    pub fn is_here(&self, id: &str) -> bool {
+        let state = self.state();
+        state.ais.iter().any(|a| a.id == id && a.links > 0)
+    }
+
+    /// The AI that a message of the person is for: the one that the box for it
+    /// names, if its app is known to be open.
+    pub fn addressee(&self) -> Option<String> {
+        let state = self.state();
+        let listening = state.ais.iter().filter(|a| a.waits().is_some());
+        let working = || state.ais.iter().rev().find(|a| a.doing() == Doing::Working);
+        let here = || state.ais.iter().rev().find(|a| a.links > 0);
+        let ai = listening
+            .max_by_key(|a| a.waits())
+            .or_else(working)
+            .or_else(here)?;
+        (ai.links > 0).then(|| ai.id.clone())
+    }
+
     /// An AI has got something that the person asked for.
     pub fn has_message(&self, id: &str) {
         if let Some(ai) = self.state().ais.iter_mut().find(|a| a.id == id) {

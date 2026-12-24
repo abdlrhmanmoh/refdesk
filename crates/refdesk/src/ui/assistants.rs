@@ -320,7 +320,8 @@ impl BoardApp {
         self.ask.typing = ctx.memory(|m| m.has_focus(field()));
         match done {
             Some(Done::Send) => {
-                self.desk.ask(&lock(&self.board), &self.ask.text, here);
+                let to = self.company.addressee();
+                self.desk.ask(&lock(&self.board), &self.ask.text, here, to);
                 self.company.hear(match self.ask.text.trim() {
                     "" => LOOK,
                     text => text,
@@ -378,7 +379,7 @@ impl BoardApp {
         });
         if listener.is_none() && summary.near.is_some() {
             ui.weak(match summary.working {
-                true => "Working. It reads this when it is done.",
+                true => "Working. It reads this after its next step.",
                 false => "Not listening. Tell it in its app: “work with me live on the board”.",
             });
         }
@@ -421,9 +422,13 @@ impl BoardApp {
 
     /// The person's message that no AI has taken, and the latest from one.
     pub(super) fn messages(&mut self, ui: &mut Ui) {
-        if self.desk.kept() {
+        // The conversation says so itself.
+        if self.desk.kept() && !self.ask.is_chat() {
+            let to = self.desk.kept_for();
+            let name = to.and_then(|id| self.company.name(&id));
+            let to = whom(name.as_deref().unwrap_or_default()).to_owned();
             ui.horizontal_wrapped(|ui| {
-                ui.weak("Your message waits for an AI.")
+                ui.weak(format!("Your message waits for {to}."))
                     .on_hover_text("Ask your AI app to look at the board.");
             });
         }
@@ -820,7 +825,9 @@ mod tests {
         w.call("Codex", "board_say", json!({"text": "Look here."}))
             .unwrap();
         lock(&w.h.state().board).selection.clear();
-        w.h.state().desk.ask(&lock(&w.h.state().board), "", None);
+        w.h.state()
+            .desk
+            .ask(&lock(&w.h.state().board), "", None, None);
         let watch = w.send("Pi", "board_watch", json!({"seconds": 20}));
         watch.join().unwrap().unwrap();
         let watch = w.send("Pi", "board_watch", json!({"seconds": 20}));

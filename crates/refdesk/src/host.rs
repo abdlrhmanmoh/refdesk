@@ -134,11 +134,15 @@ pub struct Waking {
     pub meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
-/// Whether an answer brings the AI something that the person asked for. In what
-/// anyone writes on the board these marks are escaped.
-fn has_message(reply: &Reply) -> bool {
-    let first = reply.text.first();
-    first.is_some_and(|text| text.contains("\"asked\":true"))
+/// The answer with more in it, if it is an object.
+fn with(mut reply: Reply, news: Map<String, Value>) -> Reply {
+    if let Some(first) = reply.text.first_mut()
+        && let Ok(Value::Object(mut all)) = serde_json::from_str(first)
+    {
+        all.extend(news);
+        *first = Value::Object(all).to_string();
+    }
+    reply
 }
 
 impl Host for Waking {
@@ -153,9 +157,14 @@ impl Host for Waking {
             self.wake.now();
         }
         let reply = self.work(agent, tool, args, stop);
-        if reply.as_ref().is_ok_and(has_message) {
+        if self.desk.given(&agent.id) {
             company.has_message(&agent.id);
         }
+        // These two bring the message itself.
+        let reply = match tool {
+            "board_read" | "board_watch" => reply,
+            _ => reply.map(|r| self.desk.hint(&agent.id, r)),
+        };
         if visit.leave() {
             self.wake.now();
         }
@@ -165,6 +174,9 @@ impl Host for Waking {
     fn here(&self, agent: &Agent, there: bool) {
         if self.host.company.here(&agent.id, there) {
             self.wake.now();
+        }
+        if !there && !self.host.company.is_here(&agent.id) {
+            self.desk.release(&agent.id);
         }
     }
 
@@ -504,6 +516,8 @@ struct Message {
     text: String,
     /// The spot on the board they wrote it at, which is what "here" means.
     at: Option<Pt>,
+    /// The AI it is for, as long as its app is open.
+    to: Option<String>,
 }
 
 /// What the person asked and no AI has had yet.
@@ -525,6 +539,18 @@ impl Call {
         let over = self.messages.len().saturating_sub(MESSAGES);
         self.messages.drain(..over);
     }
+
+    /// Take out what this AI may have: all but the messages for another one.
+    fn take_for(&mut self, agent: &str) -> Call {
+        let (own, others) = std::mem::take(&mut self.messages)
+            .into_iter()
+            .partition(|m| m.to.as_deref().is_none_or(|to| to == agent));
+        self.messages = others;
+        Call {
+            messages: own,
+            comments: std::mem::take(&mut self.comments),
+        }
+    }
 }
 
 /// The latest the person did to one item.
@@ -540,6 +566,7 @@ struct Touch {
 
 struct Waiter {
     ticket: u64,
+    agent: String,
     stop: Stop,
     call: Call,
 }
@@ -563,6 +590,8 @@ struct State {
     tickets: u64,
     /// The AI that has just been given a message of the person.
     took: Option<String>,
+    /// Those that were, until each has been asked about.
+    given: HashSet<String>,
 }
 
 /// What passes between the person at the window and the AIs: their messages
@@ -592,6 +621,7 @@ impl Desk {
             waiting: Vec::new(),
             tickets: 0,
             took: None,
+            given: HashSet::new(),
         }))
     }
 
@@ -602,17 +632,60 @@ impl Desk {
     }
 
     /// The person asks for an AI. An empty text means: look at what I did.
-    pub fn ask(&self, board: &Board, text: &str, at: Option<Pt>) {
+    /// `to` is the AI it is for, if the window knows that its app is open.
+    pub fn ask(&self, board: &Board, text: &str, at: Option<Pt>, to: Option<String>) {
         let mut state = lock(&self.0);
         state.notice(board);
         state.pending.append(&mut Call {
             messages: vec![Message {
                 text: text.trim().to_owned(),
                 at,
+                to,
             }],
             comments: Vec::new(),
         });
         state.dispatch();
+    }
+
+    /// The app of this AI was closed: what waits for it is for any other.
+    pub fn release(&self, agent: &str) {
+        let mut state = lock(&self.0);
+        for message in &mut state.pending.messages {
+            message.to.take_if(|to| to == agent);
+        }
+        state.dispatch();
+    }
+
+    /// Whether this AI has got something of the person since this was asked last.
+    fn given(&self, agent: &str) -> bool {
+        lock(&self.0).given.remove(agent)
+    }
+
+    /// Say in the answer of any other call what the person wrote meanwhile, so
+    /// that the AI can still change course. It has to come for it: many apps let a
+    /// program make several calls at once and never show the AI all the answers.
+    fn hint(&self, agent: &str, reply: Reply) -> Reply {
+        let state = lock(&self.0);
+        let messages = state.pending.messages.iter();
+        let own = messages.filter(|m| m.to.as_deref().is_none_or(|to| to == agent));
+        let said: Vec<&str> = own
+            .map(|m| match m.text.as_str() {
+                "" => "Look at what I did",
+                text => text,
+            })
+            .collect();
+        if said.is_empty() {
+            return reply;
+        }
+        let mut news = Map::new();
+        news.insert("person_wrote".into(), json!(said.join("\n")));
+        with(reply, news)
+    }
+
+    /// The AI that the first waiting message is for.
+    pub fn kept_for(&self) -> Option<String> {
+        let state = lock(&self.0);
+        state.pending.messages.first()?.to.clone()
     }
 
     /// Whether a message or comment is still waiting for an AI to take it.
@@ -652,26 +725,18 @@ impl Desk {
     /// changed since this AI's last look.
     fn read(&self, board: &Board, agent: &str, reply: Reply) -> Reply {
         let mut state = lock(&self.0);
-        let call = std::mem::take(&mut state.pending);
+        let call = state.pending.take_for(agent);
         let since = state.look(agent);
         if !call.is_empty() {
             state.took = Some(agent.to_owned());
+            state.given.insert(agent.to_owned());
         }
         let mut news = state.asked(&call);
         // At its first look an AI gets the whole board, so there are no changes to tell.
         if let Some(since) = since {
             state.changes(board, since, &mut news);
         }
-        if news.is_empty() {
-            return reply;
-        }
-        match reply.text.first().map(|t| serde_json::from_str(t)) {
-            Some(Ok(Value::Object(mut all))) => {
-                all.extend(news);
-                Reply::json(&Value::Object(all))
-            }
-            _ => reply,
-        }
+        with(reply, news)
     }
 
     /// Sleep until the person asks, the time is up or the call is stopped.
@@ -694,7 +759,7 @@ impl Desk {
             if stop.is_set() || paused() {
                 return stopped();
             }
-            let call = std::mem::take(&mut state.pending);
+            let call = state.pending.take_for(agent);
             if let Some(reply) = state.answer(&board, agent, call) {
                 return reply;
             }
@@ -702,6 +767,7 @@ impl Desk {
             let ticket = state.tickets;
             state.waiting.push(Waiter {
                 ticket,
+                agent: agent.to_owned(),
                 stop: stop.clone(),
                 call: Call::default(),
             });
@@ -793,14 +859,15 @@ impl State {
         old.into_values().for_each(|item| touch(item, false, true));
     }
 
-    /// Give what is pending to the AI that started waiting last.
+    /// Give what is pending to the AI it is for, or else to the one that started
+    /// waiting last.
     fn dispatch(&mut self) {
-        if self.pending.is_empty() {
-            return;
-        }
-        if let Some(waiter) = self.waiting.iter_mut().rev().find(|w| !w.stop.is_set()) {
-            waiter.call.append(&mut self.pending);
-            waiter.stop.wake();
+        for waiter in self.waiting.iter_mut().rev().filter(|w| !w.stop.is_set()) {
+            let mut call = self.pending.take_for(&waiter.agent);
+            if !call.is_empty() {
+                waiter.call.append(&mut call);
+                waiter.stop.wake();
+            }
         }
     }
 
@@ -823,6 +890,7 @@ impl State {
         }
         if !call.is_empty() {
             self.took = Some(agent.to_owned());
+            self.given.insert(agent.to_owned());
         }
         let since = self.look(agent).unwrap_or(0);
         self.changes(board, since, &mut news);
@@ -1331,7 +1399,9 @@ mod tests {
             done
         }
         fn ask(&self, text: &str) {
-            self.host.desk.ask(&lock(&self.host.host.board), text, None);
+            self.host
+                .desk
+                .ask(&lock(&self.host.host.board), text, None, None);
         }
         /// The person's note, returning its id.
         fn draw(&self, x: f64) -> u64 {
@@ -1418,12 +1488,70 @@ mod tests {
         assert!(w.host.gate.question().is_none());
     }
 
+    fn agent(id: &str) -> Agent {
+        Agent {
+            id: id.into(),
+            name: id.into(),
+        }
+    }
+
+    #[test]
+    fn a_message_written_while_an_ai_works_is_in_its_next_answers_until_it_takes_it() {
+        let w = Window::open();
+        let draw = json!({"ops": [{"op": "note", "x": 0, "y": 0, "text": "a"}]});
+        let quiet = w.call("a", "board_edit", draw.clone());
+        assert!(quiet.get("person_wrote").is_none());
+        w.ask("make it blue");
+        w.ask("");
+        // An app may drop an answer, so that one is not the only one.
+        for _ in 0..2 {
+            let told = w.call("a", "board_edit", draw.clone());
+            assert_eq!(told["person_wrote"], "make it blue\nLook at what I did");
+            assert!(told["ids"].is_array(), "{told}");
+        }
+        let told = w.call("a", "board_say", json!({"text": "I will."}));
+        assert!(told.get("person_wrote").is_some());
+        assert!(w.host.desk.kept());
+        let taken = w.call("a", "board_read", json!({"limit": 0}));
+        assert_eq!(taken["message"], "make it blue");
+        assert!(taken.get("person_wrote").is_none());
+        let after = w.call("a", "board_edit", draw);
+        assert!(after.get("person_wrote").is_none() && !w.host.desk.kept());
+    }
+
+    #[test]
+    fn a_message_for_one_ai_is_not_given_to_another_while_its_app_is_open() {
+        let w = Window::open();
+        let company = &w.host.host.company;
+        w.call("b", "board_read", json!({}));
+        w.call("a", "board_read", json!({}));
+        w.host.here(&agent("a"), true);
+        w.host.here(&agent("b"), true);
+        let to = company.addressee();
+        assert_eq!(to.as_deref(), Some("a"), "the last to work");
+        let ask = |text| {
+            let board = lock(&w.host.host.board);
+            w.host.desk.ask(&board, text, None, to.clone());
+        };
+        ask("for a");
+        assert!(w.quiet("b").get("message").is_none());
+        let draw = json!({"ops": [{"op": "note", "x": 0, "y": 0, "text": "a"}]});
+        let told = w.call("b", "board_edit", draw);
+        assert!(told.get("person_wrote").is_none());
+        assert_eq!(w.quiet("a")["message"], "for a");
+        // Once its app is closed, anyone may have it.
+        ask("for whom");
+        w.host.here(&agent("a"), false);
+        assert_eq!(w.quiet("b")["message"], "for whom");
+        assert_eq!(company.addressee().as_deref(), Some("b"));
+    }
+
     #[test]
     fn a_message_says_where_here_is() {
         let w = Window::open();
         w.person(|b| {
-            w.host.desk.ask(b, "a note here", Some([10.4, -7.6]));
-            w.host.desk.ask(b, "and a frame", None);
+            w.host.desk.ask(b, "a note here", Some([10.4, -7.6]), None);
+            w.host.desk.ask(b, "and a frame", None, None);
         });
         let heard = w.call("a", "board_read", json!({"limit": 0}));
         assert_eq!(heard["message"], "a note here\nand a frame");
@@ -1531,7 +1659,7 @@ mod tests {
                 scope.spawn(|| w.call_with("c", "board_watch", json!({"seconds": 30}), &stop));
             w.until_waiting(1);
             let board = lock(&w.host.host.board);
-            w.host.desk.ask(&board, "again", None);
+            w.host.desk.ask(&board, "again", None, None);
             stop.set();
             drop(board);
             assert_eq!(gone.join().unwrap()["stopped"], true);
