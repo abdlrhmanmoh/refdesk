@@ -59,19 +59,29 @@ fn moving(cx: &Cx, ids: &[u64], from: Pointer, to: Pointer) -> (Vec<(u64, Change
     let chosen: HashSet<u64> = ids.iter().copied().collect();
     let mut by = [to.world[0] - from.world[0], to.world[1] - from.world[1]];
     let mut guides = vec![];
+    // With Shift only the longer way counts.
+    let locked = to.shift.then(|| usize::from(by[0].abs() >= by[1].abs()));
+    if let Some(axis) = locked {
+        by[axis] = 0.;
+    }
     if !to.free && dist(from.screen, to.screen) >= SLOP {
         let outlines = movable(items, &chosen)
             .into_iter()
             .map(|n| items[n].outline());
         if let Some([x, y, w, h]) = bounds(outlines) {
             let view: View = cx.source.view();
-            let snap = align(
+            let mut snap = align(
                 items,
                 &chosen,
                 [x + by[0], y + by[1], w, h],
                 view.region(cx.size),
                 view.zoom,
             );
+            if let Some(axis) = locked {
+                // Lines across the way it moves are all that it can reach.
+                snap.shift[axis] = 0.;
+                snap.guides.retain(|[a, b]| a[1 - axis] == b[1 - axis]);
+            }
             by = [by[0] + snap.shift[0], by[1] + snap.shift[1]];
             guides = snap.guides;
         }

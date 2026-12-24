@@ -33,9 +33,11 @@ const TOOLS: [(Tool, &str, &str); 8] = [
     (Tool::Picker, "Color picker", "I"),
 ];
 
-const SHORTCUTS: [(&str, &str); 22] = [
+const SHORTCUTS: [(&str, &str); 24] = [
     ("Select / pan", "V / H"),
-    ("Pen / arrow / rectangle / note", "P / A / R / N"),
+    ("Pen / arrow / note", "P / A / N"),
+    ("Rectangle, again for a circle", "R"),
+    ("Draw or move straight, or an even shape", "Shift + drag"),
     ("Eraser / color picker", "E / I"),
     ("Select several", "Drag or Shift click"),
     ("Move without snapping", "Ctrl + drag"),
@@ -135,8 +137,12 @@ impl BoardApp {
                 ui.separator();
                 let tool = self.widget.tools.tool();
                 for (of, name, keys) in TOOLS {
-                    let button = IconButton::new(Icon::Tool(of), name, keys);
-                    if ui.add(button.chosen(tool == of)).clicked() {
+                    let (shown, name) = match (of, self.widget.tools.rect_or_ellipse()) {
+                        (Tool::Rect, Tool::Ellipse) => (Tool::Ellipse, "Circle"),
+                        _ => (of, name),
+                    };
+                    let button = IconButton::new(Icon::Tool(shown), name, keys);
+                    if ui.add(button.chosen(tool == shown)).clicked() {
                         press = Some(Press::Command(Command::Tool(of)));
                     }
                 }
@@ -451,8 +457,11 @@ impl BoardApp {
 
     /// Whether the tool in use draws in the ink and size of the palette.
     fn palette_shown(&self) -> bool {
-        let tool = self.widget.tools.tool();
-        !self.widget.editing() && matches!(tool, Tool::Pen | Tool::Arrow | Tool::Rect | Tool::Note)
+        !self.widget.editing()
+            && matches!(
+                self.widget.tools.tool(),
+                Tool::Pen | Tool::Arrow | Tool::Rect | Tool::Ellipse | Tool::Note
+            )
     }
 
     /// The `inks` of a tool that draws, or else what is going on, and which AI
