@@ -574,3 +574,43 @@ fn a_lost_picture_does_not_stop_packing_and_is_told() {
         assert_eq!(read(&dir, args[2])["total"], 1);
     }
 }
+
+/// Linux allows any bytes in a file name, such as those of an old archive.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_board_whose_name_is_no_utf_8_opens() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let dir = tempdir().unwrap();
+    let name = OsStr::from_bytes(b"caf\xe9.refdesk");
+    let picture = OsStr::from_bytes(b"p\xe9.png");
+    fs::copy(PNG, dir.path().join(picture)).unwrap();
+    let run = |args: &[&OsStr]| {
+        let out = refdesk(&dir).args(args).stdin(Stdio::null()).output();
+        let out = out.unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out.stdout
+    };
+    let [job, import, read] = ["-b", "--import", "--read"].map(OsStr::new);
+    run(&[job, name, import, picture]);
+    let board: Value = serde_json::from_slice(&run(&[job, name, read])).unwrap();
+    assert_eq!(board["total"], 1);
+    assert!(board["project_path"].as_str().unwrap().contains("caf"));
+    let folder = OsStr::from_bytes(b"f\xe9");
+    run(&[OsStr::new("unpack"), name, folder]);
+    run(&[
+        OsStr::new("pack"),
+        folder,
+        OsStr::from_bytes(b"\xe9.refdesk"),
+    ]);
+    // The window cannot appear here, but it gets as far as trying to.
+    let out = refdesk(&dir)
+        .arg(name)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        said.contains("DISPLAY") && !said.contains("panicked"),
+        "{said}"
+    );
+}

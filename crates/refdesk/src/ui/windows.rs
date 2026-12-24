@@ -61,7 +61,10 @@ impl BoardApp {
         let (board, wishes, wake) = (self.board.clone(), self.wishes.clone(), self.wake.clone());
         let hear = move |wish: Wish| {
             let mine = match &wish {
-                Wish::Board(path, _) => lock(&board).root == *path,
+                // Its name came as text, which not every name is.
+                Wish::Board(path, _) => {
+                    lock(&board).root.to_string_lossy() == path.to_string_lossy()
+                }
                 Wish::Settings | Wish::LetGo => true,
             };
             if mine {
