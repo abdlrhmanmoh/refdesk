@@ -50,6 +50,7 @@ mod navigator;
 mod notes;
 mod pin;
 mod question;
+mod slideshow;
 #[cfg(test)]
 pub(super) mod tests;
 mod toast;
@@ -68,6 +69,7 @@ use jobs::{Added, Adding, Importer, Opened, Opener, Pick, Picking, Releases, Tas
 use menu::Menu;
 use navigator::Navigator;
 use question::Asking;
+use slideshow::Slideshow;
 use toast::Toast;
 use toolbar::{Help, OnTop};
 
@@ -185,6 +187,7 @@ pub struct BoardApp {
     navigator: Option<Navigator>,
     /// The list of shortcuts or other help, while it is up.
     help: Option<Help>,
+    slideshow: Slideshow,
     on_top: OnTop,
     /// Since when pictures have been on their way, in egui's time.
     loading_since: Option<f64>,
@@ -409,6 +412,7 @@ impl BoardApp {
             files: Files::default(),
             navigator: None,
             help: None,
+            slideshow: Slideshow::default(),
             on_top: OnTop::default(),
             loading_since: None,
             leaving: None,
@@ -693,6 +697,7 @@ impl BoardApp {
     /// typed cannot be saved.
     fn start_leaving(&mut self, leaving: Leaving) {
         self.navigator = None;
+        self.slideshow.end();
         let shared = self.board.clone();
         let mut board = lock(&shared);
         // What is being dragged is what the person sees.
@@ -1077,6 +1082,10 @@ impl eframe::App for BoardApp {
                 error: &mut self.error,
             },
         );
+        // What the AIs did meanwhile is told once it is over.
+        if self.slideshow(ui, frame) {
+            return;
+        }
         self.poll_assistants(ui.ctx());
         self.find_key(ui.ctx());
         // Also the frame in which Enter or Escape takes the focus from the field.
@@ -1084,6 +1093,7 @@ impl eframe::App for BoardApp {
         let typing = self.widget.editing()
             || self.navigator.is_some()
             || self.help.is_some()
+            || self.slideshow.asking()
             || self.ask.is_open()
             || in_field(ui, true);
         if !typing
@@ -1123,18 +1133,13 @@ impl eframe::App for BoardApp {
         let background = egui::Color32::from_hex(refdesk_core::BG).unwrap_or(egui::Color32::BLACK);
         let board_panel = egui::CentralPanel::default().frame(egui::Frame::new().fill(background));
         board_panel.show(ui, |ui| {
-            let surface = frame.wgpu_render_state().map(|state| Surface {
-                device: state.device.clone(),
-                queue: state.queue.clone(),
-                format: state.target_format,
-            });
             let mut board = lock(&self.board);
             let mut source = EngineSource {
                 board: &mut board,
                 error: &mut self.error,
             };
             self.widget
-                .show(ui, &mut source, surface, self.assets.clone());
+                .show(ui, &mut source, surface(frame), self.assets.clone());
             drop(board);
             self.welcome(ui);
         });
@@ -1171,6 +1176,7 @@ impl eframe::App for BoardApp {
         self.ask_box(ui.ctx());
         self.navigator_dialog(ui.ctx());
         self.help_dialog(ui.ctx());
+        self.slideshow_dialog(ui.ctx());
         self.check_on_top(ui.ctx(), frame);
         self.question(ui.ctx());
         self.toast.ui(ui.ctx(), self.widget.rect());
@@ -1184,6 +1190,15 @@ impl eframe::App for BoardApp {
         self.wake.after_save(&board);
         self.desk.notice(&board);
     }
+}
+
+/// What the widget draws the board with.
+fn surface(frame: &eframe::Frame) -> Option<Surface> {
+    frame.wgpu_render_state().map(|state| Surface {
+        device: state.device.clone(),
+        queue: state.queue.clone(),
+        format: state.target_format,
+    })
 }
 
 /// The keyboard commands that act on the engine board.
