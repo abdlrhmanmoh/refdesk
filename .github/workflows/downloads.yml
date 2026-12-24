@@ -1,10 +1,8 @@
 name: Downloads
-on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-    tags: ['v*']
-    paths: ['packaging/**', 'assets/**', 'crates/refdesk/build.rs', 'crates/refdesk/refdesk.exe.manifest', '.github/workflows/downloads.yml']
+# By hand only: a private repository has few free minutes a month, and Windows costs
+# double. Run it once before a version goes to many people:
+#   gh workflow run Downloads
+on: workflow_dispatch
 
 permissions:
   contents: read
@@ -19,11 +17,6 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
-      - name: Check release tag against Cargo.toml
-        if: github.ref_type == 'tag'
-        run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          test "$GITHUB_REF_NAME" = "v$version"
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -36,8 +29,6 @@ jobs:
           workspaces: |
             . -> target
             . -> target/windows
-      - if: github.ref_type == 'tag'
-        run: cargo test --locked --workspace
       - run: python3 packaging/build.py
       - uses: actions/upload-artifact@v7
         with:
@@ -84,28 +75,3 @@ jobs:
           name: Refdesk
           path: dist
       - run: python packaging/windows/smoke.py (Get-Item dist/*-${{ matrix.file }}).FullName
-
-  release:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [build, linux, windows]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: Refdesk
-          path: dist
-      - name: Publish the version with what CHANGELOG.md says of it
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          awk -v v="## ${GITHUB_REF_NAME#v}" '$0 ~ /^## / {on = index($0, v) == 1; next} on' CHANGELOG.md > notes.md
-          grep -q . notes.md
-          cd dist
-          sha256sum -c *.sha256
-          cat *.sha256 > SHA256SUMS
-          # A test version, until Refdesk is announced.
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
-            --notes-file ../notes.md *.AppImage *.deb *.rpm *.zip *.exe SHA256SUMS

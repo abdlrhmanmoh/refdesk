@@ -1,11 +1,15 @@
 name: CI
+# By hand only: a private repository has few free minutes a month, and Windows costs
+# double. The same runs here for nothing; this adds real Windows and a clean system:
+#   gh workflow run CI
 on:
-  push:
-    branches: [main]
-    paths-ignore: ["**.md"]
-  pull_request:
-    paths-ignore: ["**.md"]
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also on macOS, which costs ten times the minutes
+        type: boolean
+        default: false
+
 permissions:
   contents: read
 # Superseded runs only waste private-repository minutes.
@@ -75,7 +79,7 @@ jobs:
 
   # macOS runners are scarce and cost the most minutes: start this one by hand.
   macos:
-    if: github.event_name == 'workflow_dispatch'
+    if: inputs.macos
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
