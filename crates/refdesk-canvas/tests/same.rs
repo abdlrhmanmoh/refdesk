@@ -3,7 +3,7 @@ mod common;
 
 use common::*;
 use refdesk_canvas::Frame;
-use refdesk_core::{Item, Shape};
+use refdesk_core::{Item, Shape, ellipse};
 use refdesk_render::{Scene, render};
 use std::sync::Arc;
 
@@ -81,6 +81,16 @@ fn the_window_and_exports_draw_the_same_lines() {
         ("see-through", crossing, 1.),
         ("turned", turned, 1.),
         ("dot", pen(vec![[150., 150.]], vec![], 60.), 1.),
+        (
+            "circle",
+            pen(ellipse([40., 80., 220., 140.]), vec![], 8.),
+            1.,
+        ),
+        (
+            "large circle",
+            pen(ellipse([-3700., -1850., 4000., 4000.]), vec![], 8.),
+            1.,
+        ),
         ("zoomed in", pen(tiny, vec![], 0.4), 20.),
         ("thin", pen(far, vec![], 6.), 0.05),
         (

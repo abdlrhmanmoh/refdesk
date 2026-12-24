@@ -486,6 +486,7 @@ fn the_picker_asks_for_the_point_and_returns_to_the_drawing_tool() {
         (Tool::Pen, Tool::Pen),
         (Tool::Arrow, Tool::Arrow),
         (Tool::Rect, Tool::Rect),
+        (Tool::Ellipse, Tool::Ellipse),
         (Tool::Eraser, Tool::Pen),
         (Tool::Select, Tool::Pen),
     ] {

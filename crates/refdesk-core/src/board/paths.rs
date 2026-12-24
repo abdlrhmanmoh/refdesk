@@ -45,3 +45,23 @@ pub fn simplify(points: &[Pt], pressure: &[f32], tolerance: f64) -> (Vec<Pt>, Ve
             .collect(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{dist, look::flatten};
+
+    #[test]
+    fn a_large_circle_is_drawn_round() {
+        let mut line = Vec::new();
+        flatten(&ellipse([-2000., -2000., 4000., 4000.]), &mut line);
+        assert!(dist(line[0], *line.last().unwrap()) < 1e-6, "closed");
+        for w in line.windows(2) {
+            let middle = [(w[0][0] + w[1][0]) / 2., (w[0][1] + w[1][1]) / 2.];
+            for p in [w[0], middle] {
+                let off = (p[0].hypot(p[1]) - 2000.).abs();
+                assert!(off < 2000. * 0.0015, "{off} off at {p:?}");
+            }
+        }
+    }
+}

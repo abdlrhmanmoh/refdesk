@@ -303,7 +303,7 @@ impl BoardWidget {
             Command::Crop => self.start_crop(source),
             // Stepping away would leave the crop behind.
             Command::StepImage(_) | Command::Return if self.cropping() => {}
-            Command::Tool(tool) => self.tools.set_tool(tool),
+            Command::Tool(tool) => self.tools.choose(tool),
             Command::SelectAll => {
                 let all: Vec<u64> = source
                     .items()

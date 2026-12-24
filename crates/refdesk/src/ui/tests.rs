@@ -524,6 +524,60 @@ fn moving_snaps_until_ctrl_is_held_even_at_rest() {
 }
 
 #[test]
+fn shift_keeps_a_move_level_or_upright_even_at_rest() {
+    let mut h = harness();
+    let revision = h.state().board.doc.revision;
+    let moved = |h: &mut Harness<State>| {
+        let State { board, widget, .. } = h.state_mut();
+        let mut error = None;
+        let source = EngineSource {
+            board,
+            error: &mut error,
+        };
+        let shown = widget.tools.preview(&source, [800., 600.], false, None);
+        let [x, y, ..] = shown.moved[&1].bounds;
+        [x, y]
+    };
+    // More down than across.
+    let end = press_and_move(&mut h, [-250., -50.], vec2(20., 48.));
+    assert!(near(moved(&mut h), [-260., 0.]), "{:?}", moved(&mut h));
+    h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    h.run();
+    // It still snaps the way it goes, and shows only that line.
+    assert!(near(moved(&mut h), [-300., 0.]), "{:?}", moved(&mut h));
+    let guides = h.state().widget.marks();
+    assert!(
+        matches!(guides, [Mark::Guide([a, b])] if a[1] == b[1]),
+        "{guides:?}"
+    );
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run();
+    assert!(near(moved(&mut h), [-260., 0.]));
+    release(&mut h, end, Modifiers::SHIFT);
+    assert!(near(corner(&h, 1), [-300., 0.]), "{:?}", corner(&h, 1));
+    assert_eq!(h.state().board.doc.revision, revision + 1);
+    h.state_mut().board.history(false).unwrap();
+
+    // Its middle is now four units from the line's left end: near enough to snap
+    // there, but that would be sideways.
+    h.state_mut()
+        .board
+        .change(|items| {
+            items[0].move_by(-4., 0.);
+            Ok(())
+        })
+        .unwrap();
+    let end = press_and_move(&mut h, [-250., -50.], vec2(5., 48.));
+    release(&mut h, end, Modifiers::SHIFT);
+    assert!(near(corner(&h, 1), [-304., 0.]), "{:?}", corner(&h, 1));
+
+    // Across, and with Ctrl exactly as far as the pointer went.
+    let end = press_and_move(&mut h, [-250., 50.], vec2(-61., 9.));
+    release(&mut h, end, Modifiers::SHIFT | Modifiers::COMMAND);
+    assert!(near(corner(&h, 1), [-426., 0.]), "{:?}", corner(&h, 1));
+}
+
+#[test]
 fn an_edit_during_a_drag_survives_and_the_drag_applies_on_top() {
     let mut h = harness();
     let end = press_and_move(&mut h, [-250., -50.], vec2(-60., -100.));
@@ -1052,4 +1106,73 @@ fn drawing_with_the_pen_is_one_undo_step() {
     h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
     h.run();
     assert_eq!(lock(&h.state().board).doc.items.len(), count);
+}
+
+#[test]
+fn r_again_draws_circles_until_it_is_pressed_again() {
+    let (board, dir) = board();
+    let count = board.doc.items.len();
+    let mut h = app(board, &dir.path().join("live.sock"));
+    let tool = |h: &Harness<BoardApp>| h.state().widget.tools.tool();
+    let named = |h: &Harness<BoardApp>, name| h.query_by_label(name).is_some();
+    let r = egui::Key::R;
+    h.key_press(r);
+    h.run();
+    assert_eq!(tool(&h), Tool::Rect);
+    assert!(named(&h, "Rectangle") && !named(&h, "Circle"));
+    // Held down, the key repeats: that is still one press.
+    h.key_down(r);
+    h.run();
+    h.key_down(r);
+    h.run();
+    h.key_up(r);
+    h.run();
+    assert_eq!(tool(&h), Tool::Ellipse);
+    assert!(named(&h, "Circle") && !named(&h, "Rectangle"));
+    assert!(named(&h, "Coral"), "the inks are there for a circle too");
+
+    // Another tool and back: still circles, by key and by button.
+    h.key_press(egui::Key::V);
+    h.run();
+    assert!(named(&h, "Circle"));
+    h.key_press(r);
+    h.run();
+    assert_eq!(tool(&h), Tool::Ellipse);
+    h.get_by_label("Pen").click();
+    h.run();
+    h.get_by_label("Circle").click();
+    h.run();
+    assert_eq!(tool(&h), Tool::Ellipse);
+    h.get_by_label("Circle").hover();
+    h.run_steps(60);
+    assert!(named(&h, "Circle   R"), "the tooltip");
+
+    let from = placed(&h, 200., -300.);
+    h.hover_at(from);
+    h.run();
+    mouse(&h, from, true);
+    h.hover_at(from + vec2(60., 40.));
+    h.run();
+    // During the drag the key waits.
+    h.key_press(r);
+    h.run();
+    mouse(&h, from + vec2(60., 40.), false);
+    h.run();
+    {
+        let board = lock(&h.state().board);
+        assert_eq!(board.doc.items.len(), count + 1);
+        let circle = board.doc.items.last().unwrap();
+        let Shape::Stroke { points, .. } = &circle.shape else {
+            panic!("{circle:?}")
+        };
+        assert_eq!(points, &refdesk_core::ellipse([200., -300., 120., 80.]));
+    }
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::Z);
+    h.run();
+    assert_eq!(lock(&h.state().board).doc.items.len(), count);
+
+    h.get_by_label("Circle").click();
+    h.run();
+    assert_eq!(tool(&h), Tool::Rect);
+    assert!(named(&h, "Rectangle"));
 }

@@ -60,13 +60,25 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
     ctx.input(|i| {
         let (command, shift, alt) = (i.modifiers.command, i.modifiers.shift, i.modifiers.alt);
         let plain = !command && !alt;
+        // It changes the shape each time, so a key held down counts once.
+        let rect = i.events.iter().any(|event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: Key::R,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        });
         [
             (Command::Escape, i.key_pressed(Key::Escape)),
             (Command::Tool(Tool::Select), plain && i.key_pressed(Key::V)),
             (Command::Tool(Tool::Hand), plain && i.key_pressed(Key::H)),
             (Command::Tool(Tool::Pen), plain && i.key_pressed(Key::P)),
             (Command::Tool(Tool::Arrow), plain && i.key_pressed(Key::A)),
-            (Command::Tool(Tool::Rect), plain && i.key_pressed(Key::R)),
+            (Command::Tool(Tool::Rect), plain && rect),
             (Command::Tool(Tool::Eraser), plain && i.key_pressed(Key::E)),
             (Command::Tool(Tool::Note), plain && i.key_pressed(Key::N)),
             (Command::Tool(Tool::Picker), plain && i.key_pressed(Key::I)),

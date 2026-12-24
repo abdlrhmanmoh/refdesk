@@ -252,6 +252,11 @@ impl Pen<'_> {
                 self.line(&[[9., 5.], [19., 5.], [19., 15.]]);
             }
             Tool::Rect => self.frame(4., 5., 16., 14.),
+            Tool::Ellipse => {
+                let stroke = Stroke::new(1.8 * SCALE, self.ink);
+                self.painter
+                    .circle_stroke(self.at([12., 12.]), 8. * SCALE, stroke);
+            }
             Tool::Note => {
                 self.line(&[
                     [4., 4.],

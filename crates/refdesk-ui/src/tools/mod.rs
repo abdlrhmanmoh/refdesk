@@ -26,6 +26,8 @@ pub enum Tool {
     Pen,
     Arrow,
     Rect,
+    /// The other shape of the rectangle tool: see [`ToolState::choose`].
+    Ellipse,
     Eraser,
     Note,
     Picker,
@@ -37,7 +39,7 @@ impl Tool {
         match self {
             Tool::Select => Box::new(select::Select::default()),
             Tool::Hand => Box::new(pan::Pan::default()),
-            Tool::Pen | Tool::Arrow | Tool::Rect => Box::new(draw::Draw::default()),
+            Tool::Pen | Tool::Arrow | Tool::Rect | Tool::Ellipse => Box::new(draw::Draw::default()),
             Tool::Eraser => Box::new(erase::Eraser::default()),
             Tool::Note => Box::new(note::Note::default()),
             Tool::Picker => Box::new(pick::Picker),
@@ -164,6 +166,8 @@ pub struct ToolState {
     handler: Box<dyn Handler>,
     pan: pan::Pan,
     held: Option<Held>,
+    /// What the rectangle tool draws, also while another tool is in use.
+    rect_or_ellipse: Tool,
     /// The drawing tool to go back to once a color is picked.
     after_pick: Tool,
 }
@@ -177,6 +181,7 @@ impl Default for ToolState {
             handler: Tool::default().handler(),
             pan: pan::Pan::default(),
             held: None,
+            rect_or_ellipse: Tool::Rect,
             after_pick: Tool::Pen,
         }
     }
@@ -187,12 +192,36 @@ impl ToolState {
         self.tool
     }
 
+    /// `Rect` or `Ellipse`, whichever the rectangle tool draws.
+    pub fn rect_or_ellipse(&self) -> Tool {
+        self.rect_or_ellipse
+    }
+
+    /// Take a tool by its key or button. The rectangle's, once more while it is
+    /// in use, changes between rectangles and ellipses.
+    pub(crate) fn choose(&mut self, tool: Tool) {
+        if tool == Tool::Rect {
+            if self.tool == self.rect_or_ellipse {
+                self.rect_or_ellipse = match self.tool {
+                    Tool::Rect => Tool::Ellipse,
+                    _ => Tool::Rect,
+                };
+            }
+            self.set_tool(self.rect_or_ellipse);
+        } else {
+            self.set_tool(tool);
+        }
+    }
+
     pub fn set_tool(&mut self, tool: Tool) {
+        if matches!(tool, Tool::Rect | Tool::Ellipse) {
+            self.rect_or_ellipse = tool;
+        }
         if tool != self.tool {
             if tool == Tool::Picker {
                 // As in GTK: only these are worth going back to.
                 self.after_pick = match self.tool {
-                    Tool::Arrow | Tool::Rect | Tool::Note => self.tool,
+                    Tool::Arrow | Tool::Rect | Tool::Ellipse | Tool::Note => self.tool,
                     _ => Tool::Pen,
                 };
             }
