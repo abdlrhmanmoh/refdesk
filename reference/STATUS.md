@@ -42,7 +42,8 @@ Next, in this order:
    "Board saved" and, after an AI's edit, that it can be undone; the words "Missing image" on a lost picture.
 3. **Downloads** (DEVELOPMENT.md): `packaging/local.sh` builds all five on the owner's computer, and the Downloads workflow
    on GitHub. They pass on clean Ubuntu 24.04, Debian 13, Fedora and openSUSE Tumbleweed, and both Windows ones on
-   GitHub's Windows, with saving and live MCP. Left: try them by hand on a Windows computer, decide where people
+   GitHub's Windows, with saving and live MCP. The owner installed and opened both
+   on a Windows laptop (24 Dec). Left: an AI app on Windows by hand, whether a console window shows, decide where people
    download them (the repository is private), and publish.
 4. The owner has tried dragging, dropping and pasting on Umbriel with native Wayland, and they work. The 24 Dec review
    tried notes and Find on XWayland and they worked. On Windows and macOS nothing desktop-facing has been checked yet.
