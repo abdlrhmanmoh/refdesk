@@ -137,13 +137,11 @@ fn the_menus_have_names() {
 #[test]
 fn the_dialogs_have_names() {
     let mut w = Window::new();
-    for (help, name) in [(Help::Shortcuts, "Keyboard shortcuts")] {
-        w.h.state_mut().help = Some(help);
-        w.h.run();
-        w.check(name);
-        assert!(w.has(Role::Dialog, name));
-        w.click("Close");
-    }
+    w.h.state_mut().help = Some(Help::Shortcuts);
+    w.h.run();
+    w.check("shortcuts");
+    assert!(w.has(Role::Dialog, "Keyboard shortcuts"));
+    w.click("Close");
     w.click("Find");
     w.check("find");
     assert!(w.has(Role::Dialog, "Find"));
