@@ -1,6 +1,7 @@
 #!/bin/sh
+# Build Refdesk from this source and install it for your user, on Linux.
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo build --release --locked
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -21,7 +22,4 @@ if command -v xdg-mime >/dev/null; then xdg-mime default io.refdesk.Refdesk.desk
 # Only install this optional rule when the user has no existing magic file.
 if [ "${1:-}" = "--generic-mime" ] && [ ! -e "$HOME/.magic" ] && [ ! -L "$HOME/.magic" ] && [ ! -e "$HOME/.magic.mgc" ]; then
     ( set -C; cp -n assets/refdesk.magic "$HOME/.magic" )
-fi
-if [ "${1:-}" = "--pi" ]; then
-    pi mcp add refdesk --description "See and edit the live Refdesk reference board: arrange images, sketch, annotate and undo. Start Refdesk first." -- "$bin" mcp
 fi

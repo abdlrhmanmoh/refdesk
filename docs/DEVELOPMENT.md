@@ -53,9 +53,8 @@ Untested. `cargo build --release --locked` is the expected way; the [manual CI j
 ## Install from source on Linux
 
 ```sh
-./install.sh                  # binary, desktop launcher and file association, user level
-./install.sh --generic-mime   # optional libmagic rule for generic XDG desktops (only if ~/.magic is absent)
-./install.sh --pi             # same as install.sh + register the stdio server with Pi
+packaging/install.sh                  # binary, desktop launcher and file association, user level
+packaging/install.sh --generic-mime   # optional libmagic rule for generic XDG desktops (only if ~/.magic is absent)
 ```
 
 The installer puts the binary in `~/.local/bin`, over an older Refdesk installed the same way. If `refdesk` is not on your PATH, use `~/.local/bin/refdesk` in the examples below.
@@ -165,7 +164,7 @@ The server opens the board, or creates a missing `.refdesk` file, and keeps sele
 
 ## Connect an AI assistant
 
-For Pi, install with `./install.sh --pi`, run `/reload` in Pi and keep the Refdesk window open. To disconnect, `pi mcp remove refdesk` then `/reload`. For another client, use an absolute path:
+See [AI.md](AI.md) for the usual apps. For another client, use an absolute path:
 
 ```json
 {"mcpServers":{"refdesk":{"command":"/home/YOU/.local/bin/refdesk","args":["mcp"]}}}

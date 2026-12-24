@@ -4,9 +4,9 @@ These are proposed milestones, not release dates. A checked box means the work
 is in the repository; it does not mean a download has been published.
 
 Work is ordered by what protects users first: trust in their files, then the
-desktop basics, then new artist features.
+desktop basics, then new features.
 
-## 0.4 — Getting Refdesk onto artists’ desktops
+## 0.4 — Getting Refdesk onto people’s desktops
 
 ### Before wider AI use
 
@@ -67,7 +67,7 @@ each set as a picture.
 - [ ] Let an AI write, test and install an action over MCP, with the person's
   approval before it is installed.
 
-## 0.5 — Artist workflow
+## 0.5 — Workflow
 
 - [ ] Adjustable transparency, borderless mode and click-through with a reliable
   way to get control of the window back.

@@ -19,7 +19,7 @@ import linux
 NAME = "refdesk"
 MAINTAINER = "abdlrhmanmoh <68543007+abdlrhmanmoh@users.noreply.github.com>"
 URL = "https://github.com/abdlrhmanmoh/refdesk"
-SUMMARY = "Reference board and sketch canvas for artists"
+SUMMARY = "Reference board and sketch canvas"
 DESCRIPTION = """\
 Collect pictures, sketches and notes on one large board. Works offline, keeps
 the original files in one project file, and needs no account. AI assistants can

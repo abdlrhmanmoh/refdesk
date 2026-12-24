@@ -1,6 +1,6 @@
 # <img src="assets/io.refdesk.Refdesk.svg" width="38" alt=""> Refdesk
 
-A reference board for artists. Collect images, arrange them, sketch and write over them, and keep it all in one file. Works offline, no account.
+A reference board. Collect images and PDFs, arrange them, sketch and write over them, and keep it all in one file. Works offline, no account.
 
 ![A camera photo beside a sketch of it, with a deeper grip drawn in orange, an arrow and a note](docs/images/board.png)
 
@@ -22,11 +22,10 @@ Refdesk isn't signed yet, so Windows may warn you: **More info → Run anyway**.
 - **Images:** drag them in or paste them. The originals are never changed; crops and turns can always be undone.
 - **PDFs:** each page becomes a picture. For a long one you choose the pages.
 - **Sketches and notes** right on the board, with checkboxes and links.
-- **Slideshow** with a timer, to practise drawing from your references.
+- **Slideshow** with a timer, for drawing practice.
 - **Light, dark and popular color sets** (Nord, Dracula, Catppuccin…), and controls in the size you need.
 - **One `.refdesk` file** with everything in it, saved as you work.
 - **Opens PureRef boards** (`.pur`), without their drawings.
-- **Light, dark and other colors**, and controls as large as you need them, under **Settings…**.
 
 ## Shortcuts
 
@@ -58,7 +57,7 @@ Off by default. Switched on, an AI app on your computer (Claude Code, Codex, Ope
 
 Press **/** or right-click to write to it. **Undo AI** takes back its last change. Refdesk asks before an AI reads files outside the board's folder. Whatever an AI sees goes to the company that runs it.
 
-For Claude Desktop and others, see [connecting by hand](docs/AI.md).
+Chat apps that can't run commands, such as Claude Desktop, can't set themselves up. [Add Refdesk to them by hand](docs/AI.md).
 
 ## Not yet
 

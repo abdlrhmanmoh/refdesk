@@ -1,4 +1,4 @@
-Refdesk - a reference board for artists
+Refdesk - a reference board
 
 Portable version: extract the whole ZIP and run bin\refdesk.exe.
 Boards and settings are in %LOCALAPPDATA%\refdesk.

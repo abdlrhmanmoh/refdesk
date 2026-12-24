@@ -701,7 +701,7 @@ mod tests {
         }
         assert_eq!(
             lock(&w.h.state().board).root,
-            other.path().canonicalize().unwrap()
+            refdesk_engine::platform::canonical(other.path()).unwrap()
         );
 
         let mut w = Window::started();

@@ -14,7 +14,7 @@ Refdesk speaks MCP (Model Context Protocol). An AI app starts `refdesk mcp`, whi
 | --- | --- |
 | Windows installer | `C:\Users\YOU\AppData\Local\Programs\Refdesk\bin\refdesk.exe` |
 | `.deb` or `.rpm` | `/usr/bin/refdesk` |
-| `install.sh` | `/home/YOU/.local/bin/refdesk` |
+| `packaging/install.sh` | `/home/YOU/.local/bin/refdesk` |
 | Portable ZIP or AppImage | Wherever you keep it. Connect again if you move it. |
 
 Replace `YOU` with your username, and use your path below.
