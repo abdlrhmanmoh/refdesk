@@ -359,7 +359,8 @@ impl BoardApp {
             has_extension(p, "refdesk") || has_extension(p, "pur") || p.ends_with("board.json")
         };
         if !paths.iter().any(board) {
-            self.add(paths, true);
+            let storage = lock(&self.board).storage.clone();
+            self.add(paths, storage, true);
         } else if let [path] = &paths[..] {
             self.open(path.clone());
         } else {

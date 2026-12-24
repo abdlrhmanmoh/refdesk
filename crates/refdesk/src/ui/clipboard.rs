@@ -6,10 +6,10 @@
 //! paste is compared with what was put there.
 
 use super::jobs::Task;
-use super::{BoardApp, discard_elsewhere, lock};
-use crate::{convert::image_dimensions, host::same_storage};
+use super::{BoardApp, Landing, Leaving, Notice, discard_elsewhere, lock};
+use crate::convert::image_dimensions;
 use anyhow::{Context, Result};
-use egui::ColorImage;
+use egui::{ColorImage, text_selection::LabelSelectionState};
 use image::RgbaImage;
 use refdesk_core::{AssetKind, Assets, Item, Pt, Shape, View, document::Document};
 use refdesk_engine::{archive::Storage, assets, board::Clip};
@@ -23,6 +23,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    thread,
 };
 
 /// The most pixels of a copied picture; a larger one is made smaller. On a
@@ -299,6 +300,11 @@ impl Order {
     }
 }
 
+fn words_selected(ctx: &egui::Context) -> bool {
+    let labels = ctx.plugin_opt::<LabelSelectionState>();
+    labels.is_some_and(|labels| labels.lock().has_selection())
+}
+
 /// What a paste came to.
 enum Pasted {
     /// Our own copy has come back.
@@ -316,8 +322,8 @@ pub(super) struct Clipboard {
     order: Order,
     /// A copy being read on a worker, with its number.
     copying: Option<(u64, Task<Result<(Clip, Storage), String>>)>,
-    /// Pastes asked for while the copy was being read.
-    waiting: usize,
+    /// Pastes asked for while the copy was being read, each with its board.
+    waiting: Vec<Storage>,
     /// The copy on its way to the system clipboard, with its number.
     putting: Option<(u64, Task<Result<Own, String>>)>,
     /// A picked color on its way there.
@@ -331,13 +337,20 @@ struct Pasting {
     storage: Storage,
     /// The middle of the view when it was pasted.
     at: Pt,
+    /// The tool in use then.
+    tool: Tool,
     task: Task<Result<Pasted, String>>,
 }
 
 impl Clipboard {
     /// Whether a copy or pasted picture is still being read.
     pub(super) fn busy(&self) -> bool {
-        self.copying.is_some() || !self.pasting.is_empty()
+        self.copying.is_some() || self.pasting()
+    }
+
+    /// Whether something is on its way to the board.
+    pub(super) fn pasting(&self) -> bool {
+        !self.waiting.is_empty() || !self.pasting.is_empty()
     }
 
     /// Whether something is on its way to other programs.
@@ -354,8 +367,21 @@ impl BoardApp {
         if off {
             return;
         }
+        // A single click on a message selects nothing that can be seen, but egui
+        // would copy all of it.
+        let clicked = ctx.input(|i| {
+            let left = egui::PointerButton::Primary;
+            let more =
+                i.pointer.button_double_clicked(left) || i.pointer.button_triple_clicked(left);
+            i.pointer.primary_clicked() && !more && !i.modifiers.shift
+        });
+        if clicked && let Some(labels) = ctx.plugin_opt::<LabelSelectionState>() {
+            labels.lock().clear_selection();
+        }
         for event in ctx.input(|i| i.events.clone()) {
             match event {
+                // egui copies the words that are selected in a message.
+                egui::Event::Copy if words_selected(ctx) => {}
                 egui::Event::Copy => self.copy_selection(),
                 egui::Event::Paste(text) => {
                     if !self.paste_own(Some(&text)) {
@@ -420,7 +446,7 @@ impl BoardApp {
     fn paste_own(&mut self, text: Option<&str>) -> bool {
         let clipboard = &mut self.clipboard;
         if clipboard.copying.is_some() {
-            clipboard.waiting += 1;
+            clipboard.waiting.push(lock(&self.board).storage.clone());
             return true;
         }
         // While a copy is on its way there, the clipboard is still behind it.
@@ -441,9 +467,11 @@ impl BoardApp {
     /// Paste our items back, or beside them.
     fn paste_clip(&mut self, clip: &Clip) {
         let mut board = lock(&self.board);
-        match board.paste(clip, None) {
-            Ok(_) => self.wake.after_save(&board),
-            Err(e) => self.error = Some(format!("{e:#}")),
+        let pasted = board.paste(clip, None);
+        self.wake.after_save(&board);
+        drop(board);
+        if let Err(e) = pasted {
+            self.paste_failed(format!("{e:#}"));
         }
     }
 
@@ -486,7 +514,13 @@ impl BoardApp {
                 .map(Pasted::Items)
                 .map_err(|e| format!("{e:#}"))
         });
-        self.clipboard.pasting.push(Pasting { storage, at, task });
+        let tool = self.widget.tools.tool();
+        self.clipboard.pasting.push(Pasting {
+            storage,
+            at,
+            tool,
+            task,
+        });
     }
 
     /// Take in what the clipboard workers did.
@@ -496,19 +530,21 @@ impl BoardApp {
         {
             let number = *number;
             self.clipboard.copying = None;
-            let waiting = std::mem::take(&mut self.clipboard.waiting);
             match done {
                 Some(Ok((clip, storage))) => {
                     let clip = Arc::new(clip);
                     self.clipboard.clip = Some(clip.clone());
                     self.clipboard.own = None;
-                    if !self.leaving() {
-                        (0..waiting).for_each(|_| self.paste_clip(&clip));
-                    }
                     self.put_clip(number, clip, storage);
                 }
-                Some(Err(e)) => self.error = Some(e),
-                None => self.error = Some("Copying the selection failed unexpectedly.".into()),
+                failed => {
+                    let unexpected = "Copying the selection failed unexpectedly.".into();
+                    let why = failed.and_then(Result::err).unwrap_or(unexpected);
+                    match std::mem::take(&mut self.clipboard.waiting).is_empty() {
+                        true => self.error = Some(why),
+                        false => self.paste_failed(why),
+                    }
+                }
             }
         }
         if let Some((number, task)) = &self.clipboard.putting
@@ -538,60 +574,92 @@ impl BoardApp {
                 _ => format!("Picked {color}"),
             });
         }
-        let mut n = 0;
-        while n < self.clipboard.pasting.len() {
-            match self.clipboard.pasting[n].task.poll() {
-                None => n += 1,
-                Some(done) => {
-                    let pasting = self.clipboard.pasting.remove(n);
-                    self.finish_paste(pasting, done);
+        if self.clipboard.copying.is_none()
+            && let Some(clip) = self.clipboard.clip.clone()
+        {
+            for storage in std::mem::take(&mut self.clipboard.waiting) {
+                match self.landing(&storage) {
+                    Landing::Now => self.paste_clip(&clip),
+                    Landing::Later => self.clipboard.waiting.push(storage),
+                    Landing::Never => self.pasted_elsewhere(),
                 }
+            }
+        }
+        for pasting in std::mem::take(&mut self.clipboard.pasting) {
+            let landing = self.landing(&pasting.storage);
+            let done = match landing {
+                Landing::Later => None,
+                _ => pasting.task.poll(),
+            };
+            match done {
+                None => self.clipboard.pasting.push(pasting),
+                Some(done) => self.finish_paste(pasting, landing, done),
             }
         }
     }
 
-    /// Put a picture that was read onto the board, or throw it away when the
-    /// board it was meant for is gone.
-    fn finish_paste(&mut self, pasting: Pasting, done: Option<Result<Pasted, String>>) {
-        let pasted = match done {
-            Some(Ok(pasted)) => pasted,
-            Some(Err(e)) => {
-                self.error = Some(e);
-                return;
+    /// Put what was read onto the board.
+    fn finish_paste(
+        &mut self,
+        pasting: Pasting,
+        landing: Landing,
+        done: Option<Result<Pasted, String>>,
+    ) {
+        let unexpected = || Err("Pasting the picture failed unexpectedly.".into());
+        let items = match done.unwrap_or_else(unexpected) {
+            Err(why) => return self.paste_failed(why),
+            // These are still to be read, and only then have to find their board.
+            Ok(Pasted::Files(files)) => {
+                return self.queue(files, pasting.storage, pasting.at, false);
             }
-            None => {
-                self.error = Some("Pasting the picture failed unexpectedly.".into());
-                return;
+            Ok(Pasted::Items(items)) if items.is_empty() => {
+                return self.toast.show("There is no picture to paste");
             }
+            Ok(Pasted::Clip(clip)) if landing == Landing::Now => return self.paste_clip(&clip),
+            Ok(Pasted::Clip(_)) => return self.pasted_elsewhere(),
+            Ok(Pasted::Items(items)) => items,
         };
-        if !same_storage(&lock(&self.board).storage, &pasting.storage)
-            || self.leaving.is_some()
-            || self.may_close
-        {
-            if let Pasted::Items(items) = pasted {
-                discard_elsewhere(pasting.storage, items);
-            }
-            return;
+        if landing != Landing::Now {
+            discard_elsewhere(pasting.storage, items);
+            return self.pasted_elsewhere();
         }
-        let items = match pasted {
-            Pasted::Clip(clip) => {
-                self.paste_clip(&clip);
-                return;
-            }
-            Pasted::Items(items) if items.is_empty() => {
-                self.toast.show("There is no picture to paste");
-                return;
-            }
-            Pasted::Items(items) => items,
-            Pasted::Files(files) => return self.add(files, false),
-        };
         let mut board = lock(&self.board);
-        if let Err(e) = board.add_new(items, Some(pasting.at)) {
-            self.error = Some(format!("{e:#}"));
-        }
+        let added = board.add_new(items, Some(pasting.at));
         self.wake.after_save(&board);
         drop(board);
-        self.widget.tools.set_tool(Tool::Select);
+        if let Err(e) = added {
+            self.paste_failed(format!("{e:#}"));
+        }
+        // Not when the person has gone on to something else.
+        if self.widget.tools.tool() == pasting.tool {
+            self.widget.tools.set_tool(Tool::Select);
+        }
+    }
+
+    fn paste_failed(&mut self, why: String) {
+        self.error = Some(why);
+        // A window that was closing stays, so that this can be read.
+        if matches!(self.leaving, Some(Leaving::Close)) {
+            self.stay();
+        }
+    }
+
+    fn pasted_elsewhere(&mut self) {
+        self.notices.push(Notice::Text(
+            "What you pasted was not added: another board was opened before it was ready.".into(),
+        ));
+    }
+
+    /// Give up what is on its way, which another program may never hand over.
+    pub(super) fn dont_paste(&mut self) {
+        self.clipboard.waiting.clear();
+        for Pasting { storage, task, .. } in self.clipboard.pasting.drain(..) {
+            thread::spawn(move || {
+                if let Some(Ok(Pasted::Items(items))) = task.wait() {
+                    assets::discard(&storage, &items);
+                }
+            });
+        }
     }
 }
 
@@ -923,5 +991,118 @@ mod tests {
         assert!((shape - 1.5).abs() < 0.02, "{shape}");
         assert_eq!(small.get_pixel(small.width() - 1, 0).0, [0; 4]);
         assert_eq!(within(noise.clone(), 300 * 200 * 4).unwrap(), noise);
+    }
+
+    #[test]
+    fn words_selected_in_a_message_are_copied_instead_of_items() {
+        let mut w = Window::new(|_| {});
+        lock(&w.h.state().board).selection = vec![4];
+        let line = "Exported to /pictures/study.png";
+        let notice = super::super::Notice::Text(line.into());
+        w.h.state_mut().notices.push(notice);
+        w.h.run();
+        // Over all of its words.
+        let words = w.h.get_by_label(line).rect();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (from, to) = (words.left_center(), words.right_center());
+        w.h.hover_at(from);
+        w.h.event(button(from, true));
+        w.h.step();
+        w.h.hover_at(to);
+        w.h.step();
+        w.h.event(button(to, false));
+        w.h.step();
+        w.h.event(egui::Event::Copy);
+        w.h.step();
+        let commands = &w.h.output().platform_output.commands;
+        let copied = |c: &egui::OutputCommand| matches!(c, egui::OutputCommand::CopyText(text) if text == line);
+        assert!(commands.iter().any(copied), "{commands:?}");
+        assert!(!w.h.state().clipboard.putting());
+
+        // A click on the board, and it is about the items again.
+        let empty = w.h.state().widget.rect().left_bottom() + egui::vec2(20., -20.);
+        w.h.hover_at(empty);
+        w.h.event(button(empty, true));
+        w.h.event(button(empty, false));
+        w.h.step();
+        assert!(matches!(w.copy(&[4]), Out::Picture(_)));
+    }
+
+    /// Hold the reading of a copy until the sender is dropped.
+    fn hold_copy(w: &mut Window, ids: &[u64]) -> mpsc::Sender<()> {
+        w.start_copy(ids);
+        let app = w.h.state_mut();
+        let (number, copy) = app.clipboard.copying.take().unwrap();
+        let (go, held) = mpsc::channel::<()>();
+        let task = Task::start(&app.wake, move || {
+            let _ = held.recv_timeout(Duration::from_secs(20));
+            copy.wait().unwrap()
+        });
+        app.clipboard.copying = Some((number, task));
+        go
+    }
+
+    #[test]
+    fn items_pasted_before_they_are_read_wait_for_a_drag_to_end() {
+        let mut w = Window::new(|_| {});
+        let go = hold_copy(&mut w, &[4]);
+        w.h.event(egui::Event::Paste("x".into()));
+        w.h.step();
+        // A press on the first note; the drag is to move that and nothing else.
+        let at = w.h.state().widget.rect().center() + egui::vec2(-125., -25.);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        w.h.hover_at(at);
+        w.h.event(button(at, true));
+        w.h.step();
+        drop(go);
+        for _ in 0..50 {
+            w.h.step();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(w.items().len(), 5);
+        let to = at + egui::vec2(-60., -90.);
+        w.h.hover_at(to);
+        w.h.event(button(to, false));
+        w.h.step();
+        w.until("the paste", |app| !app.clipboard.busy());
+        let items = w.items();
+        assert_eq!(items.len(), 6);
+        assert_ne!(items[0].bounds[1], -100., "the note has moved");
+    }
+
+    #[test]
+    fn items_pasted_before_they_are_read_go_to_the_board_they_were_pasted_on() {
+        let mut w = Window::new(|_| {});
+        let go = hold_copy(&mut w, &[4]);
+        w.h.event(egui::Event::Paste("x".into()));
+        w.h.step();
+        let other = tempfile::tempdir().unwrap();
+        let other = other.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        w.h.state_mut().open(other);
+        w.until("the other board", |app| {
+            lock(&app.board).doc.items.is_empty()
+        });
+        // This one is meant for the board that is there now.
+        w.h.event(egui::Event::Paste("x".into()));
+        w.h.step();
+        drop(go);
+        w.until("the paste", |app| !app.clipboard.busy());
+        w.h.step();
+        assert_eq!(w.items().len(), 1);
+        assert!(
+            w.h.query_by_label_contains("What you pasted was not added")
+                .is_some()
+        );
     }
 }

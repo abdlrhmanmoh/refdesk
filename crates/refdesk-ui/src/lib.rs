@@ -123,6 +123,8 @@ pub struct BoardWidget {
     /// Set by the shell while the controls are hidden: no grid, outlines or
     /// handles then, for a clean look at the board.
     pub hidden: bool,
+    /// The board among egui's widgets, once it has been drawn.
+    id: Option<egui::Id>,
     /// Set by the shell to show this item alone, only to be looked at: the
     /// pointer does nothing then.
     pub solo: Option<u64>,
@@ -171,6 +173,7 @@ impl BoardWidget {
             grid: false,
             gray: false,
             hidden: false,
+            id: None,
             solo: None,
             button: egui::PointerButton::Primary,
             area: Area {
@@ -295,6 +298,18 @@ impl BoardWidget {
     /// Whether a note is being typed, so that keys are not shortcuts.
     pub fn editing(&self) -> bool {
         self.editor.is_some()
+    }
+
+    /// Whether no other control has the keyboard.
+    pub fn has_keys(&self, ctx: &egui::Context) -> bool {
+        let focused = ctx.memory(|m| m.focused());
+        focused.is_none() || focused == self.id
+    }
+
+    /// Whether Space is held to move the view, and not to type or to press a
+    /// button.
+    fn space(&self, ctx: &egui::Context) -> bool {
+        !self.editing() && self.has_keys(ctx) && ctx.input(|i| i.key_down(egui::Key::Space))
     }
 
     /// Do what of a command is the widget's, and return it if it is the
@@ -468,14 +483,8 @@ impl BoardWidget {
     /// The pointer's presses, moves and releases of this frame, in order, so
     /// that nothing is lost when several arrive at once.
     fn gestures(&mut self, ui: &egui::Ui, source: &mut dyn BoardSource, response: &egui::Response) {
-        let (events, modifiers, space) = ui.input(|i| {
-            let space = i.key_down(egui::Key::Space);
-            (i.events.clone(), i.modifiers, space)
-        });
-        // Not while the space bar is typing into a field.
-        let space = space
-            && !self.editing()
-            && ui.memory(|m| m.focused().is_none_or(|id| id == response.id));
+        let (events, modifiers) = ui.input(|i| (i.events.clone(), i.modifiers));
+        let space = self.space(ui.ctx());
         let area = self.area;
         let pointer =
             |source: &dyn BoardSource, pos: egui::Pos2, m: egui::Modifiers, pan| Pointer {
@@ -621,6 +630,7 @@ impl BoardWidget {
             ));
         }
         let response = ui.allocate_response(rect.size(), egui::Sense::click_and_drag());
+        self.id = Some(response.id);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "Board"));
 
         // As in GTK, the wheel does not zoom while a note is typed.
@@ -671,7 +681,7 @@ impl BoardWidget {
         if let Some(canvas) = lock(&self.canvas).as_mut() {
             canvas.set_items(source.items());
         }
-        let space = !self.editing() && ui.input(|i| i.key_down(egui::Key::Space));
+        let space = self.space(&ctx);
         let modifiers = ui.input(|i| i.modifiers);
         let hover = response.hover_pos().filter(|_| self.solo.is_none());
         let hover = hover.map(|pos| Pointer {

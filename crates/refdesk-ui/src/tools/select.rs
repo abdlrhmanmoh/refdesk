@@ -17,9 +17,9 @@ const SLOP: f64 = 3.;
 pub(super) struct Select {
     gesture: Option<Gesture>,
     resize: Resize,
-    /// The last press on an image: its id and the selection before that click,
-    /// which a double-click goes back to.
-    clicked: Option<(u64, Vec<u64>)>,
+    /// The item under each of the last two presses and the selection before it,
+    /// the latest last. A double-click goes back to before the first of them.
+    pressed: [Option<(u64, Vec<u64>)>; 2],
 }
 
 enum Gesture {
@@ -150,12 +150,15 @@ impl Select {
 
 impl Handler for Select {
     fn press(&mut self, cx: &Cx, p: Pointer) -> Vec<Effect> {
+        let hit = hit(cx, p.world);
+        self.pressed.swap(0, 1);
+        self.pressed[1] = hit.map(|id| (id, cx.source.selection().to_vec()));
         if self.resize.grabs(cx, p) {
             self.gesture = Some(Gesture::Resize);
             return self.resize.press(cx, p);
         }
         let selection = cx.source.selection();
-        let Some(id) = hit(cx, p.world) else {
+        let Some(id) = hit else {
             let base = if p.shift { selection.to_vec() } else { vec![] };
             self.gesture = Some(Gesture::Marquee {
                 from: p.world,
@@ -174,16 +177,6 @@ impl Handler for Select {
                 part,
             });
             return vec![];
-        }
-        // What a double-click on an image goes back to.
-        if self.clicked.is_none()
-            && cx
-                .source
-                .items()
-                .iter()
-                .any(|i| i.id == id && matches!(i.shape, Shape::Image(_)))
-        {
-            self.clicked = Some((id, selection.to_vec()));
         }
         self.take(cx, p, id)
     }
@@ -311,10 +304,9 @@ impl Handler for Select {
         }
         match hit {
             Some(id) if picture => {
-                let prior = self
-                    .clicked
+                let prior = self.pressed[0]
                     .take()
-                    .filter(|(clicked, _)| *clicked == id)
+                    .filter(|(pressed, _)| *pressed == id)
                     .map(|(_, selection)| selection);
                 vec![Effect::Visit(id, prior), Effect::ViewSettled]
             }
