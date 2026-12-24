@@ -3,7 +3,7 @@
 //! what the board menu has too.
 
 use super::icons::{Icon, IconButton, swatch};
-use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin};
+use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin, slideshow};
 use crate::company::{items, whom};
 use egui::accesskit::{HasPopup, Role};
 use egui::{Align, Color32, Layout, RichText, Ui};
@@ -59,6 +59,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Previous / next image", "Page Up / Page Down"),
     ("Return to previous view", "Alt Left"),
     ("Find, save views and sets", "Ctrl F"),
+    (
+        "Slideshow: pause / previous / next / end",
+        "Space / Left / Right / Esc",
+    ),
     ("Finish note", "Ctrl Enter or click out"),
     ("Hide controls / cancel", "Tab / Esc"),
     ("This list", "?"),
@@ -77,6 +81,7 @@ enum Press {
     Command(Command),
     UndoAi,
     Find,
+    Slideshow,
     Help,
     OnTop,
     Assistants,
@@ -271,6 +276,9 @@ impl BoardApp {
                 entry(ui, ai, "Undo the AI's last change", "", Press::UndoAi);
             }
             entry(ui, true, "Find…", "Ctrl F", Press::Find);
+            if slideshow::possible(&lock(&self.board)) {
+                entry(ui, true, "Slideshow…", "", Press::Slideshow);
+            }
             ui.separator();
             // Read once each time the menu opens, as the desktop can change it.
             let state = *self
@@ -323,6 +331,7 @@ impl BoardApp {
                 }
             }
             Some(Press::Find) => self.find(),
+            Some(Press::Slideshow) => self.ask_slideshow(),
             Some(Press::Help) => self.help = Some(Help::Shortcuts),
             Some(Press::Assistants) => self.help = Some(Help::Assistants),
             Some(Press::Settings) => self.help = Some(Help::Settings),

@@ -119,6 +119,9 @@ pub struct BoardWidget {
     /// Set by the shell while the controls are hidden: no grid, outlines or
     /// handles then, for a clean look at the board.
     pub hidden: bool,
+    /// Set by the shell to show this item alone, only to be looked at: the
+    /// pointer does nothing then.
+    pub solo: Option<u64>,
     /// The button that started the gesture under way.
     button: egui::PointerButton,
     /// Where the board was drawn last.
@@ -165,6 +168,7 @@ impl BoardWidget {
             grid: false,
             gray: false,
             hidden: false,
+            solo: None,
             button: egui::PointerButton::Primary,
             rect: egui::Rect::ZERO,
             marks: Vec::new(),
@@ -594,6 +598,7 @@ impl BoardWidget {
         // As in GTK, the wheel does not zoom while a note is typed.
         if let Some(pos) = response.hover_pos()
             && !self.editing()
+            && self.solo.is_none()
         {
             let local = [f64::from(pos.x - rect.min.x), f64::from(pos.y - rect.min.y)];
             let factor = ui.input(|i| {
@@ -611,7 +616,9 @@ impl BoardWidget {
 
         self.click_out(&ctx, source);
         self.input(source, Input::Check);
-        self.gestures(ui, source, &response);
+        if self.solo.is_none() {
+            self.gestures(ui, source, &response);
+        }
         if let Some(editor) = &mut self.editor {
             editor.follow(source.items());
             match editor.input(ui, source, rect) {
@@ -631,7 +638,8 @@ impl BoardWidget {
         }
         let space = !self.editing() && ui.input(|i| i.key_down(egui::Key::Space));
         let modifiers = ui.input(|i| i.modifiers);
-        let hover = response.hover_pos().map(|pos| {
+        let hover = response.hover_pos().filter(|_| self.solo.is_none());
+        let hover = hover.map(|pos| {
             let screen = [f64::from(pos.x - rect.min.x), f64::from(pos.y - rect.min.y)];
             Pointer {
                 screen,
@@ -642,7 +650,7 @@ impl BoardWidget {
             }
         });
         let preview = self.tools.preview(source, size, space, hover);
-        if self.busy() || response.hovered() {
+        if self.busy() || response.hovered() && self.solo.is_none() {
             ctx.set_cursor_icon(preview.cursor);
         }
         self.link = preview.link.filter(|_| !self.busy());
@@ -657,14 +665,17 @@ impl BoardWidget {
             paint.background = source.background();
             paint.grid = self.grid && !self.hidden;
             paint.gray = self.gray;
-            paint.solo = (!preview.removed.is_empty()).then(|| {
-                source
-                    .items()
-                    .iter()
-                    .filter(|i| !preview.removed.contains(&i.id))
-                    .map(|i| i.id)
-                    .collect()
-            });
+            paint.solo = match self.solo {
+                Some(id) => Some(HashSet::from([id])),
+                None => (!preview.removed.is_empty()).then(|| {
+                    source
+                        .items()
+                        .iter()
+                        .filter(|i| !preview.removed.contains(&i.id))
+                        .map(|i| i.id)
+                        .collect()
+                }),
+            };
             paint.skip = self.editor.as_ref().map(NoteEditor::id);
             paint.moved = preview.moved;
             paint.crop = preview.crop;
