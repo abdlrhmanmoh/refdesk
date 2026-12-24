@@ -74,13 +74,13 @@ You don't need one to use Refdesk. But if you already use an AI app that works o
 - “Draw the line of action over this figure in orange.”
 - “Sketch this camera with a deeper grip, to the right of the photo.”
 - “Arrange the pictures I selected in tidy rows.”
-- “Work with me live on the board.” After that, write to it in the field at the bottom of Refdesk.
+- “Work with me live on the board.” After that, write to it right from Refdesk: point at a spot and press **/**, or right-click and choose **Ask AI**. It knows what you selected and where “here” is.
 
 **You stay in charge:**
 
 - **Undo AI** takes back what the AI did last. Your own **Ctrl+Z** never touches its work.
 - It can use pictures from the folder your board is in. For any other file, Refdesk asks you first.
-- To keep every AI out, click the AI button at the bottom and untick **Let AIs see and change this board**. Closing Refdesk does the same.
+- To keep every AI out, open **AI assistants…** in the menu with the board's name and untick **Let AIs see and change this board**. Closing Refdesk does the same.
 - What an AI looks at on your board goes to the company behind it, like anything else you show it. Only connect one you trust.
 
 An AI that you use on a website can't reach your computer, so it can't join. For Claude Desktop, [connect it by hand](docs/AI.md).

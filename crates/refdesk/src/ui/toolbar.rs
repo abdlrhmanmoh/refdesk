@@ -54,7 +54,7 @@ const SHORTCUTS: [(&str, &str); 23] = [
     ("Return to previous view", "Alt Left"),
     ("Find, save views and sets", "Ctrl F"),
     ("Finish note", "Ctrl Enter or click out"),
-    ("Message to the AI", "/"),
+    ("Write to the AI, here", "/"),
     ("Hide controls / cancel", "Tab / Esc"),
     ("This list", "?"),
 ];
@@ -360,20 +360,16 @@ impl BoardApp {
             }
             self.messages(ui);
             ui.spacing_mut().interact_size.y = 28.;
-            let wide = width >= 1000.;
-            // Too narrow for the inks beside the buttons: they take the place
-            // of the message.
-            let inks_above = width < 620. && self.palette_shown();
+            // Too narrow for the inks beside the buttons.
+            let inks_above = width < 660. && self.palette_shown();
             if inks_above {
                 ui.horizontal(|ui| self.palette(ui));
-            } else if !wide {
-                ui.horizontal(|ui| self.ask_ai(ui));
             }
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     self.view_buttons(ui, &mut press);
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        self.status(ui, wide, !inks_above);
+                        self.status(ui, width, !inks_above);
                     });
                 });
             });
@@ -450,10 +446,11 @@ impl BoardApp {
         !self.widget.editing() && matches!(tool, Tool::Pen | Tool::Arrow | Tool::Rect | Tool::Note)
     }
 
-    /// The `inks` of a tool that draws, or else what is going on, and the
-    /// message to the AI if there is room to `ask`.
-    fn status(&mut self, ui: &mut Ui, ask: bool, inks: bool) {
+    /// The `inks` of a tool that draws, or else what is going on, and which AI
+    /// is there.
+    fn status(&mut self, ui: &mut Ui, width: f32, inks: bool) {
         let mut find = false;
+        let compact = width < 900.;
         if self.palette_shown() && inks {
             self.palette(ui);
         } else {
@@ -464,8 +461,8 @@ impl BoardApp {
                     .on_hover_text("Loading pictures…");
             }
             let line = self.status_line();
-            // Leaves room for the message field.
-            let room = ui.available_width() - if ask { 500. } else { 0. };
+            // Leaves room for who is there.
+            let room = ui.available_width() - if compact { 40. } else { 270. };
             let text = egui::Label::new(RichText::new(line).size(12.)).truncate();
             ui.scope(|ui| {
                 ui.set_max_width(room.max(0.));
@@ -473,9 +470,9 @@ impl BoardApp {
             });
         }
         self.busy(ui);
-        if ask {
-            ui.separator();
-            self.ask_ai(ui);
+        // The board menu has it too.
+        if width >= 420. {
+            self.who_is_there(ui, compact);
         }
         if find {
             self.find();
@@ -782,10 +779,7 @@ mod tests {
         h.run();
         assert!(!shows(&h, "Tidy selection into rows"));
         // Typed into the message it is a question mark.
-        h.state_mut().ask = "Why".into();
-        let field = super::super::assistants::field();
-        h.ctx.memory_mut(|m| m.request_focus(field));
-        h.run();
+        super::super::tests::write_to_ai(&mut h);
         h.key_press_modifiers(Modifiers::SHIFT, Key::Questionmark);
         h.run();
         assert!(!shows(&h, "Tidy selection into rows"));

@@ -80,14 +80,41 @@ impl BoardApp {
         };
         let mut action = None;
         let mut crop = false;
+        let mut command = None;
+        let mut ask = false;
+        let can_ask = self.can_ask();
         let shown = egui::Area::new(egui::Id::unique("item_menu"))
             .fixed_pos(at)
             .order(egui::Order::Foreground)
             .role(egui::accesskit::Role::Menu)
-            .accessible_name("Edit the selection")
+            .accessible_name(if any {
+                "Edit the selection"
+            } else {
+                "The board"
+            })
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_min_width(200.);
+                    if can_ask {
+                        let about = match any {
+                            true => "Ask AI about this…",
+                            false => "Ask AI here…",
+                        };
+                        ask = entry(ui, about, "/");
+                        ui.separator();
+                    }
+                    if !any {
+                        for (what, name, keys) in [
+                            (Command::AddImages, "Add images…", "Ctrl O"),
+                            (Command::SelectAll, "Select all", "Ctrl A"),
+                            (Command::Fit, "See everything", "F"),
+                        ] {
+                            if entry(ui, name, keys) {
+                                command = Some(what);
+                            }
+                        }
+                        return;
+                    }
                     let strip = [
                         (arrange::How::Left, "L", "Align left"),
                         (arrange::How::CenterX, "C", "Align centres"),
@@ -166,6 +193,17 @@ impl BoardApp {
             self.menu.at = None;
             self.act(action);
         }
+        if ask {
+            self.menu.at = None;
+            let here = self.board_point(at);
+            self.ask_at(at, Some(here));
+            ctx.request_repaint();
+        }
+        if let Some(command) = command {
+            self.menu.at = None;
+            self.command(command);
+            ctx.request_repaint();
+        }
         if crop {
             self.menu.at = None;
             self.command(Command::Crop);
@@ -175,15 +213,11 @@ impl BoardApp {
     }
 
     /// Open the menu where the right click landed, taking the item under it
-    /// alone unless it is already selected.
+    /// alone unless it is already selected. With nothing selected it is about
+    /// the board.
     fn open_menu(&mut self, at: Pos2) {
-        let rect = self.widget.rect();
-        let size = [f64::from(rect.width()), f64::from(rect.height())];
+        let world = self.board_point(at);
         let mut board = lock(&self.board);
-        let world = board.doc.view.world(
-            [f64::from(at.x - rect.min.x), f64::from(at.y - rect.min.y)],
-            size,
-        );
         let under = board
             .doc
             .items
@@ -194,9 +228,6 @@ impl BoardApp {
             if !board.selection.contains(&id) {
                 board.selection = vec![id];
             }
-        }
-        if board.selection.is_empty() {
-            return;
         }
         drop(board);
         self.widget.tools.set_tool(Tool::Select);

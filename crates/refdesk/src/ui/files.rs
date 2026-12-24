@@ -1178,8 +1178,7 @@ mod tests {
         assert_eq!(*lock(&asked), expected);
 
         // Not while a message is typed.
-        h.get_by_role(egui::accesskit::Role::TextInput).focus();
-        h.run();
+        super::super::tests::write_to_ai(&mut h);
         h.key_press_modifiers(Modifiers::COMMAND, Key::I);
         h.run();
         assert_eq!(lock(&asked).len(), 5);

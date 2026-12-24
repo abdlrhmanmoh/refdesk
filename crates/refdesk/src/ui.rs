@@ -56,6 +56,7 @@ mod toolbar;
 pub use files::{remember, startup};
 
 use actions::Action;
+use assistants::Ask;
 use clipboard::Clipboard;
 use comments::Comments;
 use eyedropper::Eyedropper;
@@ -133,8 +134,7 @@ pub struct BoardApp {
     /// What the AIs may read, and what they ask to.
     gate: Arc<Gate>,
     asking: Asking,
-    /// What is typed for the AI and not yet sent.
-    ask: String,
+    ask: Ask,
     comments: Comments,
     /// What was copied last to connect an AI.
     copied: Option<&'static str>,
@@ -360,7 +360,7 @@ impl BoardApp {
             desk,
             gate,
             asking: Asking::default(),
-            ask: String::new(),
+            ask: Ask::default(),
             comments: Comments::default(),
             copied: None,
             widget: BoardWidget::new(),
@@ -1062,6 +1062,7 @@ impl eframe::App for BoardApp {
         let typing = self.widget.editing()
             || self.navigator.is_some()
             || self.help.is_some()
+            || self.ask.is_open()
             || in_field(ui, true);
         if !typing
             && !self.leaving()
@@ -1141,6 +1142,7 @@ impl eframe::App for BoardApp {
             || self.leaving.is_some()
             || self.widget.tools.tool() == Tool::Crop;
         self.comments(ui.ctx(), quiet);
+        self.ask_box(ui.ctx());
         self.navigator_dialog(ui.ctx());
         self.help_dialog(ui.ctx());
         self.check_on_top(ui.ctx(), frame);

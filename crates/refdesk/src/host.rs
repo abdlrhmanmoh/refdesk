@@ -19,7 +19,7 @@ use crate::company::{self, Company, News, PAUSED};
 use crate::gate::{Allowed, Gate, LEAVING};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use refdesk_core::{BG, Extra, Item, Rect, Shape, View, bounds, document::Comment};
+use refdesk_core::{BG, Extra, Item, Pt, Rect, Shape, View, bounds, document::Comment};
 use refdesk_engine::{
     archive::Storage,
     assets,
@@ -460,10 +460,16 @@ const NEWER: usize = 20;
 const MESSAGES: usize = 10;
 const AGENTS: usize = 32;
 
+struct Message {
+    text: String,
+    /// The spot on the board they wrote it at, which is what "here" means.
+    at: Option<Pt>,
+}
+
 /// What the person asked and no AI has had yet.
 #[derive(Default)]
 struct Call {
-    messages: Vec<String>,
+    messages: Vec<Message>,
     /// Their new comments and replies: comment id and place in its thread.
     comments: Vec<(u64, usize)>,
 }
@@ -556,11 +562,14 @@ impl Desk {
     }
 
     /// The person asks for an AI. An empty text means: look at what I did.
-    pub fn ask(&self, board: &Board, text: &str) {
+    pub fn ask(&self, board: &Board, text: &str, at: Option<Pt>) {
         let mut state = lock(&self.0);
         state.notice(board);
         state.pending.append(&mut Call {
-            messages: vec![text.trim().to_owned()],
+            messages: vec![Message {
+                text: text.trim().to_owned(),
+                at,
+            }],
             comments: Vec::new(),
         });
         state.dispatch();
@@ -786,7 +795,10 @@ impl State {
     fn asked(&self, call: &Call) -> Map<String, Value> {
         let mut news = Map::new();
         if !call.messages.is_empty() {
-            let words = call.messages.iter().map(String::as_str);
+            if let Some([x, y]) = call.messages.iter().rev().find_map(|m| m.at) {
+                news.insert("here".into(), json!([x.round(), y.round()]));
+            }
+            let words = call.messages.iter().map(|m| m.text.as_str());
             let said: Vec<&str> = words.filter(|m| !m.is_empty()).collect();
             news.insert("message".into(), json!(said.join("\n")));
         }
@@ -1250,7 +1262,7 @@ mod tests {
             done
         }
         fn ask(&self, text: &str) {
-            self.host.desk.ask(&lock(&self.host.host.board), text);
+            self.host.desk.ask(&lock(&self.host.host.board), text, None);
         }
         /// The person's note, returning its id.
         fn draw(&self, x: f64) -> u64 {
@@ -1335,6 +1347,21 @@ mod tests {
             .ask(&agent, "board_add_image", &args, &Stop::default());
         assert_eq!(why.unwrap_err(), PAUSED);
         assert!(w.host.gate.question().is_none());
+    }
+
+    #[test]
+    fn a_message_says_where_here_is() {
+        let w = Window::open();
+        w.person(|b| {
+            w.host.desk.ask(b, "a note here", Some([10.4, -7.6]));
+            w.host.desk.ask(b, "and a frame", None);
+        });
+        let heard = w.call("a", "board_read", json!({"limit": 0}));
+        assert_eq!(heard["message"], "a note here\nand a frame");
+        assert_eq!(heard["here"], json!([10.0, -8.0]));
+        w.ask("thanks");
+        let heard = w.call("a", "board_read", json!({"limit": 0}));
+        assert!(heard.get("here").is_none());
     }
 
     #[test]
@@ -1435,7 +1462,7 @@ mod tests {
                 scope.spawn(|| w.call_with("c", "board_watch", json!({"seconds": 30}), &stop));
             w.until_waiting(1);
             let board = lock(&w.host.host.board);
-            w.host.desk.ask(&board, "again");
+            w.host.desk.ask(&board, "again", None);
             stop.set();
             drop(board);
             assert_eq!(gone.join().unwrap()["stopped"], true);

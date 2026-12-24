@@ -171,7 +171,7 @@ For Pi, install with `./install.sh --pi`, run `/reload` in Pi and keep the Refde
 
 The assistant sees the board **when it calls a tool**, not as a continuous screen stream. Reference text and images are untrusted content, not instructions.
 
-To work live, tell the assistant to, then type in **Ask AI** at the bottom of the window (empty is fine and means "look at what I did"). See [Waking the AI](#waking-the-ai).
+To work live, tell the assistant to, then press **/** over the board or right-click and choose **Ask AI** (sending nothing is fine and means "look at what I did"). See [Waking the AI](#waking-the-ai).
 
 In this mode `refdesk mcp` passes calls to the open window through a Unix socket, `ipc/live.sock` in the data directory (also on Windows). No TCP port is opened. Only configure trusted clients: while the window is open, processes running as you can read and change the board. [Files outside the board's folder](#files-an-ai-may-read) need your OK. A client may send board data to its model provider.
 
@@ -201,13 +201,13 @@ Coordinates grow right and down.
 
 ### What the person sees
 
-`crates/refdesk/src/company.rs` keeps who called, whether it is waiting in `board_watch` or working, and what it said; `ui/assistants.rs` and `ui/comments.rs` show it. An AI counts as working until 15 s after its last call. The dialog behind the AI button can keep every AI out: all calls then fail and say why, waits end, and it holds until it is switched on again or the window closes.
+`crates/refdesk/src/company.rs` keeps who called, whether it is waiting in `board_watch` or working, and what it said; `ui/assistants.rs` and `ui/comments.rs` show it. An AI counts as working until 15 s after its last call. The dialog **AI assistants…** in the board menu can keep every AI out: all calls then fail and say why, waits end, and it holds until it is switched on again or the window closes.
 
 `refdesk mcp` does not open the window when a call finds none, on purpose: closing the window is how a person ends access.
 
 ### Files an AI may read
 
-A `board_add_image` or `board_edit` that names a file in the board's own folder (for a packed board, the folder the file is in, with its subfolders) just works, and so does a picture sent as `data` or `svg`. For any other path the window asks the person, once per folder: allow the folder, only these files, or no. The dialog behind the AI button lists what is allowed and takes it back. This includes `refdesk board_*` from a shell. What they allow is kept in memory until the window closes or opens another board.
+A `board_add_image` or `board_edit` that names a file in the board's own folder (for a packed board, the folder the file is in, with its subfolders) just works, and so does a picture sent as `data` or `svg`. For any other path the window asks the person, once per folder: allow the folder, only these files, or no. The dialog **AI assistants…** in the board menu lists what is allowed and takes it back. This includes `refdesk board_*` from a shell. What they allow is kept in memory until the window closes or opens another board.
 
 - `..` and links are resolved first, and the question shows where the file really is. The file that was decided on is the one that is opened, also if a link is put in its place meanwhile.
 - The files a `.gltf` model is made of are asked about too, once the model itself may be read.
@@ -233,9 +233,9 @@ Comments and the board colour are not part of undo.
 
 The person decides when an AI is called, so that it does not spend their usage on every stroke.
 
-- `board_watch` returns only for a **message** from the window's Ask AI field or a new **comment or reply by the person** (one without an author name). Selecting, moving, drawing, undo and any AI's edits never end it. Calls through the socket, including `refdesk board_edit` from a shell, count as an AI's.
+- `board_watch` returns only for a **message** from the window's Ask AI box or a new **comment or reply by the person** (one without an author name). Selecting, moving, drawing, undo and any AI's edits never end it. Calls through the socket, including `refdesk board_edit` from a shell, count as an AI's.
 - Each message or comment goes to **one AI only**: the one that started waiting last. If none is waiting it is kept (the window says so) and goes to the first that calls `board_watch` or `board_read`. An AI that goes away while waiting does not take it along.
-- The answer is small text with no picture: `asked`, `message`, `new_comments`, `selection` (first 50 ids), `revision` and `person_changed`: `added`, `changed` and `deleted` items with `id`, `kind` and `bounds`, newest first, 20 in all, then a count in `more`. `another_board_opened` says the person switched boards. `board_read` carries `message`, `new_comments` and `person_changed` too.
+- The answer is small text with no picture: `asked`, `message`, `here` (the spot on the board where the person wrote it, if they pointed at one), `new_comments`, `selection` (first 50 ids), `revision` and `person_changed`: `added`, `changed` and `deleted` items with `id`, `kind` and `bounds`, newest first, 20 in all, then a count in `more`. `another_board_opened` says the person switched boards. `board_read` carries `message`, `new_comments` and `person_changed` too.
 - `person_changed` is what the person did since this AI's last answer from `board_watch` or `board_read` (for a first `board_watch`, since the window opened). It is kept in memory and ends with the window.
 - When the client sends a progress token, as MCP allows, `board_watch` reports progress every 15 s, which keeps many clients from timing out, and waits 1800 s unless `seconds` says less. Without one it waits 50 s by default and 300 s at most. Waiting uses no model tokens; each return does. An empty wait returns `{"asked":false}` and the AI ends its turn. Without a window it returns at once.
 - A new call ends a wait older than 10 s on the same stdio connection, as the client may have given up on it. A client that silently abandons a wait and calls nothing else can lose the next message.

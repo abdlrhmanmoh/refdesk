@@ -300,8 +300,14 @@ fn choosing_the_open_board_again_keeps_it_and_its_undo() {
     assert!(lock(&h.state().board).can_undo());
 }
 
-fn ask_field_of(h: &mut Harness<BoardApp>) {
-    h.get_by_role(Role::TextInput).focus();
+/// Open the box for a message to an AI, one of which has been there.
+pub(super) fn write_to_ai(h: &mut Harness<BoardApp>) {
+    let agent = refdesk_mcp::Agent {
+        id: "cli".into(),
+        name: "Terminal".into(),
+    };
+    drop(h.state().company.enter(&agent, false));
+    h.key_press(egui::Key::Slash);
     h.run();
     assert!(h.ctx.memory(|m| m.has_focus(assistants::field())));
 }
@@ -313,10 +319,10 @@ fn typing_a_message_does_nothing_to_the_board() {
     let view = board.doc.view;
     let revision = board.doc.revision;
     let mut h = app(board, &dir.path().join("live.sock"));
-    ask_field_of(&mut h);
-    h.get_by_role(Role::TextInput).type_text("fit");
+    write_to_ai(&mut h);
+    h.get_by_role(Role::MultilineTextInput).type_text("fit");
     h.run();
-    assert_eq!(h.state().ask, "fit");
+    assert_eq!(h.state().ask.text, "fit");
     for key in [
         egui::Key::Delete,
         egui::Key::Backspace,
@@ -349,7 +355,7 @@ fn typing_a_message_does_nothing_to_the_board() {
         assert_eq!(board.doc.revision, revision);
         assert_eq!(board.doc.view.zoom, view.zoom);
     }
-    // With the field left, the keys act on the board again.
+    // With the box closed, the keys act on the board again.
     h.key_press(egui::Key::Escape);
     h.run();
     h.key_press(egui::Key::Delete);
@@ -357,7 +363,7 @@ fn typing_a_message_does_nothing_to_the_board() {
     assert_eq!(lock(&h.state().board).doc.items.len(), 2);
 
     // So does a click on the board, without Enter or Escape.
-    ask_field_of(&mut h);
+    write_to_ai(&mut h);
     // The second note, left of and above the board's middle at half zoom.
     let at = pos2(380., 275.);
     h.hover_at(at);
@@ -388,19 +394,21 @@ fn enter_and_the_button_send_the_message() {
         let reply = refdesk_mcp::call(&socket, "board_watch", json!({"seconds": 1})).unwrap();
         serde_json::from_str::<serde_json::Value>(&reply.text[0]).unwrap()
     };
-    ask_field_of(&mut h);
-    h.get_by_role(Role::TextInput).type_text("warmer, please");
+    write_to_ai(&mut h);
+    h.get_by_role(Role::MultilineTextInput)
+        .type_text("warmer, please");
     h.run();
     h.key_press(egui::Key::Enter);
     h.run();
-    assert_eq!(h.state().ask, "");
+    assert_eq!(h.state().ask.text, "");
     assert!(h.query_by_label_contains("Your message waits").is_some());
     assert_eq!(watch()["message"], "warmer, please");
     h.run();
     assert!(h.query_by_label_contains("Your message waits").is_none());
     assert_eq!(watch(), json!({"asked": false}));
 
-    h.get_by_label("Ask AI").click();
+    write_to_ai(&mut h);
+    h.get_by_label("Look at what I did").click();
     h.run();
     let got = watch();
     assert_eq!((&got["asked"], &got["message"]), (&json!(true), &json!("")));

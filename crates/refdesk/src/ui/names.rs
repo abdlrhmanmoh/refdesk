@@ -90,8 +90,16 @@ fn the_bars_and_the_board_have_names() {
         assert!(w.has(Role::Button, "Size: 3 px"));
         w.h.state_mut().widget.tools.set_tool(Tool::Select);
         w.h.run();
-        assert!(w.has(Role::TextInput, "Message to the AI"));
     }
+}
+
+#[test]
+fn the_box_for_a_message_has_names() {
+    let mut w = Window::new();
+    super::tests::write_to_ai(&mut w.h);
+    w.check("message");
+    assert!(w.has(Role::Dialog, "Message to the AI"));
+    assert!(w.has(Role::MultilineTextInput, "Message to the AI"));
 }
 
 #[test]

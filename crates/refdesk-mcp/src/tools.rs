@@ -137,7 +137,7 @@ fn build() -> Value {
             "board_watch",
             "Wait for the person",
             true,
-            "Waits until the person asks for you with a message or a comment; their drawing and selecting never end the wait. Returns small text: the message (empty means: look at what I did), selection and what they changed since you last looked; board_view shows what you need. Call it only if they asked you to work live. If it returns asked:false, end your turn instead of calling again; a later message is kept.",
+            "Waits until the person asks for you with a message or a comment; their drawing and selecting never end the wait. Returns small text: the message (empty means: look at what I did), the spot they mean by \"here\", selection and what they changed since you last looked; board_view shows what you need. Call it only if they asked you to work live. If it returns asked:false, end your turn instead of calling again; a later message is kept.",
             json!({"seconds": int("Leave out to wait as long as is safe. If a call was cut off, pass 50.")}),
             &[]
         ),

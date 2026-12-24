@@ -6,8 +6,8 @@ use super::icons::{dot, lamp};
 use super::toolbar::Help;
 use super::{BoardApp, Notice, lock};
 use crate::company::{Doing, News, plainly, who, whom};
-use egui::{Color32, RichText, Ui};
-use refdesk_core::CORAL;
+use egui::{Color32, Pos2, RichText, Ui, vec2};
+use refdesk_core::{CORAL, Pt};
 use refdesk_engine::platform;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -15,6 +15,35 @@ use std::time::Duration;
 
 const LISTENING: Color32 = Color32::from_rgb(0x8a, 0xe0, 0xb4);
 const QUIET: Color32 = Color32::from_rgb(0x7c, 0x80, 0x86);
+
+/// The message being written to an AI.
+#[derive(Default)]
+pub(super) struct Ask {
+    /// Kept while the box is closed.
+    pub(super) text: String,
+    open: Option<Open>,
+}
+
+impl Ask {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Open {
+    /// The corner of the box, in the window.
+    at: Pos2,
+    here: Option<Pt>,
+    /// Opened in this frame.
+    fresh: bool,
+}
+
+enum Done {
+    Send,
+    /// To the dialog about the AIs.
+    More,
+}
 
 pub(super) fn field() -> egui::Id {
     egui::Id::unique("ask_ai")
@@ -126,51 +155,176 @@ impl BoardApp {
         }
     }
 
-    /// Who is there, and one line for the AI. Nothing else the person does
-    /// calls one.
-    pub(super) fn ask_ai(&mut self, ui: &mut Ui) {
+    /// Who is there. A click goes on to a message, or first to connecting one.
+    pub(super) fn who_is_there(&mut self, ui: &mut Ui, compact: bool) {
         let summary = self.company.summary();
-        let compact = ui.available_width() < 420.;
-        let to = match &summary.listener {
-            Some(name) => format!("Message {}", whom(name)),
-            None => "Message to the AI".into(),
-        };
-        let width = (ui.available_width() - 110.).clamp(80., 230.);
-        let line = egui::TextEdit::singleline(&mut self.ask)
-            .id(field())
-            .hint_text(&to)
-            .char_limit(1000)
-            .desired_width(width);
-        // The hint is gone once something is typed.
-        let on = !self.company.paused();
-        let line = ui
-            .add_enabled(on, line)
-            .accessible_name("Message to the AI");
-        let entered = line.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let empty = "Sent empty, it means: look at what I did";
-        let button = ui.add_enabled(on, egui::Button::new("Ask AI"));
-        if button.on_hover_text(empty).clicked() || entered {
-            self.desk.ask(&lock(&self.board), &self.ask);
-            self.ask.clear();
-            // What the AI said before that has been read.
-            self.company.put_away();
-        }
-        // Last, as its width changes, and what is clicked must not move away.
         let ink = match (&summary.listener, summary.working) {
             (Some(_), _) => LISTENING,
             (None, true) => coral(),
             _ => QUIET,
         };
-        let hint = match &summary.listener {
-            Some(name) => format!("{} gets your next message", who(name)),
-            None => "AI assistants: connect one, and see what they may do".into(),
+        let hint = match self.can_ask() {
+            true => "Write to the AI   /",
+            false => "AI assistants: connect one, and see what they may do",
         };
-        if dot(ui, ink, &summary.text, compact)
-            .on_hover_text(hint)
-            .clicked()
-        {
-            self.help = Some(Help::Assistants);
+        let lamp = dot(ui, ink, &summary.text, compact).on_hover_text(hint);
+        if lamp.clicked() {
+            self.ask_at(lamp.rect.left_top(), None);
         }
+    }
+
+    /// Whether there is an AI to write to.
+    pub(super) fn can_ask(&self) -> bool {
+        !self.company.paused() && !self.company.ais().is_empty()
+    }
+
+    /// Open the box for a message with its corner `at` a point of the window.
+    /// `here` is the spot on the board that is meant.
+    pub(super) fn ask_at(&mut self, at: Pos2, here: Option<Pt>) {
+        if !self.can_ask() {
+            self.help = Some(Help::Assistants);
+            return;
+        }
+        self.ask.open = Some(Open {
+            at,
+            here,
+            fresh: true,
+        });
+    }
+
+    /// The box for a message to the AI, where the person asked for it.
+    pub(super) fn ask_box(&mut self, ctx: &egui::Context) {
+        let Some(Open { at, here, fresh }) = self.ask.open else {
+            return;
+        };
+        let board = self.widget.rect();
+        if let Some(here) = here {
+            // The view can move under the box.
+            let size = [f64::from(board.width()), f64::from(board.height())];
+            let [x, y] = lock(&self.board).doc.view.screen(here, size);
+            let spot = board.min + vec2(x as f32, y as f32);
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Middle,
+                egui::Id::unique("here"),
+            ));
+            painter
+                .with_clip_rect(board)
+                .circle(spot, 5., coral(), (2., Color32::WHITE));
+        }
+        let mut done = None;
+        let above = here.is_none();
+        let shown = egui::Area::new(egui::Id::unique("ask_box"))
+            .order(egui::Order::Foreground)
+            .pivot(match above {
+                true => egui::Align2::LEFT_BOTTOM,
+                false => egui::Align2::LEFT_TOP,
+            })
+            .fixed_pos(at + if above { vec2(0., -8.) } else { vec2(12., 12.) })
+            .constrain_to(board.shrink(8.))
+            .role(egui::accesskit::Role::Dialog)
+            .accessible_name("Message to the AI")
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .inner_margin(10.)
+                    .show(ui, |ui| {
+                        ui.set_width(300_f32.min(board.width() - 40.));
+                        done = self.ask_form(ui, here.is_some());
+                    });
+            });
+        if fresh {
+            ctx.memory_mut(|m| m.request_focus(field()));
+            // The field takes letters from the frame after its next one, and a
+            // window at rest would draw that only for the first letter.
+            ctx.request_repaint();
+            if let Some(open) = &mut self.ask.open {
+                open.fresh = false;
+            }
+        } else {
+            let outside = ctx.input(|i| {
+                let at = i.pointer.any_pressed().then(|| i.pointer.interact_pos());
+                at.flatten()
+                    .is_some_and(|p| !shown.response.rect.contains(p))
+            });
+            // What was typed is still there the next time.
+            if outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.ask.open = None;
+                ctx.request_repaint();
+            }
+        }
+        match done {
+            Some(Done::Send) => {
+                self.desk.ask(&lock(&self.board), &self.ask.text, here);
+                self.ask = Ask::default();
+                // What the AI said before that has been read.
+                self.company.put_away();
+                ctx.request_repaint();
+            }
+            Some(Done::More) => {
+                self.ask.open = None;
+                self.help = Some(Help::Assistants);
+                ctx.request_repaint();
+            }
+            None => {}
+        }
+    }
+
+    fn ask_form(&mut self, ui: &mut Ui, here: bool) -> Option<Done> {
+        let mut done = None;
+        let listener = self.company.summary().listener;
+        ui.horizontal(|ui| {
+            match &listener {
+                Some(name) => {
+                    lamp(ui, LISTENING);
+                    ui.strong(format!("To {}", whom(name)));
+                }
+                None => {
+                    lamp(ui, QUIET);
+                    ui.strong("To the next AI that looks");
+                }
+            }
+            let end = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(end, |ui| {
+                let more = ui.small_button("…").accessible_name("AI assistants");
+                if more.on_hover_text("AI assistants").clicked() {
+                    done = Some(Done::More);
+                }
+            });
+        });
+        // Enter sends, so a new line takes Shift.
+        let shift_enter = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
+        let text = egui::TextEdit::multiline(&mut self.ask.text)
+            .id(field())
+            .hint_text("What should it do?")
+            .return_key(shift_enter)
+            .char_limit(1000)
+            .desired_rows(2)
+            .desired_width(f32::INFINITY);
+        let text = ui.add(text).accessible_name("Message to the AI");
+        let entered =
+            text.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
+        let chosen = lock(&self.board).selection.len();
+        let this = match chosen {
+            0 => "",
+            1 => "“This” is what you selected.",
+            _ => "“These” are what you selected.",
+        };
+        let spot = if here { "“Here” is the dot." } else { "" };
+        let means = [this, spot].join(" ");
+        if !means.trim().is_empty() {
+            ui.weak(means.trim());
+        }
+        ui.horizontal(|ui| {
+            // An empty message is a question of its own.
+            let send = match self.ask.text.trim() {
+                "" => "Look at what I did",
+                _ => "Send",
+            };
+            if ui.button(send).clicked() || entered {
+                done = Some(Done::Send);
+            }
+            ui.weak("Enter sends · Esc closes");
+        });
+        done
     }
 
     /// The person's message that no AI has taken, and the latest from one.
@@ -200,22 +354,34 @@ impl BoardApp {
         });
     }
 
-    /// `/` goes to the message field.
+    /// `/` opens the box for a message where the pointer is.
     pub(super) fn ask_key(&mut self, ctx: &egui::Context) {
-        if !self.company.paused()
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Slash))
-        {
-            // The letter itself would be typed into the field.
-            ctx.input_mut(|i| {
-                i.events
-                    .retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"));
-            });
-            self.hidden = false;
-            ctx.memory_mut(|m| m.request_focus(field()));
-            // The field takes letters from the frame after its next one, and a
-            // window at rest would draw that only for the first letter.
-            ctx.request_repaint();
+        if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Slash)) {
+            return;
         }
+        // The letter itself would be typed into the field.
+        ctx.input_mut(|i| {
+            i.events
+                .retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"));
+        });
+        let board = self.widget.rect();
+        let pointer = ctx.input(|i| i.pointer.latest_pos());
+        match pointer.filter(|p| board.contains(*p)) {
+            Some(at) => {
+                let here = self.board_point(at);
+                self.ask_at(at, Some(here));
+            }
+            None => self.ask_at(board.center_bottom() - vec2(150., 0.), None),
+        }
+        ctx.request_repaint();
+    }
+
+    /// The point of the board at a point of the window.
+    pub(super) fn board_point(&self, at: Pos2) -> Pt {
+        let rect = self.widget.rect();
+        let size = [f64::from(rect.width()), f64::from(rect.height())];
+        let from = [at.x - rect.min.x, at.y - rect.min.y].map(f64::from);
+        lock(&self.board).doc.view.world(from, size)
     }
 
     /// What the dialog about the AIs shows.
@@ -417,19 +583,81 @@ mod tests {
         assert!(w.shows("Connect an AI"));
         let watch = w.send("Codex", "board_watch", json!({"seconds": 20}));
         w.until("listening", |w| w.shows("Codex is listening"));
-        // The key goes to the field, and is not typed into it.
+        // The key opens the box where the pointer is, and is not typed into it.
+        let middle = w.h.state().widget.rect().center();
+        w.h.hover_at(middle + vec2(100., -50.));
         w.h.event(egui::Event::Text("/".into()));
         w.h.key_press(Key::Slash);
         w.h.run();
-        assert_eq!(w.h.state().ask, "");
+        assert_eq!(w.h.state().ask.text, "");
+        assert!(w.shows("To Codex") && w.shows("“Here” is the dot."));
         w.h.event(egui::Event::Text("warmer".into()));
         w.h.run();
         w.h.key_press(Key::Enter);
         w.until("the toast", |w| w.shows("Codex has your message"));
         let reply = watch.join().unwrap().unwrap();
         assert!(reply.text[0].contains("warmer"), "{reply:?}");
+        // Twice as far on the board, which is at half its size.
+        assert!(
+            reply.text[0].contains("\"here\":[200.0,-100.0]"),
+            "{reply:?}"
+        );
+        assert!(!w.shows("To Codex"), "sent, so it is gone");
         assert!(!w.shows("Your message waits"));
         w.until("working", |w| w.shows("Codex is working"));
+    }
+
+    #[test]
+    fn a_right_click_offers_to_write_once_there_is_an_ai() {
+        let mut w = Window::new();
+        let right = |w: &mut Window, at: egui::Pos2| {
+            w.h.hover_at(at);
+            for pressed in [true, false] {
+                w.h.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            w.h.run();
+        };
+        // The first note, and a place with nothing.
+        let middle = w.h.state().widget.rect().center();
+        let (note, nothing) = (middle + vec2(-125., -25.), middle + vec2(200., 150.));
+        right(&mut w, nothing);
+        assert!(w.shows("Select all") && !w.shows("Ask AI"));
+        w.h.key_press(Key::Escape);
+        w.h.run();
+        w.call("Codex", "board_read", json!({})).unwrap();
+        right(&mut w, nothing);
+        w.h.get_by_label_contains("Ask AI here").click();
+        w.h.run();
+        assert!(w.shows("“Here” is the dot.") && !w.shows("“This”"));
+        // What is typed is still there after a click elsewhere.
+        w.h.event(egui::Event::Text("darker".into()));
+        w.h.run();
+        w.h.key_press(Key::Escape);
+        w.h.run();
+        assert!(!w.h.state().ask.is_open());
+        right(&mut w, note);
+        w.h.get_by_label_contains("Ask AI about this").click();
+        w.h.run();
+        assert!(w.shows("“This” is what you selected. “Here” is the dot."));
+        assert_eq!(w.h.state().ask.text, "darker");
+        w.click("Send");
+        let heard = w.call("Codex", "board_read", json!({})).unwrap();
+        assert_eq!(heard["message"], "darker");
+        assert_eq!(heard["selected"], 1);
+        assert_eq!(heard["here"], json!([-250.0, -50.0]));
+    }
+
+    #[test]
+    fn without_an_ai_the_key_leads_to_connecting_one() {
+        let mut w = Window::new();
+        w.h.key_press(Key::Slash);
+        w.h.run();
+        assert!(!w.h.state().ask.is_open() && w.shows("Copy message for your AI"));
     }
 
     #[test]
@@ -468,6 +696,7 @@ mod tests {
         let watch = w.send("Codex", "board_watch", json!({"seconds": 20}));
         w.until("listening", |w| w.shows("Codex is listening"));
         w.click("Codex is listening");
+        w.click("AI assistants");
         assert!(w.shows("waiting for your message"));
         w.click("Let AIs see and change this board");
         assert!(watch.join().unwrap().unwrap().text[0].contains("stopped"));
