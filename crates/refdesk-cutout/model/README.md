@@ -1,6 +1,6 @@
 # subject.onnx
 
-The small version of U-2-Net (u2netp), which finds the subject of a picture. It is built into the program.
+The small version of U-2-Net (u2netp), which finds the subject of a picture. Meant to be built into the program; nothing uses `refdesk-cutout` yet.
 
 - Source: <https://github.com/xuebinqin/U-2-Net>, the published model in ONNX form, unchanged. It is the same file the
   web version of Refdesk ships as `web/vendor/cutout/subject.onnx`.

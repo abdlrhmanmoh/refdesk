@@ -45,8 +45,7 @@ desktop basics, then new artist features.
   save by hand, and confirm a version 1 board opens in the GTK editor.
 - [ ] Before publishing, check file dialogs, clipboard, drag-and-drop and MCP
   on clean native X11 and Wayland desktops.
-- [ ] After clearing existing warnings, add `cargo fmt --check` and
-  `cargo clippy --workspace --all-targets -- -D warnings` to CI.
+- [x] Enforce `cargo fmt --check` and `cargo clippy -- -D warnings` in CI.
 - [ ] Check on-screen frame pacing on real mixed boards at 1080p and 4K on
   Windows and Linux.
 - [ ] Verify pointer input, GPU rendering and save/reopen by hand on a Windows

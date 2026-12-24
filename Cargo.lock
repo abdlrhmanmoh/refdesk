@@ -2867,7 +2867,6 @@ dependencies = [
  "egui-wgpu",
  "egui_kittest",
  "image",
- "refdesk-canvas",
  "refdesk-core",
  "refdesk-engine",
  "refdesk-mcp",
@@ -2878,7 +2877,6 @@ dependencies = [
  "rfd",
  "serde_json",
  "tempfile",
- "wgpu",
  "windows-sys 0.61.2",
  "winit",
  "winresource",
@@ -2895,7 +2893,6 @@ dependencies = [
  "pollster 1.0.3",
  "refdesk-core",
  "refdesk-render",
- "refdesk-text",
  "serde_json",
  "tempfile",
  "wgpu",
@@ -2969,22 +2966,10 @@ dependencies = [
 [[package]]
 name = "refdesk-media"
 version = "0.4.0"
-dependencies = [
- "anyhow",
- "image",
- "refdesk-core",
-]
 
 [[package]]
 name = "refdesk-model"
 version = "0.4.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "image",
- "refdesk-core",
- "wgpu",
-]
 
 [[package]]
 name = "refdesk-pur"
@@ -2995,7 +2980,6 @@ dependencies = [
  "refdesk-core",
  "rusqlite",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -3007,7 +2991,6 @@ dependencies = [
  "image",
  "refdesk-core",
  "refdesk-text",
- "serde_json",
  "tiny-skia 0.12.0",
 ]
 
@@ -3047,10 +3030,8 @@ dependencies = [
  "console_error_panic_hook",
  "eframe",
  "egui",
- "egui-wgpu",
  "image",
  "log",
- "refdesk-canvas",
  "refdesk-core",
  "refdesk-ui",
  "wasm-bindgen",

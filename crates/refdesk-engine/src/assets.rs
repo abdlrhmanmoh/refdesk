@@ -10,7 +10,6 @@ use refdesk_core::{
     exif_orientation, sniff,
 };
 use std::{
-    collections::HashMap,
     fs,
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
@@ -25,10 +24,10 @@ const MEDIA_LIMIT: u64 = MAX_MEDIA;
 const ZIP_ENTRIES: usize = 10_000;
 const ZIP_BYTES: u64 = 1 << 30;
 /// Width of an imported picture or video when none is asked for.
-/// The most files beside a model that someone can be asked about.
-const SIDE_FILES: usize = 1000;
 const WIDTH: f64 = 480.;
 const MODEL_SIDE: f64 = 420.;
+/// The most files beside a model that someone can be asked about.
+const SIDE_FILES: usize = 1000;
 
 /// How the files named by an import are opened.
 pub type Open<'a> = dyn Fn(&Path) -> Result<fs::File> + 'a;
@@ -222,6 +221,33 @@ fn base_name(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
+/// The file that the model `name` in a ZIP calls `uri`: where it says, or else
+/// the only one of that name, as when folders were lost in packing.
+fn in_zip<'a>(files: &'a [(String, Vec<u8>)], name: &str, uri: &str) -> Option<&'a [u8]> {
+    let mut path: Vec<&str> = name.split(['/', '\\']).collect();
+    path.pop();
+    for part in uri.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => drop(path.pop()),
+            part => path.push(part),
+        }
+    }
+    let at = |n: &str| {
+        n.split(['/', '\\'])
+            .filter(|p| !matches!(*p, "" | "."))
+            .eq(path.iter().copied())
+    };
+    if let Some((_, data)) = files.iter().find(|(n, _)| at(n)) {
+        return Some(data);
+    }
+    let mut same = files.iter().filter(|(n, _)| base_name(n) == base_name(uri));
+    match (same.next(), same.next()) {
+        (Some((_, data)), None) => Some(data),
+        _ => None,
+    }
+}
+
 /// A model in a ZIP, otherwise every picture in it.
 fn archive(storage: &Storage, bytes: &[u8], width: Option<f64>) -> Result<Vec<Item>> {
     let files = unzip(bytes)?;
@@ -230,14 +256,9 @@ fn archive(storage: &Storage, bytes: &[u8], width: Option<f64>) -> Result<Vec<It
         .iter()
         .find(|(name, _)| models.contains(&extension(name).as_str()))
     {
-        let by_name: HashMap<&str, &[u8]> = files
-            .iter()
-            .map(|(n, d)| (base_name(n), d.as_slice()))
-            .collect();
         let side = |uri: &str| {
-            by_name
-                .get(base_name(uri))
-                .map(|d| d.to_vec())
+            in_zip(&files, name, uri)
+                .map(<[u8]>::to_vec)
                 .with_context(|| format!("This model needs another file: {}", base_name(uri)))
         };
         return one(storage, base_name(name), data, width, &side);

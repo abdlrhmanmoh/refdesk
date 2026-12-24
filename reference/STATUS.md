@@ -62,11 +62,7 @@ in `Desk` until that AI's next call).
   different unlocked board opens a window with no live socket, while `refdesk board_*` and MCP still reach the first
   window; the README says a second start gets an error. Either hand the board to the open window (GTK parity) or
   refuse visibly, and align the README.
-- [ ] **Clear warnings and enforce formatting and lints in CI.** `cargo check --workspace --all-targets` reports dead
-  code (`Script`, `parse`, `side_files`, non-wasm web types), unused test helpers, unused workspace dependencies
-  (`refdesk-cutout`, `refdesk-figure`, `refdesk-media`, `refdesk-model`) and a `[profile.web.package] resize` entry
-  that matches no package (`Cargo.toml`). Fix or remove them, then add `cargo fmt --check` and
-  `cargo clippy --workspace --all-targets -- -D warnings` to `.github/workflows/ci.yml`.
+- [x] **Clear warnings and enforce formatting and lints in CI.**
 - [ ] **Bound one-off background threads.** `Task::start`, `Releases::add`, `Adding::start` in
   `crates/refdesk/src/ui/jobs.rs` and `discard_elsewhere` in `crates/refdesk/src/ui.rs` each spawn a thread. Imports
   are already serialised, so this is low risk in normal use, but a burst of dialogs, copies or discards can accumulate
@@ -74,6 +70,16 @@ in `Desk` until that AI's next call).
 - [ ] **Split `BoardApp` when the next features touch it.** `crates/refdesk/src/ui.rs` is about 2,200 lines and owns
   leaving/saving, dialogs, adding queues, clipboard and menus. Headless tests cover it well today; keep it that way
   and extract the leave/save and add-queue state machines rather than letting them grow in place.
+
+**A second review (24 Dec 2026)** of the code as a whole. Fixed from it: pen pressure and thin lines were drawn differently
+in exports than in the window, notes could not be opened in the web build, a model in a ZIP could get another folder's
+texture, a wait or question could slip past switching the AIs off, and one question held up the other calls of an AI.
+Known and left as it is:
+- `note_at` and `toggle_check` in `refdesk-text` are for ticking the boxes and opening the links of a note. No window
+  does that yet.
+- `refdesk-cutout`, `-figure`, `-media` and `-model` are not used by the app, so the workspace does not list them as
+  dependencies. Add them back there when they are.
+- The helpers of the window's tests look alike but wait and step in different ways.
 
 Don't run `install.sh` on the owner's computer: it replaces the GTK Refdesk.
 

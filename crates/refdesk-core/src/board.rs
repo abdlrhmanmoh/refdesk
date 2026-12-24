@@ -26,6 +26,8 @@ pub struct View {
     pub center: Pt,
     pub zoom: f64,
 }
+/// How far a view zooms out and in, as in the GTK editor.
+pub const ZOOM: [f64; 2] = [0.001, 32.];
 impl View {
     pub fn new() -> Self {
         Self {
@@ -54,7 +56,7 @@ impl View {
             center: [x + w / 2., y + h / 2.],
             zoom: ((s[0] - margin * 2.) / w.max(1.))
                 .min((s[1] - margin * 2.) / h.max(1.))
-                .clamp(0.001, 32.),
+                .clamp(ZOOM[0], ZOOM[1]),
         }
     }
 }
@@ -95,9 +97,14 @@ pub fn bounds(it: impl Iterator<Item = Rect>) -> Option<Rect> {
 pub fn valid_color(c: &str) -> bool {
     c.len() == 7 && c.starts_with('#') && c.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
 }
+/// The longest side of an item, in board units.
+pub const LONGEST: f64 = 1e6;
 pub fn check_rect([x, y, w, h]: Rect) -> Result<()> {
     ensure!(
-        x.abs() <= 1e7 && y.abs() <= 1e7 && (0.0..=1e6).contains(&w) && (0.0..=1e6).contains(&h),
+        x.abs() <= 1e7
+            && y.abs() <= 1e7
+            && (0.0..=LONGEST).contains(&w)
+            && (0.0..=LONGEST).contains(&h),
         "invalid or excessive bounds"
     );
     Ok(())

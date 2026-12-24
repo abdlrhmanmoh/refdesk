@@ -102,9 +102,9 @@ pub fn convert(path: &Path) -> Result<(Board, LeftOut)> {
     for entry in &pur.entries {
         match entry {
             refdesk_pur::Entry::Image(image) => {
-                if !stored.contains_key(&image.key) {
+                if let std::collections::hash_map::Entry::Vacant(e) = stored.entry(image.key) {
                     let key = store(&fresh, image)?;
-                    stored.insert(image.key, key);
+                    e.insert(key);
                 }
                 match &stored[&image.key] {
                     Some(key) => {

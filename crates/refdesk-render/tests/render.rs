@@ -365,7 +365,10 @@ fn pressure_tapers_and_arrows_have_heads() {
     let out = draw(&[path(shape, 10., 1.)], [100, 40], &none);
     let thick = |x: u32| (0..40).filter(|&y| out.get_pixel(x, y)[3] > 127).count();
     assert_eq!(thick(25), 2);
-    assert_eq!(thick(75), 10);
+    // It widens all the way from one point to the next.
+    let widths = [55, 65, 75, 85].map(thick);
+    assert!(widths.is_sorted_by(|a, b| a < b), "{widths:?}");
+    assert!((11..=12).contains(&widths[2]), "{widths:?}");
     let arrow = Shape::Arrow {
         points: [[10., 30.], [80., 30.]],
     };

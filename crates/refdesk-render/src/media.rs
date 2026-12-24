@@ -228,12 +228,7 @@ impl Flat {
         let (width, height) = (image.width(), image.height());
         let (data, channels) = if image.color().has_alpha() {
             let mut data = image.into_rgba8().into_raw();
-            for p in data.chunks_exact_mut(4) {
-                let a = u16::from(p[3]);
-                for c in &mut p[..3] {
-                    *c = ((u16::from(*c) * a + 127) / 255) as u8;
-                }
-            }
+            refdesk_core::look::premultiply(&mut data);
             (data, 4)
         } else {
             (image.into_rgb8().into_raw(), 3)

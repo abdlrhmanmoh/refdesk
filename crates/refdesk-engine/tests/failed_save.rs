@@ -195,25 +195,66 @@ fn a_packed_board_changed_by_another_program() {
     changed_by_another_program(true);
 }
 
-#[test]
-fn a_zip_of_pictures_that_fails_halfway_leaves_no_files() {
+fn zip(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
     use std::io::Write;
-    let dir = tempfile::tempdir().unwrap();
-    let mut board = common::board(&dir, false);
     let mut out = std::io::Cursor::new(Vec::new());
     let mut zip = zip::ZipWriter::new(&mut out);
     let options =
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, data) in [
-        ("a.png", png(1)),
-        ("b.png", b"\x89PNG\r\n\x1a\ncut".to_vec()),
-    ] {
-        zip.start_file(name, options).unwrap();
-        zip.write_all(&data).unwrap();
+    for (name, data) in files {
+        zip.start_file(*name, options).unwrap();
+        zip.write_all(data).unwrap();
     }
     zip.finish().unwrap();
+    out.into_inner()
+}
+
+#[test]
+fn a_model_in_a_zip_gets_the_files_it_names_and_no_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = common::board(&dir, false);
+    let model = |uri: &str| format!(r#"{{"images": [{{"uri": "{uri}"}}]}}"#).into_bytes();
+    let [ours, theirs] = [png(1), png(2)];
+    let add = |files: &[(&str, Vec<u8>)]| {
+        let items = assets::import_bytes(&board.storage, "m.zip", &zip(files), None)?;
+        let (_, key) = items[0].assets().next().unwrap();
+        anyhow::Ok(fs::read(board.root.join("models").join(key)).unwrap())
+    };
+    let holds = |glb: &[u8], png: &[u8]| glb.windows(png.len()).any(|w| w == png);
+    for (uri, at) in [
+        ("textures/a.png", "chair/textures/a.png"),
+        ("./textures/../a.png", "chair/a.png"),
+        ("../a.png", "a.png"),
+    ] {
+        let glb = add(&[
+            ("chair/m.gltf", model(uri)),
+            (at, ours.clone()),
+            ("table/textures/a.png", theirs.clone()),
+        ]);
+        let glb = glb.unwrap();
+        assert!(holds(&glb, &ours) && !holds(&glb, &theirs), "{uri}");
+    }
+    // Not where it says: only taken if there is no doubt which one is meant.
+    let lost = ("chair/m.gltf", model("textures/a.png"));
+    let glb = add(&[lost.clone(), ("a.png", ours.clone())]).unwrap();
+    assert!(holds(&glb, &ours));
+    let why = add(&[lost, ("x/a.png", ours), ("y/a.png", theirs)]).unwrap_err();
+    assert!(
+        format!("{why:#}").contains("needs another file: a.png"),
+        "{why:#}"
+    );
+}
+
+#[test]
+fn a_zip_of_pictures_that_fails_halfway_leaves_no_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut board = common::board(&dir, false);
+    let both = zip(&[
+        ("a.png", png(1)),
+        ("b.png", b"\x89PNG\r\n\x1a\ncut".to_vec()),
+    ]);
     let path = dir.path().join("two.zip");
-    fs::write(&path, out.into_inner()).unwrap();
+    fs::write(&path, both).unwrap();
     assert!(assets::import(&board.storage, &path, None).is_err());
     assert_eq!(files_in(&board.root.join("images")), 0);
     assert_eq!(files_in(&board.root.join(".previews")), 0);

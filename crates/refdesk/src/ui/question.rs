@@ -3,7 +3,7 @@
 //! since it came up. Until then what is pressed there is meant for the board.
 
 use super::{BoardApp, Notice};
-use crate::company::who;
+use crate::company::{plainly, who};
 use crate::gate::{Answer, Question};
 use egui::{Align2, Color32, Context, Order, RichText, Sense, Ui, UserAttentionType};
 use egui::{ViewportCommand, vec2};
@@ -28,23 +28,6 @@ pub(super) struct Asking {
     called: Option<u64>,
     /// The window's title says that there is a question.
     titled: bool,
-}
-
-/// A name from the outside, with what could make it look like another spelled
-/// out: line breaks, and letters that turn or hide the text around them.
-pub(super) fn plainly(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        let hides = matches!(c,
-            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}');
-        if c.is_control() || hides {
-            out.extend(c.escape_unicode());
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn headline(question: &Question) -> String {
@@ -108,12 +91,12 @@ impl BoardApp {
         }
         // It is asked again now, so there is nothing left to tell of the last time.
         self.notices.retain(|n| !matches!(n, Notice::Missed(_)));
-        let left = self.gate.left().filter(|left| left.as_secs() < SOON);
-        if left.is_some() {
-            ctx.request_repaint_after(Duration::from_secs(1));
-        } else if let Some(all) = self.gate.left() {
-            ctx.request_repaint_after(all.saturating_sub(Duration::from_secs(SOON - 1)));
-        }
+        let left = self.gate.left().unwrap_or_default();
+        let soon = left.as_secs() < SOON;
+        ctx.request_repaint_after(match soon {
+            true => Duration::from_secs(1),
+            false => left.saturating_sub(Duration::from_secs(SOON - 1)),
+        });
         let ready = self.asking.ready;
         let board = self.widget.rect();
         let mut answer = None;
@@ -138,7 +121,7 @@ impl BoardApp {
                         } else {
                             answer = card(ui, &question, more, ready, board.height());
                         }
-                        if let Some(left) = left {
+                        if soon {
                             let left = left.as_secs() + 1;
                             ui.weak(format!("The AI stops waiting in {left} s."));
                         }

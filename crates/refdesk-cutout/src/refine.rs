@@ -223,7 +223,7 @@ pub fn refine(
             if cancel.is_cancelled() {
                 return;
             }
-            for (x, p) in row.chunks_exact_mut(4).enumerate() {
+            for (x, p) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let alpha = alpha_at(x, y);
                 if alpha > 4 && alpha < 250 && out_of_guide.read(&known, x, y) > 0.06 {
                     let t = (1.0 - alpha as f64 / 255.0) * 0.9;

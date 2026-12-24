@@ -132,8 +132,8 @@ mod tests {
     }
 
     /// The person picks `picks` in turn; only `good` opens.
-    fn window(picks: &[Option<&'static str>]) -> Harness<'static, Failed> {
-        let mut picks = picks.to_vec().into_iter();
+    fn window(picks: &'static [Option<&'static str>]) -> Harness<'static, Failed> {
+        let mut picks = picks.iter().copied();
         let mut h = Harness::builder().build_eframe(move |_| {
             Failed::new(
                 "bad.refdesk is damaged.".into(),

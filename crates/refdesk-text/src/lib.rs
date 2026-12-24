@@ -65,14 +65,9 @@ pub fn note_bounds(
 
 /// Dark or white text for a note of this colour.
 pub fn note_ink(color: &str) -> &'static str {
-    let v = color
-        .get(1..)
-        .and_then(|h| u32::from_str_radix(h, 16).ok())
-        .unwrap_or_default();
-    if (v >> 16) * 3 + (v >> 8 & 255) * 6 + (v & 255) > 1377 {
-        "#201f22"
-    } else {
-        "#ffffff"
+    match refdesk_core::look::is_light(color) {
+        true => "#201f22",
+        false => "#ffffff",
     }
 }
 

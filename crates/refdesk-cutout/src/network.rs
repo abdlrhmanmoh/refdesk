@@ -28,11 +28,13 @@ pub fn find(small: &RgbaImage, turns: u8) -> Result<Vec<f32>> {
     const DEVIATION: [f32; 3] = [0.229, 0.224, 0.225];
     let pixels = small.as_raw();
     let top = pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| &p[..3])
         .fold(1u8, |top, &v| top.max(v)) as f32;
     let mut input = vec![0f32; 3 * SIDE * SIDE];
-    for (n, p) in pixels.chunks_exact(4).enumerate() {
+    for (n, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
         let at = turned(n % SIDE, n / SIDE, turns);
         for c in 0..3 {
             input[c * SIDE * SIDE + at] = (p[c] as f32 / top - MEAN[c]) / DEVIATION[c];

@@ -236,7 +236,7 @@ fn scan(image: &RgbaImage, over: u8) -> Kept {
         .enumerate()
         .map(|(y, row)| {
             let mut found = none;
-            for (x, p) in row.chunks_exact(4).enumerate() {
+            for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
                 found.4 += p[3] as u64;
                 if p[3] > over {
                     found = (found.0.min(x), found.1.max(x + 1), y, y + 1, found.4);

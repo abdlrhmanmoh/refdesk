@@ -1,7 +1,7 @@
 //! Pinned conversations. They are saved with the board but, like messages, are
 //! not part of undo.
-use super::{Board, By};
-use anyhow::{Context, Result, ensure};
+use super::{Board, By, Unknown};
+use anyhow::{Result, ensure};
 use refdesk_core::{
     Extra, Pt,
     document::{Comment, Message},
@@ -56,7 +56,7 @@ impl Board {
             .comments
             .iter()
             .position(|c| c.id == id)
-            .with_context(|| format!("unknown comment id {id}"))?;
+            .ok_or(Unknown::Comment(id))?;
         change(&mut Arc::make_mut(&mut self.doc.comments)[n]);
         Ok(id)
     }
@@ -138,27 +138,5 @@ impl Board {
     /// Mark a comment as dealt with, or open it again.
     pub fn set_done(&mut self, comment: u64, done: bool) -> Result<()> {
         self.talk(|b| b.finish_comment(comment, done)).map(drop)
-    }
-    /// Returns the comment, so that the window can offer to bring it back.
-    pub fn delete_comment(&mut self, id: u64) -> Result<Comment> {
-        self.talk(|b| {
-            let n = b
-                .doc
-                .comments
-                .iter()
-                .position(|c| c.id == id)
-                .with_context(|| format!("unknown comment id {id}"))?;
-            Ok(Arc::make_mut(&mut b.doc.comments).remove(n))
-        })
-    }
-    pub fn restore_comment(&mut self, comment: Comment) -> Result<()> {
-        ensure!(
-            self.doc.comments.iter().all(|c| c.id != comment.id),
-            "that comment is still there"
-        );
-        self.talk(|b| {
-            Arc::make_mut(&mut b.doc.comments).push(comment);
-            Ok(())
-        })
     }
 }

@@ -23,7 +23,7 @@ pub use tools::{Tool, ToolState};
 use editor::{End, NoteEditor};
 use navigation::Navigation;
 use refdesk_canvas::{Canvas, Frame, Options};
-use refdesk_core::{Assets, CORAL, Item, Rect, Shape, View};
+use refdesk_core::{Assets, CORAL, Item, Rect, Shape, View, ZOOM};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
@@ -33,8 +33,6 @@ use tools::{Effect, Input, Pointer};
 /// Selection outline: line width and distance from the item, in logical pixels.
 const OUTLINE: f64 = 2.;
 const GAP: f64 = 4.;
-/// Zoom limits, as in the GTK editor.
-const ZOOM: [f64; 2] = [0.001, 32.];
 /// One wheel notch, in egui's scroll points.
 const NOTCH: f64 = 40.;
 

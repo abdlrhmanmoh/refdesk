@@ -412,24 +412,6 @@ pub fn sync_parent(path: &Path) {
         eprintln!("Directory sync: {e}")
     }
 }
-/// Move a finished directory into place without overwriting anything.
-pub fn move_new(from: &Path, to: &Path) -> Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        from,
-        rustix::fs::CWD,
-        to,
-        rustix::fs::RenameFlags::NOREPLACE,
-    )?;
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        anyhow::ensure!(!to.try_exists()?, "destination already exists");
-        fs::rename(from, to)?;
-    }
-    Ok(())
-}
-
 /// Absolute path without the `\\?\` prefix Windows adds.
 pub fn canonical(path: &Path) -> Result<PathBuf> {
     dunce::canonicalize(path).with_context(|| format!("Cannot open {}", path.display()))

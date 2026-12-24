@@ -26,6 +26,25 @@ pub struct Scene<'a> {
     pub max_side: u32,
 }
 
+impl Scene<'_> {
+    fn page(&self) -> Page<'_> {
+        Page {
+            view: self.view,
+            size: self.size,
+            background: self.background,
+            max_side: self.max_side,
+        }
+    }
+}
+
+/// A [`Scene`] without its items, which are chosen apart.
+struct Page<'a> {
+    view: View,
+    size: [u32; 2],
+    background: Option<&'a str>,
+    max_side: u32,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Purpose {
     Picture,
@@ -39,27 +58,22 @@ enum Purpose {
 /// not an error.
 pub fn render(scene: &Scene, assets: &dyn Assets) -> Result<RgbaImage> {
     let items: Vec<&Item> = scene.items.iter().collect();
-    compose(&items, scene, assets, Purpose::Picture).map(straight)
+    compose(&items, &scene.page(), assets, Purpose::Picture).map(straight)
 }
 
-fn compose(
-    items: &[&Item],
-    scene: &Scene,
-    assets: &dyn Assets,
-    purpose: Purpose,
-) -> Result<Pixmap> {
-    let [w, h] = scene.size;
+fn compose(items: &[&Item], page: &Page, assets: &dyn Assets, purpose: Purpose) -> Result<Pixmap> {
+    let [w, h] = page.size;
     ensure!(
         w > 0 && h > 0 && w <= 16384 && h <= 16384,
         "invalid picture size"
     );
-    let View { center, zoom } = scene.view;
+    let View { center, zoom } = page.view;
     ensure!(
         zoom > 0. && zoom.is_finite() && center.into_iter().all(f64::is_finite),
         "invalid view"
     );
     let mut canvas = Pixmap::new(w, h).context("This picture is too large")?;
-    if let Some(color) = scene.background {
+    if let Some(color) = page.background {
         canvas.fill(draw::background(color));
     }
     let camera = Camera {
@@ -69,7 +83,7 @@ fn compose(
             f64::from(h) / 2. - center[1] * zoom,
         ],
     };
-    let [left, top, width, height] = scene.view.region([w.into(), h.into()]);
+    let [left, top, width, height] = page.view.region([w.into(), h.into()]);
     let visible: Vec<&Item> = items
         .iter()
         .copied()
@@ -81,7 +95,7 @@ fn compose(
     let loader = Loader {
         items: &visible,
         assets,
-        max_side: scene.max_side,
+        max_side: page.max_side,
         thumbs: purpose == Purpose::Preview,
     };
     let gray = purpose != Purpose::Sample;
@@ -99,7 +113,7 @@ fn compose(
         while to < visible.len() {
             let slot = needs[to].map(|v| {
                 wanted.iter().position(|w| *w == v).unwrap_or_else(|| {
-                    bytes += v.bytes(scene.max_side);
+                    bytes += v.bytes(page.max_side);
                     wanted.push(v);
                     wanted.len() - 1
                 })
@@ -186,15 +200,15 @@ pub fn sample(scene: &Scene, assets: &dyn Assets, pixel: [u32; 2]) -> Result<Str
     );
     let size = scene.size.map(f64::from);
     let center = scene.view.world(pixel.map(|v| f64::from(v) + 0.5), size);
-    let one = Scene {
+    let one = Page {
         view: View {
             center,
             ..scene.view
         },
         size: [1, 1],
-        ..*scene
+        ..scene.page()
     };
-    let items: Vec<&Item> = one.items.iter().collect();
+    let items: Vec<&Item> = scene.items.iter().collect();
     let p = compose(&items, &one, assets, Purpose::Sample)?.take();
     if p[3] != 255 {
         bail!("There is no colour to pick here");
@@ -283,8 +297,7 @@ pub fn export(
     let scale = (3200. / w.max(h).max(1.)).min(2.);
     let size = [w, h].map(|v| (v * scale + 96.).ceil().max(1.) as u32);
     let transparent = options.transparent && !options.jpeg;
-    let scene = Scene {
-        items: &[],
+    let page = Page {
         view: View {
             center: [x + w / 2., y + h / 2.],
             zoom: scale,
@@ -293,7 +306,7 @@ pub fn export(
         background: (!transparent).then(|| document.background.as_deref().unwrap_or(BG)),
         max_side: 16384,
     };
-    let image = straight(compose(&items, &scene, assets, Purpose::Picture)?);
+    let image = straight(compose(&items, &page, assets, Purpose::Picture)?);
     encode(image, options.jpeg, transparent)
 }
 
@@ -334,13 +347,12 @@ const PREVIEW: Pt = [896., 600.];
 pub fn preview(document: &Document, assets: &dyn Assets) -> Result<Vec<u8>> {
     let items: Vec<&Item> = document.items.iter().collect();
     let view = area(&items).map_or(View::new(), |r| View::fit(r, PREVIEW, 20.));
-    let scene = Scene {
-        items: &[],
+    let page = Page {
         view,
         size: PREVIEW.map(|v| v as u32),
         background: Some(document.background.as_deref().unwrap_or(BG)),
         max_side: 2048,
     };
-    let image = straight(compose(&items, &scene, assets, Purpose::Preview)?);
+    let image = straight(compose(&items, &page, assets, Purpose::Preview)?);
     encode(image, false, false)
 }

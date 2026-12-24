@@ -1,7 +1,7 @@
 //! The operations clients and the window apply to a board, a batch at a time.
 use super::Board;
 use crate::{archive::Storage, assets};
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use refdesk_core::{
     CORAL, Camera, Item, Light, Look, PAPER, Pose, Pt, Rect, Shape, arrange, check_rect, clean_ink,
     clean_pose, ellipse,
@@ -348,7 +348,7 @@ impl Board {
             match self.apply(op, by, &mut imported) {
                 Ok(id) => ids.push(id),
                 Err(e) => {
-                    result = Err(anyhow!("Operation {} ({name}): {e:#}", n + 1));
+                    result = Err(e.context(format!("Operation {} ({name})", n + 1)));
                     break;
                 }
             }
@@ -675,41 +675,5 @@ impl Board {
                 Ok(id)
             }
         }
-    }
-}
-
-/// A list of ops with paths still relative to the file that holds it, such as
-/// `examples/study.json`.
-pub struct Script {
-    pub ops: Vec<Op>,
-    /// Frame everything afterwards.
-    pub fit: bool,
-    /// Refuse to run when the board has moved on from this revision.
-    pub revision: Option<u64>,
-}
-
-impl Script {
-    /// Accepts `{"ops":[...]}` or a bare array. Relative file paths are taken
-    /// from `base`.
-    pub fn parse(json: &[u8], base: &Path) -> Result<Self> {
-        let mut batch: Value = serde_json::from_slice(json)?;
-        if batch.is_array() {
-            batch = serde_json::json!({ "ops": batch });
-        }
-        let fit = batch["fit"] == true;
-        let revision = batch["revision"].as_u64();
-        let ops = batch
-            .get_mut("ops")
-            .and_then(Value::as_array_mut)
-            .context("Expected a JSON board_edit object with ops, or an array of operations")?;
-        for op in ops.iter_mut() {
-            if matches!(op["op"].as_str(), Some("image" | "video" | "model"))
-                && let Some(name) = op["path"].as_str()
-            {
-                op["path"] = serde_json::to_value(crate::platform::canonical(&base.join(name))?)?;
-            }
-        }
-        let ops = serde_json::from_value(Value::Array(std::mem::take(ops)))?;
-        Ok(Self { ops, fit, revision })
     }
 }

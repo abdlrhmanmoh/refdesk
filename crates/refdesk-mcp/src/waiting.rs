@@ -1,7 +1,9 @@
 //! A call that waits for the person. A board_watch: progress for the client that asks for it, and what becomes of the wait when the client
 //! cancels, goes away or moves on. Then a call that needs the person's leave. In the crate, so that the beat and the grace are short.
 
-use crate::{Agent, BEAT, Host, LONGEST_WAIT, Reply, Server, Stop, forward, lock, new_key, serve};
+use crate::{
+    Agent, BEAT, Host, LONGEST_WAIT, Reply, Server, Stop, forward, lock, new_key, protocol, serve,
+};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write, pipe},
@@ -348,10 +350,34 @@ fn a_question_ends_when_the_client_leaves_and_other_calls_do_not() {
     c.say(&other(2));
     c.say(&asking(3));
     c.to.take();
-    let text = |reply: Value| reply["result"]["content"][0]["text"].clone();
-    assert_eq!(text(c.answer()), "nobody answered");
-    assert_eq!(text(c.answer()), "did board_read");
-    assert_eq!(text(c.answer()), "nobody answered");
+    let mut answers: Vec<(u64, String)> = (0..3)
+        .map(|_| {
+            let reply = c.answer();
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            (reply["id"].as_u64().unwrap(), text.to_owned())
+        })
+        .collect();
+    answers.sort_unstable();
+    let said: Vec<&str> = answers.iter().map(|a| a.1.as_str()).collect();
+    assert_eq!(
+        said,
+        ["nobody answered", "did board_read", "nobody answered"]
+    );
+}
+
+#[test]
+fn a_question_does_not_hold_up_later_calls_of_the_same_client() {
+    let (board, mut c, _server, _dir) = forwarding();
+    c.say(&asking(1));
+    until(|| board.waiting.load(Ordering::SeqCst) == 1);
+    c.say(&other(2));
+    assert_eq!(c.answer()["id"], 2);
+    let ops = json!([{"op": "note"}, {"op": "image", "path": "/x.png"}]);
+    assert!(protocol::names_files(
+        &json!({"params": {"name": "board_edit", "arguments": {"ops": ops}}})
+    ));
+    assert!(!protocol::names_files(&other(3)));
+    c.to.take();
 }
 
 /// POSTs a message and returns the connection.
@@ -400,6 +426,21 @@ fn over_http_progress_comes_as_events() {
         assert_eq!(beat["params"]["progress"], n + 1);
         assert_eq!(beat["params"]["progressToken"], "t");
     }
+
+    // So does that of a question about a file, and the person gets longer to answer.
+    board.message.store(false, Ordering::SeqCst);
+    let mut question = asking(5);
+    question["params"]["_meta"] = json!({"progressToken": "q"});
+    let mut reader = BufReader::new(post(port, &key, both, &question));
+    let mut heard = String::new();
+    while !heard.contains("\"progressToken\":\"q\"") {
+        assert!(reader.read_line(&mut heard).unwrap() > 0, "{heard}");
+    }
+    assert!(board.told.load(Ordering::SeqCst));
+    drop(reader);
+    board.waiting.store(1, Ordering::SeqCst);
+    until(|| board.stopped.swap(0, Ordering::SeqCst) == 1);
+    board.message.store(true, Ordering::SeqCst);
 
     // No stream wanted, or no token: one JSON answer and a short wait.
     for (accept, token) in [("application/json", Some(json!(1))), (both, None)] {

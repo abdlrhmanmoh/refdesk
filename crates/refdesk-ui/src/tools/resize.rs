@@ -4,7 +4,7 @@
 
 use super::{Cx, Effect, Handler, Pointer, Preview};
 use crate::Mark;
-use refdesk_core::{Change, Edit, Item, Pt, Shape, View, bounds, changed, dist, rotate};
+use refdesk_core::{Change, Edit, Item, LONGEST, Pt, Shape, View, bounds, changed, dist, rotate};
 use refdesk_text::note_bounds;
 use std::collections::HashSet;
 
@@ -14,8 +14,6 @@ const OFFSET: f64 = 4.;
 const RADIUS: f64 = 11.;
 /// How small and how large a corner drag may scale the selection.
 const SCALE: [f64; 2] = [0.02, 100.];
-/// The board's limit for a side of an item.
-const LONGEST: f64 = 1e6;
 
 /// Where a press on the box of the selection resizes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -21,12 +21,8 @@ fn info() -> Value {
     json!({"name": "refdesk", "title": "Refdesk", "version": env!("CARGO_PKG_VERSION")})
 }
 
-/// The progress token of a board_watch whose client asks to be told that it is still running.
-pub fn watched(m: &Value) -> Option<&Value> {
-    waits(m).filter(|_| m["params"]["name"] == "board_watch")
-}
-
-/// The same for every call that may wait for the person: also one that can name files, which they may be asked about.
+/// The progress token of a call that may wait for the person, whose client asks to be told that it is still running:
+/// a board_watch, or one that can name files, which they may be asked about.
 pub fn waits(m: &Value) -> Option<&Value> {
     let token = &m["params"]["_meta"]["progressToken"];
     let name = m["params"]["name"].as_str().unwrap_or_default();
@@ -36,6 +32,19 @@ pub fn waits(m: &Value) -> Option<&Value> {
         && !m["id"].is_null()
         && modern(m).is_none_or(|v| v == NEW);
     (waits && (token.is_string() || token.is_i64() || token.is_u64())).then_some(token)
+}
+
+/// Whether a call names files, which the person may be asked about.
+pub fn names_files(m: &Value) -> bool {
+    let args = &m["params"]["arguments"];
+    let named = |v: &Value| v["path"].is_string();
+    match m["params"]["name"].as_str() {
+        Some("board_add_image") => named(args),
+        Some("board_edit") => args["ops"]
+            .as_array()
+            .is_some_and(|ops| ops.iter().any(named)),
+        _ => false,
+    }
 }
 
 /// Says that the call with this token still waits. Version 2024-11-05 has no `words`.

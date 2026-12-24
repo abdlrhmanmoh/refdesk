@@ -23,7 +23,7 @@ use refdesk_core::{BG, Extra, Item, Rect, Shape, View, bounds, document::Comment
 use refdesk_engine::{
     archive::Storage,
     assets,
-    board::{Board, By, Op},
+    board::{Board, By, Op, Unknown},
 };
 use refdesk_mcp::{Agent, DEFAULT_WAIT, Host, LONGEST_WAIT, Reply, Stop};
 use serde_json::{Map, Value, json};
@@ -124,15 +124,12 @@ impl Host for Waking {
             return Err(PAUSED.into());
         }
         // The window shows who is there, so it hears when that changes.
-        let before = company.summary();
         let visit = company.enter(agent, tool == "board_watch");
-        if company.summary() != before {
+        if visit.news {
             self.wake.now();
         }
         let reply = self.work(agent, tool, args, stop);
-        let before = company.summary();
-        drop(visit);
-        if company.summary() != before {
+        if visit.leave() {
             self.wake.now();
         }
         reply
@@ -145,9 +142,6 @@ impl Host for Waking {
         if paths.is_empty() {
             return Ok(());
         }
-        if self.host.company.paused() {
-            return Err(PAUSED.into());
-        }
         let ask = || {
             if tool == "board_edit" {
                 parse_ops(args)?;
@@ -156,6 +150,9 @@ impl Host for Waking {
             ensure!(!self.leaving.load(Ordering::SeqCst), LEAVING);
             check_revision(&board, args)?;
             let (storage, round) = (board.storage.clone(), self.gate.round());
+            // Looked at after the round: switched off before it, this sees that, and
+            // afterwards the round is over.
+            ensure!(!self.host.company.paused(), PAUSED);
             drop(board);
             self.gate.admit(agent, &storage, &paths, round, stop)
         };
@@ -168,10 +165,14 @@ impl Host for Waking {
 
 impl Waking {
     fn work(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
+        let company = &self.host.company;
         if tool == "board_watch" {
             let seconds = args["seconds"].as_u64().unwrap_or(DEFAULT_WAIT);
             let time = Duration::from_secs(seconds.clamp(1, LONGEST_WAIT));
-            let reply = self.desk.watch(&self.host.board, &agent.id, time, stop);
+            let paused = || company.paused();
+            let reply = self
+                .desk
+                .watch(&self.host.board, &agent.id, time, stop, &paused);
             self.wake.now();
             return Ok(reply);
         }
@@ -601,7 +602,7 @@ impl Desk {
             state.took = Some(agent.to_owned());
         }
         let mut news = state.asked(&call);
-        // At a first look the whole board is news.
+        // At its first look an AI gets the whole board, so there are no changes to tell.
         if let Some(since) = since {
             state.changes(board, since, &mut news);
         }
@@ -618,14 +619,23 @@ impl Desk {
     }
 
     /// Sleep until the person asks, the time is up or the call is stopped.
-    fn watch(&self, board: &Mutex<Board>, agent: &str, time: Duration, stop: &Stop) -> Reply {
+    /// `paused` is looked at with the desk locked, so that a wait that begins just
+    /// as the person keeps the AIs out does not get past [`dismiss`](Self::dismiss).
+    fn watch(
+        &self,
+        board: &Mutex<Board>,
+        agent: &str,
+        time: Duration,
+        stop: &Stop,
+        paused: &dyn Fn() -> bool,
+    ) -> Reply {
         let deadline = Instant::now() + time;
         let stopped = || Reply::json(&json!({"asked": false, "stopped": true}));
         let ticket = {
             let board = lock(board);
             let mut state = lock(&self.0);
             state.notice(&board);
-            if stop.is_set() {
+            if stop.is_set() || paused() {
                 return stopped();
             }
             let call = std::mem::take(&mut state.pending);
@@ -932,12 +942,9 @@ fn run(
         Some(files) => files.apply(board, company, &agent.name, args),
         None => dispatch(board, company, agent, tool, args),
     });
-    done.map_err(|e| {
-        let why = format!("{e:#}");
-        match why.contains("unknown item id") || why.contains("unknown comment id") {
-            true => anyhow::anyhow!("{why}. It may have been deleted: look with board_read."),
-            false => e,
-        }
+    done.map_err(|e| match e.chain().any(|e| e.is::<Unknown>()) {
+        true => anyhow::anyhow!("{e:#}. It may have been deleted: look with board_read."),
+        false => e,
     })
 }
 
@@ -1126,7 +1133,7 @@ fn view(board: &Board, args: &Value) -> Result<Reply> {
         max_side: 2048,
     };
     let picture = refdesk_render::render(&scene, &board.storage)
-        .with_context(|| format!("drawing the board view"))?;
+        .with_context(|| "drawing the board view".to_string())?;
     let png = refdesk_render::png(&picture)?;
     Ok(Reply::json(
         &json!({"region": view.region(size), "pixels": pixels, "revision": board.doc.revision}),
@@ -1300,6 +1307,34 @@ mod tests {
             assert_eq!(watch.join().unwrap(), json!({"asked": false}));
         });
         assert_eq!(w.host.host.company.said()[0].text, "Done.", "still shown");
+    }
+
+    /// The person can switch AIs off between a call's first look and the moment it
+    /// begins to wait. That must not leave a wait or a question behind.
+    #[test]
+    fn switching_off_leaves_no_wait_that_was_just_beginning() {
+        let w = Window::open();
+        let (board, desk) = (&w.host.host.board, &w.host.desk);
+        let company = &w.host.host.company;
+        // As late as it gets: the call has been let in, and now it is off.
+        company.pause(true);
+        desk.dismiss();
+        let long = Duration::from_secs(60);
+        let paused = || company.paused();
+        let reply = desk.watch(board, "a", long, &Stop::default(), &paused);
+        assert!(reply.text[0].contains("stopped"), "{reply:?}");
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        let agent = Agent {
+            id: "a".into(),
+            name: "a".into(),
+        };
+        let args = json!({"path": elsewhere.path().join("x.png")});
+        let why = w
+            .host
+            .ask(&agent, "board_add_image", &args, &Stop::default());
+        assert_eq!(why.unwrap_err(), PAUSED);
+        assert!(w.host.gate.question().is_none());
     }
 
     #[test]

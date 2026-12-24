@@ -56,7 +56,9 @@ pub fn system_fonts_ready() -> bool {
 pub fn preload_system_fonts() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        std::thread::spawn(|| {
+        // Where there are no threads, as on the web, they load when a text first
+        // needs them.
+        let _ = std::thread::Builder::new().spawn(|| {
             system();
         });
     });

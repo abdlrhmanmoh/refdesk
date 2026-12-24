@@ -22,6 +22,15 @@ pub(super) struct Comments {
     answer: String,
 }
 
+impl Comments {
+    fn on(id: u64) -> Self {
+        Self {
+            open: Some(id),
+            answer: String::new(),
+        }
+    }
+}
+
 pub(super) fn field() -> egui::Id {
     egui::Id::unique("comment_answer")
 }
@@ -39,7 +48,7 @@ fn brief(comment: &Comment) -> String {
         return "Comment".into();
     };
     let mut text: String = first.text.chars().take(60).collect();
-    if first.text.chars().count() > 60 {
+    if text.len() < first.text.len() {
         text.push('…');
     }
     format!("{}: {}", by(&first.by), text.replace('\n', " "))
@@ -83,8 +92,12 @@ impl BoardApp {
             })
             .collect();
         drop(board);
-        open.retain(|c| Some(c.id) == self.comments.open || area.contains(spots[&c.id]));
+        let chosen = |c: &Comment| Some(c.id) == self.comments.open;
+        open.retain(|c| chosen(c) || area.contains(spots[&c.id]));
+        // The open one is always among them, and drawn over the others.
+        open.sort_by_key(|c| !chosen(c));
         open.truncate(PINS);
+        open.reverse();
 
         let mut press = None;
         for comment in &open {
@@ -114,10 +127,7 @@ impl BoardApp {
         };
         let done = match press {
             Press::Open(id) => {
-                self.comments = Comments {
-                    open: Some(id),
-                    answer: String::new(),
-                };
+                self.comments = Comments::on(id);
                 Ok(())
             }
             Press::Close => {
@@ -258,10 +268,7 @@ impl BoardApp {
         let to = board.doc.view;
         self.widget.moved(from, board.selection.clone(), to);
         drop(board);
-        self.comments = Comments {
-            open: Some(id),
-            answer: String::new(),
-        };
+        self.comments = Comments::on(id);
         self.help = None;
         self.hidden = false;
     }
@@ -278,7 +285,8 @@ fn pin(ctx: &egui::Context, comment: &Comment, at: Pos2, chosen: bool, on: bool)
         .show(ctx, |ui| {
             let sense = if on { Sense::CLICK } else { Sense::empty() };
             let (rect, response) = ui.allocate_exact_size(vec2(2., 2.) * RADIUS, sense);
-            let name = format!("Comment, {}", brief(comment));
+            let words = brief(comment);
+            let name = format!("Comment, {words}");
             response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name.as_str()));
             // Coral while it waits for the person, sand once they have answered.
@@ -302,7 +310,7 @@ fn pin(ctx: &egui::Context, comment: &Comment, at: Pos2, chosen: bool, on: bool)
                 egui::FontId::proportional(13.),
                 Color32::from_rgb(0x18, 0x1a, 0x1f),
             );
-            response.on_hover_text(brief(comment)).clicked()
+            response.on_hover_text(words).clicked()
         });
     shown.inner
 }

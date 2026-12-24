@@ -24,7 +24,7 @@ pub(crate) fn map<T: Send>(n: usize, step: usize, f: impl Fn(usize) -> T + Sync)
         }
     };
     let mut parts = std::thread::scope(|s| {
-        let others: Vec<_> = (1..threads).map(|_| s.spawn(&work)).collect();
+        let others: Vec<_> = (1..threads).map(|_| s.spawn(work)).collect();
         let mut parts = work();
         for t in others {
             parts.extend(t.join().expect("a worker thread panicked"));

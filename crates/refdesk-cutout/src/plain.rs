@@ -106,7 +106,7 @@ pub fn remove(source: &RgbaImage, background: [u8; 3], cancel: &Cancel) -> Resul
     out.par_chunks_exact_mut(w * 4)
         .zip(state.par_chunks(w))
         .for_each(|(row, state)| {
-            for (p, &s) in row.chunks_exact_mut(4).zip(state) {
+            for (p, &s) in row.as_chunks_mut::<4>().0.iter_mut().zip(state) {
                 if s == REMOVED || p[3] == 0 {
                     p.fill(0);
                 }

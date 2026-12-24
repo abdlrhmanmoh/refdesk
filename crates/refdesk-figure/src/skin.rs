@@ -413,7 +413,7 @@ fn neighbours(idx: &[u32], count: usize) -> (Vec<u32>, Vec<u32>) {
     }
     let mut fill = from.clone();
     let mut near = vec![0u32; idx.len()];
-    for t in idx.chunks_exact(3) {
+    for t in idx.as_chunks::<3>().0 {
         for e in 0..3 {
             let slot = &mut fill[t[e] as usize];
             near[*slot as usize] = t[(e + 1) % 3];

@@ -4,7 +4,7 @@
 
 use super::icons::{Icon, IconButton, swatch};
 use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin};
-use crate::company::whom;
+use crate::company::{items, whom};
 use egui::accesskit::{HasPopup, Role};
 use egui::{Align, Color32, Layout, RichText, Ui};
 use refdesk_core::Shape;
@@ -542,8 +542,8 @@ impl BoardApp {
             board.doc.items.len() - board.doc.unknown_items(),
         ) {
             (_, 0) => "Space + drag to pan · Scroll to zoom".into(),
-            (&[id], n) => picture_line(&board, id).unwrap_or_else(|| count(n)),
-            ([], n) => count(n),
+            (&[id], n) => picture_line(&board, id).unwrap_or_else(|| items(n)),
+            ([], n) => items(n),
             (several, _) => format!("{} selected", several.len()),
         }
     }
@@ -594,33 +594,23 @@ impl BoardApp {
                 Help::Shortcuts => {
                     ui.heading(name);
                     ui.add_space(8.);
-                    let height = ui.ctx().content_rect().height() - 140.;
-                    egui::ScrollArea::vertical()
-                        .max_height(height)
-                        // At once, or the dialog grows with every frame and its
-                        // button moves away from the pointer.
-                        .min_scrolled_height(height)
-                        .show(ui, |ui| {
-                            egui::Grid::new("shortcuts")
-                                .num_columns(2)
-                                .spacing([32., 6.])
-                                .show(ui, |ui| {
-                                    for (name, keys) in SHORTCUTS {
-                                        ui.label(name);
-                                        ui.weak(platform::keys(keys));
-                                        ui.end_row();
-                                    }
-                                });
-                        });
+                    scrolled(ui, |ui| {
+                        egui::Grid::new("shortcuts")
+                            .num_columns(2)
+                            .spacing([32., 6.])
+                            .show(ui, |ui| {
+                                for (name, keys) in SHORTCUTS {
+                                    ui.label(name);
+                                    ui.weak(platform::keys(keys));
+                                    ui.end_row();
+                                }
+                            });
+                    });
                 }
                 Help::Assistants => {
                     ui.heading(name);
                     ui.add_space(8.);
-                    let height = ui.ctx().content_rect().height() - 140.;
-                    egui::ScrollArea::vertical()
-                        .max_height(height)
-                        .min_scrolled_height(height)
-                        .show(ui, |ui| self.assistants(ui));
+                    scrolled(ui, |ui| self.assistants(ui));
                 }
                 Help::OnTop => {
                     ui.set_max_width(380.);
@@ -655,19 +645,23 @@ impl BoardApp {
     }
 }
 
+/// What may be longer than the window in a dialog.
+fn scrolled(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
+    let height = ui.ctx().content_rect().height() - 140.;
+    egui::ScrollArea::vertical()
+        .max_height(height)
+        // At once, or the dialog grows with every frame and its button moves
+        // away from the pointer.
+        .min_scrolled_height(height)
+        .show(ui, show);
+}
+
 /// Tell screen readers what a part of the window is.
 fn part(ui: &Ui, role: Role, name: &str) {
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
         node.set_role(role);
         node.set_label(name);
     });
-}
-
-fn count(items: usize) -> String {
-    match items {
-        1 => "1 item".into(),
-        n => format!("{n} items"),
-    }
 }
 
 /// Where a picture came from and its size.

@@ -61,7 +61,8 @@ appears.
 - **The window thread never decodes, encodes, loads a model or touches the disk.** Workers do, with bounded queues and
   requests that are dropped once they are off screen.
 - **Idle means idle.** No repaint without input, animation or arriving data.
-- **One look.** A board drawn by `refdesk-canvas` and by `refdesk-render` has to match. Notes are the same pixels.
+- **One look.** A board drawn by `refdesk-canvas` and by `refdesk-render` has to match. Notes are the same pixels. How a line bends and how colors are
+  mixed is written once, in `refdesk-core/src/look.rs`, and `refdesk-canvas/tests/same.rs` compares the two.
 - **Originals are never changed.** Files are stored byte for byte; crops, turns and grayscale are drawn.
 - **Files are untrusted.** Every parser has size and count limits and returns an error instead of panicking.
 - **AI file reads need consent.** The board's own folder and data sent directly in a call are free; any other path is

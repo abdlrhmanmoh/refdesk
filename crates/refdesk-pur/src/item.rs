@@ -40,6 +40,8 @@ fn coordinate(v: f64) -> f64 {
         0.
     }
 }
+// Unlike `clamp` this makes a number of what is none.
+#[allow(clippy::manual_clamp)]
 fn extent(v: f64) -> f64 {
     v.max(1e-3).min(1e6)
 }

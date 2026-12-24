@@ -78,7 +78,7 @@ fn elements(mut data: &[u8]) -> impl Iterator<Item = (u64, &[u8])> {
     })
 }
 
-fn element<'a>(data: &'a [u8], id: u64) -> Option<&'a [u8]> {
+fn element(data: &[u8], id: u64) -> Option<&[u8]> {
     elements(data).find(|e| e.0 == id).map(|e| e.1)
 }
 

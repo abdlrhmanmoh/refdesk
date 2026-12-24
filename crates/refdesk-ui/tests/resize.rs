@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use egui::{Modifiers, vec2};
+use egui::vec2;
 use refdesk_core::{Change, Edit, Shape};
 use refdesk_ui::Mark;
 

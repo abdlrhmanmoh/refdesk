@@ -1,7 +1,5 @@
 //! The crop tool and the color picker, driven through the widget without a GPU.
 
-// Not every helper is needed here.
-#[allow(dead_code)]
 mod common;
 
 use common::*;

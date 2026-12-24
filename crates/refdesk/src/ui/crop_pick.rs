@@ -221,7 +221,7 @@ fn c_drag_and_enter_crop_in_one_step_that_undo_takes_back() {
     let storage = lock(&w.h.state().board).storage.clone();
     let picture = w.picture();
     let (kind, key) = picture.asset().unwrap();
-    assert_eq!(storage.bytes(kind, &key).unwrap(), file());
+    assert_eq!(storage.bytes(kind, key).unwrap(), file());
     w.h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     w.settle();
     near(w.picture().bounds, PICTURE);

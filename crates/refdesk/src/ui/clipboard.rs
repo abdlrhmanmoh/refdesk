@@ -177,23 +177,21 @@ impl BoardApp {
 
     /// Take in what the clipboard workers did.
     pub(super) fn poll_clipboard(&mut self, ctx: &egui::Context) {
-        if let Some((serial, task)) = &self.clipboard.copying {
-            if let Some(done) = task.poll() {
-                let serial = *serial;
-                self.clipboard.copying = None;
-                // A newer copy has taken over; this one is stale.
-                if serial == self.clipboard.serial {
-                    match done {
-                        Some(Ok(clip)) => {
-                            let marker = format!("refdesk-clip:{serial}");
-                            ctx.copy_text(marker.clone());
-                            self.clipboard.clip = Some((marker, clip));
-                        }
-                        Some(Err(e)) => self.error = Some(e),
-                        None => {
-                            self.error = Some("Copying the selection failed unexpectedly.".into())
-                        }
+        if let Some((serial, task)) = &self.clipboard.copying
+            && let Some(done) = task.poll()
+        {
+            let serial = *serial;
+            self.clipboard.copying = None;
+            // A newer copy has taken over; this one is stale.
+            if serial == self.clipboard.serial {
+                match done {
+                    Some(Ok(clip)) => {
+                        let marker = format!("refdesk-clip:{serial}");
+                        ctx.copy_text(marker.clone());
+                        self.clipboard.clip = Some((marker, clip));
                     }
+                    Some(Err(e)) => self.error = Some(e),
+                    None => self.error = Some("Copying the selection failed unexpectedly.".into()),
                 }
             }
         }

@@ -429,7 +429,8 @@ fn numbers_and_pins_respect_unknown_items() {
         },
         Op::Group { ids: vec![1, 50] },
     ] {
-        let error = board.edit(vec![op], PERSON).unwrap_err().to_string();
+        let error = board.edit(vec![op], PERSON).unwrap_err();
+        let error = format!("{error:#}");
         assert!(error.contains("newer Refdesk"), "{error}");
     }
     let shown = board.state(0, 50, None);

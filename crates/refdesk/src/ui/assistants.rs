@@ -5,7 +5,7 @@
 use super::icons::{dot, lamp};
 use super::toolbar::Help;
 use super::{BoardApp, Notice, lock};
-use crate::company::{Doing, News, who, whom};
+use crate::company::{Doing, News, plainly, who, whom};
 use egui::{Color32, RichText, Ui};
 use refdesk_core::CORAL;
 use refdesk_engine::platform;
@@ -118,7 +118,7 @@ impl BoardApp {
                 "{} wanted to add {} from another folder, but had no answer in time. Ask it to \
                  try again, then answer here.",
                 who(&by),
-                super::question::plainly(&file),
+                plainly(&file),
             )));
         }
         if let Some(time) = self.company.settles() {
@@ -286,7 +286,7 @@ impl BoardApp {
         let (folders, files) = self.gate.list();
         let folders = folders.iter().map(|f| (f, "with all that is in it"));
         for (path, what) in folders.chain(files.iter().map(|f| (f, ""))) {
-            let name = super::question::plainly(&platform::shown(path));
+            let name = plainly(&platform::shown(path));
             ui.horizontal_wrapped(|ui| {
                 let stop = ui.small_button("Stop allowing");
                 if stop

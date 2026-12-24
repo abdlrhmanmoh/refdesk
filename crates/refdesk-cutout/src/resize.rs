@@ -51,7 +51,12 @@ pub fn resize(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
                 line.fill(0.0);
                 for (k, weight) in row.weights.iter().enumerate() {
                     let from = &source[(row.start + k) * stride..][..stride];
-                    for (sum, p) in line.chunks_exact_mut(4).zip(from.chunks_exact(4)) {
+                    for (sum, p) in line
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(from.chunks_exact(4))
+                    {
                         let alpha = p[3] as f32 * weight;
                         let colour = alpha / 255.0;
                         sum[0] += p[0] as f32 * colour;
@@ -60,7 +65,7 @@ pub fn resize(image: &RgbaImage, width: u32, height: u32) -> RgbaImage {
                         sum[3] += alpha;
                     }
                 }
-                for (out, column) in out.chunks_exact_mut(4).zip(&columns) {
+                for (out, column) in out.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
                     let mut sum = [0f32; 4];
                     let from = line[column.start * 4..].chunks_exact(4);
                     for (p, weight) in from.zip(&column.weights) {

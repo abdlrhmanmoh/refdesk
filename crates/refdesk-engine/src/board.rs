@@ -39,6 +39,22 @@ pub use select::{Clip, ClipFile, Layer};
 /// Undo steps kept for each author while a board is open.
 pub const HISTORY: usize = 100;
 
+/// An id that is not on the board, for a caller that has more to say about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unknown {
+    Item(u64),
+    Comment(u64),
+}
+impl std::fmt::Display for Unknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Item(id) => write!(f, "unknown item id {id}"),
+            Self::Comment(id) => write!(f, "unknown comment id {id}"),
+        }
+    }
+}
+impl std::error::Error for Unknown {}
+
 pub struct Board {
     /// Read freely. Change `view` directly; change items through the methods,
     /// or between `begin` and `commit`.
@@ -151,7 +167,7 @@ impl Board {
     }
     pub fn index(&self, id: u64) -> Result<usize> {
         let at = self.doc.items.iter().position(|i| i.id == id);
-        let at = at.with_context(|| format!("unknown item id {id}"))?;
+        let at = at.ok_or(Unknown::Item(id))?;
         ensure!(
             !self.doc.items[at].is_unknown(),
             "item {id} was made by a newer Refdesk. This one keeps it but cannot show or change it."

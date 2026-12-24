@@ -233,15 +233,16 @@ impl Board {
         Ok(ids)
     }
 
+    fn chosen_items(&self) -> Result<Vec<Item>> {
+        let chosen = self.chosen().into_iter();
+        let items: Vec<Item> = chosen.map(|n| self.doc.items[n].clone()).collect();
+        ensure!(!items.is_empty(), "Select something first");
+        Ok(items)
+    }
+
     pub fn duplicate(&mut self, offset: Pt) -> Result<Vec<u64>> {
         self.idle_only()?;
-        let copies: Vec<Item> = self
-            .chosen()
-            .into_iter()
-            .map(|n| self.doc.items[n].clone())
-            .collect();
-        ensure!(!copies.is_empty(), "Select something first");
-        self.add_copies(copies, offset)
+        self.add_copies(self.chosen_items()?, offset)
     }
 
     /// Restack the selection, keeping its own order.
@@ -275,13 +276,7 @@ impl Board {
     /// The selection with its files. See `Clip::gather` for doing this on a
     /// worker instead.
     pub fn copy(&self) -> Result<Clip> {
-        let items: Vec<Item> = self
-            .chosen()
-            .into_iter()
-            .map(|n| self.doc.items[n].clone())
-            .collect();
-        ensure!(!items.is_empty(), "Select something first");
-        Clip::gather(items, &self.storage)
+        Clip::gather(self.chosen_items()?, &self.storage)
     }
 
     /// Paste centred on `at`. Without it, a little beside the originals when

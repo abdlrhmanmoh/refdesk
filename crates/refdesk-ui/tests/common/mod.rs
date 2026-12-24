@@ -1,5 +1,8 @@
 //! A board widget over an in-memory source, for the integration tests.
 
+// Each test uses a part of these.
+#![allow(dead_code)]
+
 use egui::{Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::Harness;
 use refdesk_core::{AssetKind, Assets, Edit, Item, Picture, Pt, Shape, View};

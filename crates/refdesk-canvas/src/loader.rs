@@ -4,7 +4,7 @@
 use crate::{NoteRenderer, atlas};
 use anyhow::{Context as _, Result};
 use image::{RgbaImage, imageops};
-use refdesk_core::{AssetKind, Assets, Item, decode};
+use refdesk_core::{AssetKind, Assets, Item, decode, look};
 use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -272,14 +272,7 @@ fn load(shared: &Shared, job: &Job) -> Result<Option<Pixels>> {
 }
 
 fn premultiply(mut image: RgbaImage) -> RgbaImage {
-    for p in image.pixels_mut() {
-        let a = u32::from(p[3]);
-        if a != 255 {
-            for c in 0..3 {
-                p[c] = ((u32::from(p[c]) * a + 127) / 255) as u8;
-            }
-        }
-    }
+    look::premultiply(&mut image);
     image
 }
 /// Shrink to at most `side` on the longer edge; never enlarge.

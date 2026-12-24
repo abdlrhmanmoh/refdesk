@@ -243,7 +243,7 @@ mod permissions {
             board.edit(vec![rect(1.)], PERSON).unwrap();
             board.request_save().unwrap();
             let mut value = [0; 32];
-            let n = getxattr(&document(&board), "user.xdg.tags", &mut value[..]).unwrap();
+            let n = getxattr(document(&board), "user.xdg.tags", &mut value[..]).unwrap();
             assert_eq!(&value[..n], b"studies");
         }
     }

@@ -26,6 +26,7 @@ pub fn serve(host: &dyn Host, input: impl BufRead, output: impl Write + Send) ->
         input,
         output,
         tools::instructions(true),
+        false,
         &|agent, tool, args, stop| calls.run(host, agent, tool, args, stop),
     )
 }
@@ -44,6 +45,7 @@ pub fn forward(
         input,
         output,
         tools::instructions(false),
+        true,
         &|agent, tool, args, stop| {
             let request = client::request(agent, tool, args, stop.is_told());
             let exchange = || client::exchange(socket, &request, client::patience(tool), stop);
@@ -183,10 +185,12 @@ impl<W: Write + Send> Session<'_, W> {
     }
 }
 
+/// `person`: there is one to ask, so a call may wait for them.
 fn lines<W: Write + Send>(
     mut input: impl BufRead,
     output: W,
     instructions: &str,
+    person: bool,
     run: &Run,
 ) -> io::Result<()> {
     let session = Session {
@@ -202,7 +206,8 @@ fn lines<W: Write + Send>(
     };
     let mut words = true;
     thread::scope(|scope| {
-        // Calls are done one after another in the order they came, except for waiting.
+        // Calls are done one after another in the order they came. Those that may wait for the person run beside them,
+        // or one question would hold up all that comes after it.
         let (queue, jobs) = mpsc::channel::<Job>();
         scope.spawn(move || jobs.into_iter().for_each(|job| session.finish(job)));
         let mut line = Vec::new();
@@ -289,7 +294,8 @@ fn lines<W: Write + Send>(
                 stop,
                 words,
             };
-            if waits {
+            let aside = waits || person && call && protocol::names_files(&job.message);
+            if aside {
                 scope.spawn(move || session.finish(job));
             } else if queue.send(job).is_err() {
                 break Ok(());

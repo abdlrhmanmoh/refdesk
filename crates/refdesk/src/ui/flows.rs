@@ -793,7 +793,7 @@ fn a_board_from_a_newer_version_is_not_called_damaged() {
         assert!(w.shows("was made by a newer Refdesk. It is not shown here, but kept."));
         assert!(!w.shows("damaged"));
         assert_eq!(w.shows("1 detail in "), lost);
-        assert_eq!(w.shows("2 items"), true, "the unknown one is not counted");
+        assert!(w.shows("2 items"), "the unknown one is not counted");
         // Panning is enough for a save on the way out.
         lock(&w.h.state().board).doc.view.center = [40., 50.];
         w.ask_to_close();

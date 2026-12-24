@@ -48,18 +48,30 @@ pub enum Doing {
 struct Ai {
     id: String,
     name: String,
-    /// When each of its waits began.
-    waits: Vec<Instant>,
-    calls: usize,
+    /// Its calls that are not done, by number, and since when it waits in them.
+    calls: Vec<(u64, Option<Instant>)>,
     last: Instant,
 }
 
 impl Ai {
+    /// Since when it waits for the person.
+    fn waits(&self) -> Option<Instant> {
+        self.calls.iter().filter_map(|c| c.1).max()
+    }
+
+    /// What it does, without since when.
+    fn kind(&self) -> u8 {
+        match self.doing() {
+            Doing::Listening => 0,
+            Doing::Working => 1,
+            Doing::Nothing(_) => 2,
+        }
+    }
     fn doing(&self) -> Doing {
         let ago = self.last.elapsed();
-        if !self.waits.is_empty() {
+        if self.waits().is_some() {
             Doing::Listening
-        } else if self.calls > 0 || ago < WORKING {
+        } else if !self.calls.is_empty() || ago < WORKING {
             Doing::Working
         } else {
             Doing::Nothing(ago)
@@ -97,8 +109,6 @@ pub struct Summary {
     /// The one that gets a message sent now.
     pub listener: Option<String>,
     pub working: bool,
-    /// Whether any AI has called since the window opened.
-    pub any: bool,
 }
 
 #[derive(Default)]
@@ -111,6 +121,8 @@ struct State {
     unread: usize,
     news: Vec<News>,
     paused: bool,
+    /// Goes up with every call.
+    calls: u64,
 }
 
 #[derive(Default)]
@@ -125,7 +137,9 @@ impl Company {
     pub fn enter(&self, agent: &Agent, waits: bool) -> Visit<'_> {
         let mut state = self.state();
         let now = Instant::now();
-        let mut ai = match state.ais.iter().position(|a| a.id == agent.id) {
+        let known = state.ais.iter().position(|a| a.id == agent.id);
+        let before = known.map(|n| (n + 1 == state.ais.len(), state.ais[n].kind()));
+        let mut ai = match known {
             Some(n) => state.ais.remove(n),
             None => {
                 if state.ais.len() >= AIS {
@@ -134,23 +148,23 @@ impl Company {
                 Ai {
                     id: agent.id.clone(),
                     name: String::new(),
-                    waits: Vec::new(),
-                    calls: 0,
+                    calls: Vec::new(),
                     last: now,
                 }
             }
         };
         ai.name.clone_from(&agent.name);
         ai.last = now;
-        match waits {
-            true => ai.waits.push(now),
-            false => ai.calls += 1,
-        }
+        state.calls += 1;
+        let number = state.calls;
+        ai.calls.push((number, waits.then_some(now)));
+        let news = before != Some((true, ai.kind()));
         state.ais.push(ai);
         Visit {
             company: self,
             id: agent.id.clone(),
-            wait: waits.then_some(now),
+            number,
+            news,
         }
     }
 
@@ -170,9 +184,9 @@ impl Company {
     pub fn summary(&self) -> Summary {
         let state = self.state();
         // A message goes to the one that started waiting last.
-        let listening = state.ais.iter().filter(|a| !a.waits.is_empty());
+        let listening = state.ais.iter().filter(|a| a.waits().is_some());
         let count = listening.clone().count();
-        let listener = listening.max_by_key(|a| a.waits.last().copied());
+        let listener = listening.max_by_key(|a| a.waits());
         let working = state.ais.iter().rev().find(|a| a.doing() == Doing::Working);
         let text = match (listener, working) {
             _ if state.paused => "AI access is off".into(),
@@ -186,16 +200,17 @@ impl Company {
             text,
             listener: listener.filter(|_| !state.paused).map(|a| a.name.clone()),
             working: listener.is_none() && working.is_some(),
-            any: !state.ais.is_empty(),
         }
     }
 
-    /// When the summary may change without a call.
+    /// When what an AI does changes without a call.
     pub fn settles(&self) -> Option<Duration> {
         let state = self.state();
+        // Only one that is done with its calls goes from working to nothing.
         let left = state
             .ais
             .iter()
+            .filter(|a| a.calls.is_empty())
             .map(|a| WORKING.saturating_sub(a.last.elapsed()));
         left.filter(|d| !d.is_zero()).min()
     }
@@ -264,24 +279,38 @@ impl Company {
 pub struct Visit<'a> {
     company: &'a Company,
     id: String,
-    wait: Option<Instant>,
+    number: u64,
+    /// Whether the window has something new to show for it.
+    pub news: bool,
 }
 
-impl Drop for Visit<'_> {
-    fn drop(&mut self) {
+impl Visit<'_> {
+    /// End it. True if the window has something new to show for that.
+    pub fn leave(self) -> bool {
+        let kind = || {
+            let state = self.company.state();
+            state.ais.iter().find(|a| a.id == self.id).map(Ai::kind)
+        };
+        let before = kind();
+        self.end();
+        before != kind()
+    }
+
+    /// Safe to do twice.
+    fn end(&self) {
         let mut state = self.company.state();
         let Some(ai) = state.ais.iter_mut().find(|a| a.id == self.id) else {
             return;
         };
-        match self.wait {
-            Some(since) => {
-                if let Some(n) = ai.waits.iter().position(|w| *w == since) {
-                    ai.waits.remove(n);
-                }
-            }
-            None => ai.calls = ai.calls.saturating_sub(1),
-        }
+        ai.calls.retain(|c| c.0 != self.number);
         ai.last = Instant::now();
+    }
+}
+
+/// Also when the call panics.
+impl Drop for Visit<'_> {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 
@@ -297,26 +326,47 @@ pub fn difference(before: &[Item], after: &[Item]) -> Option<String> {
         }
     }
     let deleted = old.len();
-    let count = |n: usize| match n {
-        1 => "1 item".to_owned(),
-        n => format!("{n} items"),
-    };
     Some(match (added, changed, deleted) {
         (0, 0, 0) => {
-            let ids = |items: &[Item]| items.iter().map(|i| i.id).collect::<Vec<_>>();
+            let ids = |all: &[Item]| all.iter().map(|i| i.id).collect::<Vec<_>>();
             if ids(before) == ids(after) {
                 return None;
             }
             "changed what lies on top".into()
         }
-        (n, 0, 0) => format!("added {}", count(n)),
-        (0, n, 0) => format!("changed {}", count(n)),
-        (0, 0, n) => format!("deleted {}", count(n)),
-        (0, n, d) => format!("changed {} and deleted {d}", count(n)),
-        (a, n, 0) => format!("added {} and changed {n}", count(a)),
-        (a, 0, d) => format!("added {} and deleted {d}", count(a)),
-        (a, n, d) => format!("added {}, changed {n} and deleted {d}", count(a)),
+        (n, 0, 0) => format!("added {}", items(n)),
+        (0, n, 0) => format!("changed {}", items(n)),
+        (0, 0, n) => format!("deleted {}", items(n)),
+        (0, n, d) => format!("changed {} and deleted {d}", items(n)),
+        (a, n, 0) => format!("added {} and changed {n}", items(a)),
+        (a, 0, d) => format!("added {} and deleted {d}", items(a)),
+        (a, n, d) => format!("added {}, changed {n} and deleted {d}", items(a)),
     })
+}
+
+/// "1 item" or "5 items".
+pub fn items(count: usize) -> String {
+    match count {
+        1 => "1 item".into(),
+        n => format!("{n} items"),
+    }
+}
+
+/// A name from the outside, with what could make it look like another spelled
+/// out: line breaks, and letters that turn or hide the text around them.
+pub fn plainly(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let hides = matches!(c,
+            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}');
+        if c.is_control() || hides {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -353,6 +403,23 @@ mod tests {
         }
         assert_eq!(c.summary().text, "No AI is listening");
         assert_eq!(c.settles(), None);
+    }
+
+    /// Also when the few words at the bottom of the window stay the same.
+    #[test]
+    fn a_visit_says_whether_the_window_has_something_new_to_show() {
+        let c = Company::default();
+        let listening = c.enter(&agent("One"), true);
+        assert!(listening.news);
+        assert_eq!(c.settles(), None, "it does not go from working to nothing");
+        let before = c.summary();
+        let second = c.enter(&agent("Two"), false);
+        assert!(second.news, "another AI is there");
+        assert_eq!(c.summary(), before);
+        assert!(!second.leave(), "still working");
+        let again = c.enter(&agent("Two"), false);
+        assert!(!again.news && !again.leave());
+        assert!(listening.leave(), "no longer listening");
     }
 
     #[test]

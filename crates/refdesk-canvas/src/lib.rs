@@ -20,7 +20,7 @@ use gpu::{Globals, Gpu};
 use image::RgbaImage;
 use instance::Instance;
 use loader::Loader;
-use refdesk_core::{Assets, Item, Rect, View, rotate};
+use refdesk_core::{Assets, Item, Rect, View, look, rotate};
 use scene::{Encoder, Entry, LiveTexture, Patch, Scene};
 use std::{
     collections::{HashMap, HashSet},
@@ -379,14 +379,7 @@ impl Canvas {
                 );
                 self.bytes.clear();
                 self.bytes.extend_from_slice(pixels);
-                for p in self.bytes.chunks_exact_mut(4) {
-                    if p[3] != 255 {
-                        let a = u32::from(p[3]);
-                        for v in &mut p[..3] {
-                            *v = ((u32::from(*v) * a + 127) / 255) as u8;
-                        }
-                    }
-                }
+                look::premultiply(&mut self.bytes);
                 // The next frame of a video only replaces the pixels.
                 if let Some(old) = self.live.get(&id)
                     && old.size == size
@@ -635,7 +628,7 @@ impl Canvas {
             shelf: [0, 0, 0],
         };
         if let Some(color) = frame.background {
-            let [r, g, b] = instance::rgb(color);
+            let [r, g, b] = look::rgb(color);
             layout.screen(Instance::at(
                 camera.center,
                 instance::BACKGROUND,
@@ -704,7 +697,7 @@ impl Canvas {
             });
             board.grid_step = step as f32;
             board.grid_phase = phase;
-            board.grid_color = if frame.background.is_some_and(instance::light) {
+            board.grid_color = if frame.background.is_some_and(look::is_light) {
                 [0., 0., 0., 0.2]
             } else {
                 [0.13, 0.13, 0.13, 0.13]

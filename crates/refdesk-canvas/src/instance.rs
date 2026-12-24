@@ -2,7 +2,11 @@
 //! kind, so mixed neighbours stay in one draw call. Nothing here depends on the
 //! camera: moving it never re-encodes anything.
 use bytemuck::{Pod, Zeroable};
-use refdesk_core::{Item, Pt, Shape, arrow_head, rotate};
+use refdesk_core::{
+    Item, Pt, Shape, arrow_head,
+    look::{flatten, rgb},
+    rotate,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -62,23 +66,10 @@ pub(crate) struct Shown {
     pub covers: Option<[f64; 2]>,
 }
 
-pub(crate) fn rgb(color: &str) -> [u8; 3] {
-    let v = color
-        .get(1..)
-        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-        .unwrap_or_default();
-    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
-}
 fn rgba(color: &str, alpha: f64) -> [u8; 4] {
     let [r, g, b] = rgb(color);
     [r, g, b, (alpha.clamp(0., 1.) * 255.).round() as u8]
 }
-/// The same rule the notes use to pick black or white ink.
-pub(crate) fn light(color: &str) -> bool {
-    let [r, g, b] = rgb(color).map(u32::from);
-    r * 3 + g * 6 + b > 1377
-}
-
 pub(crate) fn anchor(p: Pt) -> ([i32; 2], [f32; 2]) {
     let p = p.map(|v| v.clamp(-1e9, 1e9));
     let cell = p.map(f64::floor);
@@ -104,42 +95,6 @@ impl Instance {
 /// that overlapping segments do not add up to a darker color.
 pub(crate) fn needs_mask(item: &Item, instances: usize) -> bool {
     item.opacity < 1. && item.is_path() && instances > 1
-}
-
-/// Round gentle bends as `strokePath` in the web painter does; real corners
-/// stay sharp. The curves are split finely enough to look smooth at any zoom.
-pub(crate) fn flatten(points: &[Pt], out: &mut Vec<Pt>) {
-    out.clear();
-    let Some((&first, rest)) = points.split_first() else {
-        return;
-    };
-    out.push(first);
-    for w in points.windows(3) {
-        let [a, b, c] = [w[0], w[1], w[2]];
-        let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
-        let bend = (u[0] * v[1] - u[1] * v[0])
-            .atan2(u[0] * v[0] + u[1] * v[1])
-            .abs();
-        let (lu, lv) = (u[0].hypot(u[1]), v[0].hypot(v[1]));
-        let k = lu.min(lv) / 2.;
-        // A curve that stays within a tenth of a unit of the corner is the corner.
-        if bend > 0.6 || k * bend / 4. < 0.1 {
-            out.push(b);
-            continue;
-        }
-        let s = [b[0] - u[0] / lu * k, b[1] - u[1] / lu * k];
-        let e = [b[0] + v[0] / lv * k, b[1] + v[1] / lv * k];
-        let steps = (bend / 0.08).ceil().max(2.) as usize;
-        out.push(s);
-        for n in 1..=steps {
-            let t = n as f64 / steps as f64;
-            let q = |i: usize| (1. - t) * (1. - t) * s[i] + 2. * t * (1. - t) * b[i] + t * t * e[i];
-            out.push([q(0), q(1)]);
-        }
-    }
-    if let Some(&last) = rest.last() {
-        out.push(last);
-    }
 }
 
 /// One capsule for each segment. `radius` gives the pen's half width at a point.

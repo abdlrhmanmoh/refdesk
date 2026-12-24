@@ -9,6 +9,7 @@ pub mod document;
 mod edit;
 mod extra;
 mod files;
+pub mod look;
 
 pub use archive::PackedBoard;
 pub use assets::{Assets, MAX_IMAGE, decode, valid_asset};

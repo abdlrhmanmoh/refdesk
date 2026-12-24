@@ -13,3 +13,6 @@ rayon = "1"
 # Only the ONNX reader: the extra operator sets are not used by the network.
 rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
 rten-tensor = "0.28"
+
+[lints]
+workspace = true

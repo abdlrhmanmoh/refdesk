@@ -13,7 +13,6 @@ serde_json.workspace = true
 image.workspace = true
 refdesk-core.workspace = true
 refdesk-engine.workspace = true
-refdesk-canvas.workspace = true
 refdesk-render.workspace = true
 refdesk-text.workspace = true
 refdesk-mcp.workspace = true
@@ -22,7 +21,6 @@ refdesk-ui.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
-wgpu.workspace = true
 rfd = "0.17"
 # The version and features of egui's own clipboard.
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
@@ -42,3 +40,6 @@ winresource = "0.1"
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }
+
+[lints]
+workspace = true

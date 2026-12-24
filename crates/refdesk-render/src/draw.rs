@@ -1,5 +1,9 @@
 //! One item on a pixmap, as `drawItem` of the web version draws it.
-use refdesk_core::{Item, Pt, Rect, Shape, arrow_head, rotate};
+use refdesk_core::{
+    Item, Pt, Rect, Shape, arrow_head,
+    look::{THINNEST, flatten, premultiply, rgb},
+    rotate,
+};
 use refdesk_text::{Command, Mark, Raster, note_ink};
 use tiny_skia::{
     BlendMode, Color, FillRule, FilterQuality, IntSize, LineCap, LineJoin, Paint, Path,
@@ -19,14 +23,6 @@ impl Camera {
             y * self.zoom + self.offset[1],
         ]
     }
-}
-
-fn rgb(color: &str) -> [u8; 3] {
-    let v = color
-        .get(1..)
-        .and_then(|h| u32::from_str_radix(h, 16).ok())
-        .unwrap_or_default();
-    [(v >> 16) as u8, (v >> 8) as u8, v as u8]
 }
 
 pub(crate) fn solid(color: &str, opacity: f64) -> Paint<'static> {
@@ -71,11 +67,44 @@ fn rounded([x, y, w, h]: [f32; 4], radius: f32) -> Option<Path> {
     p.finish()
 }
 
+/// What lies between two circles, up to the lines that touch both. It turns the
+/// way circles do, so that where the two overlap they do not cancel out.
+fn taper(path: &mut PathBuilder, (a, ra): ([f32; 2], f32), (b, rb): ([f32; 2], f32)) {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let length = dx.hypot(dy);
+    // One circle holds the other.
+    if length <= (ra - rb).abs() || length == 0. {
+        return;
+    }
+    let (ux, uy) = (dx / length, dy / length);
+    let along = (ra - rb) / length;
+    let across = (1. - along * along).sqrt();
+    let touch = |c: [f32; 2], r: f32, side: f32| {
+        let (n, m) = (along * r, across * r * side);
+        (c[0] + ux * n - uy * m, c[1] + uy * n + ux * m)
+    };
+    for (n, (x, y)) in [
+        touch(a, ra, -1.),
+        touch(b, rb, -1.),
+        touch(b, rb, 1.),
+        touch(a, ra, 1.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match n {
+            0 => path.move_to(x, y),
+            _ => path.line_to(x, y),
+        }
+    }
+    path.close();
+}
+
 /// Strokes, arrows and rectangles. Each is a single fill, so that a translucent
 /// one has no darker places where it crosses itself.
 pub(crate) fn path_item(canvas: &mut PixmapMut, item: &Item, camera: Camera) {
     let paint = solid(&item.color, item.opacity);
-    let width = item.size * camera.zoom;
+    let width = (item.size * camera.zoom).max(THINNEST);
     let center = item.center();
     let px = |p: Pt| {
         let [x, y] = camera.pixel(rotate(p, center, item.rot));
@@ -93,34 +122,25 @@ pub(crate) fn path_item(canvas: &mut PixmapMut, item: &Item, camera: Camera) {
         }
     };
     match &item.shape {
-        Shape::Stroke { points, pressure } if points.len() == 1 => {
-            let (x, y) = px(points[0]);
-            let r = width / 2. * pressure.first().map_or(1., |&p| f64::from(p));
-            path.push_circle(x, y, r as f32);
-            if let Some(path) = path.finish() {
-                canvas.fill_path(
-                    &path,
-                    &paint,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
+        Shape::Stroke { points, pressure }
+            if points.len() == 1 || pressure.len() == points.len() =>
+        {
+            // As wide at each point as the pen was pressed there.
+            let ends: Vec<_> = points
+                .iter()
+                .enumerate()
+                .map(|(n, &p)| {
+                    let press = pressure.get(n).map_or(1., |&p| f64::from(p));
+                    let width = (item.size * camera.zoom * press).max(THINNEST);
+                    let (x, y) = px(p);
+                    ([x, y], (width / 2.) as f32)
+                })
+                .collect();
+            for &([x, y], r) in &ends {
+                path.push_circle(x, y, r);
             }
-            return;
-        }
-        Shape::Stroke { points, pressure } if pressure.len() == points.len() => {
-            // One outline for each segment, filled together.
-            for (p, f) in points.windows(2).zip(pressure.windows(2)) {
-                let width = width * f64::from(f[0] + f[1]) / 2.;
-                let mut segment = PathBuilder::new();
-                line(&mut segment, p);
-                let outline = segment
-                    .finish()
-                    .filter(|_| width > 0.)
-                    .and_then(|s| s.stroke(&round_stroke(width), 1.));
-                if let Some(outline) = outline {
-                    path.push_path(&outline);
-                }
+            for pair in ends.windows(2) {
+                taper(&mut path, pair[0], pair[1]);
             }
             if let Some(path) = path.finish() {
                 canvas.fill_path(
@@ -134,30 +154,9 @@ pub(crate) fn path_item(canvas: &mut PixmapMut, item: &Item, camera: Camera) {
             return;
         }
         Shape::Stroke { points, .. } => {
-            let Some(&first) = points.first() else { return };
-            let (x, y) = px(first);
-            path.move_to(x, y);
-            // Gentle bends are rounded, real corners stay sharp.
-            for n in points.windows(3) {
-                let [a, b, c] = [n[0], n[1], n[2]];
-                let (ux, uy) = (b[0] - a[0], b[1] - a[1]);
-                let (vx, vy) = (c[0] - b[0], c[1] - b[1]);
-                if (ux * vy - uy * vx).atan2(ux * vx + uy * vy).abs() > 0.6 {
-                    let (x, y) = px(b);
-                    path.line_to(x, y);
-                } else {
-                    let (lu, lv) = (ux.hypot(uy), vx.hypot(vy));
-                    let k = lu.min(lv) / 2.;
-                    let (lu, lv) = (lu.max(f64::MIN_POSITIVE), lv.max(f64::MIN_POSITIVE));
-                    let (x, y) = px([b[0] - ux / lu * k, b[1] - uy / lu * k]);
-                    path.line_to(x, y);
-                    let (cx, cy) = px(b);
-                    let (x, y) = px([b[0] + vx / lv * k, b[1] + vy / lv * k]);
-                    path.quad_to(cx, cy, x, y);
-                }
-            }
-            let (x, y) = px(points[points.len() - 1]);
-            path.line_to(x, y);
+            let mut bent = Vec::new();
+            flatten(points, &mut bent);
+            line(&mut path, &bent);
         }
         Shape::Arrow { points } => {
             line(&mut path, points);
@@ -374,7 +373,11 @@ struct Ink {
 fn glyph(canvas: &mut PixmapMut, raster: Raster, ink: &Ink) {
     let [r, g, b] = ink.color;
     match raster {
-        Raster::Image { image, at, zoom } if zoom == 1. => {
+        Raster::Image {
+            image,
+            at,
+            zoom: 1.,
+        } => {
             let alpha = (ink.alpha * 255.).round() as u32;
             let at = at.map(|v| v.round() as i32);
             blit(canvas, &image, at, ink.color, alpha, ink.clip);
@@ -432,9 +435,9 @@ fn glyph(canvas: &mut PixmapMut, raster: Raster, ink: &Ink) {
 }
 
 fn premultiplied(p: &[u8]) -> [u8; 4] {
-    let a = u16::from(p[3]);
-    let m = |c: u8| ((u16::from(c) * a + 127) / 255) as u8;
-    [m(p[0]), m(p[1]), m(p[2]), p[3]]
+    let mut p = [p[0], p[1], p[2], p[3]];
+    premultiply(&mut p);
+    p
 }
 
 /// A note with its paper, its top left at pixel `at` and `scale` pixels per

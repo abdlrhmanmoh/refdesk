@@ -397,8 +397,9 @@ pub fn serve(shared: &Shared, mut stream: TcpStream, port: u16, path: &str) -> i
     let takes_events = head
         .get("accept")
         .is_some_and(|a| a.contains("text/event-stream"));
-    if let Some(token) = protocol::watched(&message).filter(|_| takes_events) {
+    if let Some(token) = protocol::waits(&message).filter(|_| takes_events) {
         let token = token.clone();
+        stop.tell();
         let sent = telling(&mut stream, &token, &stop, || one(message, true));
         done();
         return sent;

@@ -153,10 +153,22 @@ struct Waiting {
     question: Arc<Question>,
     agent: String,
     stop: Stop,
-    asked: Instant,
+    /// When the call it is part of runs out.
+    end: Instant,
     /// Since when it is the one the person sees.
     since: Option<Instant>,
     outcome: Option<Outcome>,
+}
+
+impl Waiting {
+    /// When it goes away without an answer.
+    fn until(&self, patience: Duration) -> Instant {
+        // A client that hears that its call still runs does not give up on it.
+        match self.since {
+            Some(since) if !self.stop.is_told() => self.end.min(since + patience),
+            _ => self.end,
+        }
+    }
 }
 
 struct State {
@@ -305,7 +317,7 @@ impl Gate {
                 question: Arc::new(question),
                 agent: agent.id.clone(),
                 stop: stop.clone(),
-                asked: Instant::now(),
+                end,
                 since: None,
                 outcome: None,
             });
@@ -319,13 +331,9 @@ impl Gate {
             let mut state = self.state();
             let of = |w: &Waiting| w.question.ticket == ticket;
             let at = state.waiting.iter().position(of)?;
-            // One that hears that its call still runs does not give up on it.
-            let patience = match stop.is_told() {
-                true => Duration::from_secs(LONGEST_ASK),
-                false => state.patience,
-            };
+            let patience = state.patience;
             let one = &mut state.waiting[at];
-            let until = one.since.map_or(end, |since| end.min(since + patience));
+            let until = one.until(patience);
             left = until.saturating_duration_since(Instant::now());
             let outcome = one.outcome.take();
             if outcome.is_none() && !stop.has_left() && !left.is_zero() {
@@ -333,7 +341,10 @@ impl Gate {
             }
             let gone = state.waiting.remove(at).question;
             if outcome.is_none() && !stop.has_left() {
-                state.missed = Some((gone.agent.clone(), gone.files[0].clone()));
+                state.missed = Some((
+                    gone.agent.clone(),
+                    gone.files.first().cloned().unwrap_or_default(),
+                ));
             }
             state.next();
             break outcome;
@@ -354,12 +365,7 @@ impl Gate {
     pub fn left(&self) -> Option<Duration> {
         let state = self.state();
         let first = state.waiting.iter().find(|w| w.outcome.is_none())?;
-        let patience = match first.stop.is_told() {
-            true => Duration::from_secs(LONGEST_ASK),
-            false => state.patience,
-        };
-        let end = first.asked + Duration::from_secs(LONGEST_ASK);
-        let until = (first.since? + patience).min(end);
+        let until = first.until(state.patience);
         Some(until.saturating_duration_since(Instant::now()))
     }
 
@@ -746,6 +752,28 @@ mod tests {
         // It was no answer: the next try asks again.
         let (done, _) = d.asked(&["pics/a.png"], &[Answer::Files]);
         assert_eq!(done, Ok(()));
+    }
+
+    /// A call has one end for all its questions, and the window counts down to it.
+    #[test]
+    fn the_time_left_is_that_of_the_whole_call() {
+        let now = Instant::now();
+        let waiting = |since: u64, end: u64| Waiting {
+            question: Arc::new(Question {
+                ticket: 1,
+                agent: String::new(),
+                folder: PathBuf::new(),
+                files: Vec::new(),
+            }),
+            agent: String::new(),
+            stop: Stop::default(),
+            end: now + Duration::from_secs(end),
+            since: Some(now + Duration::from_secs(since)),
+            outcome: None,
+        };
+        let left = |w: Waiting| (w.until(Duration::from_secs(50)) - now).as_secs();
+        assert_eq!(left(waiting(0, 300)), 50);
+        assert_eq!(left(waiting(280, 300)), 300);
     }
 
     #[test]

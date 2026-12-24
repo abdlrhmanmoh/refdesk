@@ -29,7 +29,7 @@ fn cell_color(cx: u32, cy: u32) -> [u8; 3] {
     [
         30 + 30 * cx as u8,
         30 + 30 * cy as u8,
-        if (cx + cy) % 2 == 0 { 40 } else { 220 },
+        if (cx + cy).is_multiple_of(2) { 40 } else { 220 },
     ]
 }
 fn cells(side: u32) -> RgbaImage {
