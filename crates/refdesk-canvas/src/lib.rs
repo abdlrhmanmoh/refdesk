@@ -7,7 +7,8 @@
 //! the caller has set. Moving the camera only changes a uniform.
 //!
 //! Nothing here decodes or reads files on the calling thread: workers do, and
-//! wake the window through the callback when there is something new to show.
+//! wake the window through the callback when there is something new to show. Only
+//! where there are no threads, as on the web, each frame does a little of it.
 mod atlas;
 mod gpu;
 mod instance;
@@ -26,9 +27,9 @@ use std::{
     collections::{HashMap, HashSet},
     ops::Range,
     sync::Arc,
-    time::{Duration, Instant},
 };
 use store::Store;
+use web_time::{Duration, Instant};
 
 /// Notes are redrawn sharply once the zoom has been still this long.
 const SETTLE: Duration = Duration::from_millis(150);
@@ -43,7 +44,7 @@ pub struct Options {
     pub budget: usize,
     /// Roughly how many bytes of pictures one frame may upload.
     pub upload_per_frame: usize,
-    /// Decoding threads.
+    /// Decoding threads. With none, or where none can start, `prepare` decodes.
     pub workers: usize,
     pub notes: NoteRenderer,
 }
@@ -499,6 +500,7 @@ impl Canvas {
 
     /// Copy finished pictures to the GPU, a few per frame.
     fn receive(&mut self, settled: bool) {
+        self.loader.work_here();
         let mut uploaded = 0;
         while uploaded < self.options.upload_per_frame {
             let Some(done) = self.loader.take() else {

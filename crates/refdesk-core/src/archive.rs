@@ -8,11 +8,14 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashSet,
     fs::{File, Metadata},
-    io::{BufReader, Read},
+    io::{BufReader, Cursor, Read, Seek},
     path::Path,
     sync::{Arc, Mutex},
 };
 use zip::{CompressionMethod, ZipArchive};
+
+mod write;
+pub use write::*;
 
 pub const TAIL: [&str; 4] = [
     "manifest.json",
@@ -29,7 +32,10 @@ pub const MAX_THUMB: u64 = 2 << 20;
 pub const MAX_MEDIA: u64 = 256 << 20;
 pub const MAX_POSTER: u64 = 16 << 20;
 pub const MAX_DOC: u64 = 128 << 20;
-type Reader = ZipArchive<BufReader<File>>;
+/// Where an archive is read from: a file, or memory on the web, which has none.
+trait Source: Read + Seek + Send {}
+impl<T: Read + Seek + Send> Source for T {}
+type Reader = ZipArchive<Box<dyn Source>>;
 
 /// A read-only snapshot. Image bytes are read on demand from the same open file,
 /// even if the editor replaces the project while a background load is running.
@@ -163,8 +169,9 @@ fn member(zip: &mut Reader, name: &str, limit: u64) -> Result<Vec<u8>> {
 
 /// Archive metadata retained by the editor for incremental saves.
 pub struct Index {
-    pub reader: Mutex<Reader>,
-    pub metadata: Metadata,
+    reader: Mutex<Reader>,
+    /// Of the file as it was opened. None when it was read from memory.
+    pub metadata: Option<Metadata>,
     pub images: HashSet<String>,
     pub tail: u64,
     pub document: Vec<u8>,
@@ -189,11 +196,19 @@ impl Index {
     /// The container has to be sound; what is in it may be damaged or missing
     /// its files. Also returns how much was left out, as `parse_loose` counts.
     pub fn open_loose(path: &Path) -> Result<(Self, Document, Lost)> {
-        let index = Self::parse(File::open(path)?)?;
-        let (mut doc, mut lost) = Document::parse_loose(&index.document)?;
-        index.check_version(&doc)?;
-        lost.damaged += check_members(&index, &mut doc, true)?;
-        Ok((index, doc, lost))
+        Self::parse(File::open(path)?)?.loose()
+    }
+
+    /// The same for a file that is in memory.
+    pub fn read_loose(bytes: Vec<u8>) -> Result<(Self, Document, Lost)> {
+        Self::scan(Box::new(Cursor::new(bytes)), None)?.loose()
+    }
+
+    fn loose(self) -> Result<(Self, Document, Lost)> {
+        let (mut doc, mut lost) = Document::parse_loose(&self.document)?;
+        self.check_version(&doc)?;
+        lost.damaged += check_members(&self, &mut doc, true)?;
+        Ok((self, doc, lost))
     }
 
     fn check_version(&self, doc: &Document) -> Result<()> {
@@ -216,7 +231,11 @@ impl Index {
     /// Check the container without deserializing a document just written by the editor.
     pub fn parse(f: File) -> Result<Self> {
         let metadata = f.metadata()?;
-        let mut zip = ZipArchive::new(BufReader::new(f)).context("Not a readable Refdesk ZIP")?;
+        Self::scan(Box::new(BufReader::new(f)), Some(metadata))
+    }
+
+    fn scan(source: Box<dyn Source>, metadata: Option<Metadata>) -> Result<Self> {
+        let mut zip = ZipArchive::new(source).context("Not a readable Refdesk ZIP")?;
         ensure!(
             zip.len() >= 5
                 && zip.len() <= 1_000_005

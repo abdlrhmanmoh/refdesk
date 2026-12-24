@@ -1,36 +1,44 @@
-# Refdesk on the web (spike)
+# Refdesk on the web
 
-The shared `refdesk-ui` widget over a memory document: drop pictures
-anywhere to put them on the board, pan/zoom/drag as on the desktop.
-Nothing persists yet — no OPFS and no file handles; a reload
-starts empty. This shell proves `refdesk-core`, `refdesk-canvas` and
-`refdesk-ui` run in a browser; persistence is the next step.
+The board of the desktop in a browser: add pictures, move, resize and crop them, draw, and write notes. The board stays in
+the browser, on this computer; **Save** downloads it as a `.refdesk` file, the same as the desktop's, and **Open…** or
+dropping one brings it back. Nothing is sent anywhere. What is missing is in [STATUS](../../docs/STATUS.md#on-the-web).
+
+It needs WebGL 2 or WebGPU, and a browser from about 2023 on (WebAssembly with SIMD, Web Locks). The page says so when
+something is missing. It has only been tested in Chromium.
 
 ## Build
 
 ```sh
-cargo install trunk --locked   # once
+rustup target add wasm32-unknown-unknown
+cargo install trunk --locked --version 0.22.3   # once
 cd apps/refdesk-web
-trunk build --release          # -> dist/
+trunk serve --release                           # or trunk build --release, into dist/
 ```
 
-Trunk drives `wasm-bindgen` at the version pinned in `Cargo.lock`.
-`wasm-opt` is currently off (`data-wasm-opt="0"` in `index.html`)
-because trunk's download of binaryen timed out here; re-enable with
-`data-wasm-opt="z"` once it is installed. Serve `dist/` over http(s)
-or localhost —
-`file://` cannot work (wasm streaming compilation and workers need a
-secure context).
+Trunk downloads `wasm-bindgen`, at the version in `Cargo.lock`, and `wasm-opt`, at the one in `Trunk.toml`. If the second
+takes too long, put `wasm-opt` from [binaryen](https://github.com/WebAssembly/binaryen/releases) on the `PATH`.
 
-## Hosting
+## Test
 
-Static files only; no server code. Requirements, as in the Craft
-suite's hosting notes:
+`cargo test -p refdesk-web` tests the board, the bar, and that the desktop's engine and the page open each other's files. The rest needs
+the built page and a browser, with Node 20 or newer:
 
-- Serve `.wasm` as `application/wasm` and `.js` as `text/javascript`,
-  or streaming compilation is disabled.
-- Compress `.wasm`/`.js` (gzip or brotli) at the server or CDN.
-- `Cross-Origin-Opener-Policy: same-origin` and
-  `Cross-Origin-Embedder-Policy: require-corp` are forwarded for
-  parity with threaded builds; this build uses no `SharedArrayBuffer`
-  and works without them.
+```sh
+cd apps/refdesk-web/test
+npm ci && npx playwright install chromium       # once
+npm test                                        # with WebGL
+REFDESK_GRAPHICS=webgpu npm test
+```
+
+The tests fail on any error in the console. Pictures of the page are left in `test/shots`. `desktop.refdesk` was written by the
+desktop program (`refdesk -b … --import … --run …`), with fields and an item that it does not know.
+
+## Host
+
+Static files only. The address has to start with `https://` (or be `localhost`): browsers keep Web Locks and WebGPU from
+others.
+
+- Serve `.wasm` as `application/wasm` and `.js` as `text/javascript`, and compress both.
+- The names of the files stay the same from one version to the next, so let browsers ask whether they are still current
+  (`Cache-Control: no-cache`).

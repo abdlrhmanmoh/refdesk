@@ -420,7 +420,9 @@ fn unpack(src: &Path, dst: &Path) -> Result<()> {
     left_out::report(&board);
     fs::create_dir_all(dst.join("images"))?;
     let mut files = archive::files_of_board(&board.doc);
-    archive::keep_available(&mut files, &board.storage, &board.doc);
+    archive::keep_available(&mut files, &board.doc, |kind, key| {
+        board.storage.has(kind, key)
+    });
     for (kind, key) in files {
         let bytes = board.storage.bytes(kind, &key)?;
         let out = dst.join(kind.folder()).join(&key);

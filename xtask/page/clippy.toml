@@ -1,0 +1,11 @@
+# What panics in a browser. `cargo xtask wasm` applies this to the crates that run
+# in the page, as they are built for it: tests and other systems may use all of it.
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "it panics in a browser", replacement = "web_time::Instant::now" },
+    { path = "std::time::SystemTime::now", reason = "it panics in a browser", replacement = "web_time::SystemTime::now" },
+    { path = "std::thread::spawn", reason = "it panics in a browser; Builder::spawn returns an error" },
+    { path = "std::thread::sleep", reason = "it panics in a browser" },
+    { path = "std::thread::park", reason = "it panics in a browser" },
+    { path = "std::process::id", reason = "it panics in a browser" },
+    { path = "std::env::temp_dir", reason = "it panics in a browser" },
+]

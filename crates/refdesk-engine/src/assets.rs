@@ -6,8 +6,8 @@ use crate::archive::Storage;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use image::{DynamicImage, ImageFormat};
 use refdesk_core::{
-    FileKind, Item, MAX_IMAGE, Model, PAPER, Picture, Shape, archive::MAX_MEDIA, decode,
-    exif_orientation, sniff,
+    FileKind, IMPORT_WIDTH, Item, MAX_IMAGE, Model, PAPER, Picture, Shape, archive::MAX_MEDIA,
+    decode, picture_item, sniff,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -24,8 +24,6 @@ const MEDIA_LIMIT: u64 = MAX_MEDIA;
 /// A ZIP of pictures or a model with its files.
 const ZIP_ENTRIES: usize = 10_000;
 const ZIP_BYTES: u64 = 1 << 30;
-/// Width of an imported picture or video when none is asked for.
-const WIDTH: f64 = 480.;
 const MODEL_SIDE: f64 = 420.;
 /// The most files beside a model that someone can be asked about.
 const SIDE_FILES: usize = 1000;
@@ -52,11 +50,6 @@ fn read_file(file: fs::File, limit: u64) -> Result<Vec<u8>> {
     file.take(limit + 1).read_to_end(&mut out)?;
     ensure!(out.len() as u64 <= limit, "file is over {} MB", limit >> 20);
     Ok(out)
-}
-
-/// The small preview kept beside each picture.
-pub fn thumbnail(bytes: &[u8]) -> Result<Vec<u8>> {
-    encode(&decode(bytes)?.thumbnail(128, 128), ImageFormat::Png)
 }
 
 fn encode(image: &DynamicImage, format: ImageFormat) -> Result<Vec<u8>> {
@@ -88,9 +81,13 @@ fn save_preview(storage: &Storage, key: &str, image: &DynamicImage) {
 }
 
 /// An item of `size` board units at the origin, without an id yet.
-/// Its file is already stored and goes again when the item cannot be used.
 fn item(storage: &Storage, shape: Shape, size: [f64; 2]) -> Result<Item> {
-    let item = Item::new(0, shape, [0., 0., size[0], size[1]], PAPER, 1.);
+    let bounds = [0., 0., size[0], size[1]];
+    valid(storage, Item::new(0, shape, bounds, PAPER, 1.))
+}
+
+/// The item's file is already stored and goes again when it cannot be used.
+fn valid(storage: &Storage, item: Item) -> Result<Item> {
     if let Err(e) = item.valid() {
         discard(storage, [&item]);
         return Err(e);
@@ -111,27 +108,9 @@ fn picture(
     );
     let image = decode(bytes)?;
     let pixels = [image.width(), image.height()];
-    let (turns, mirror) = exif_orientation(bytes);
-    let [w, h] = if turns % 2 == 1 {
-        [pixels[1], pixels[0]]
-    } else {
-        pixels
-    };
-    let width = width.unwrap_or(f64::from(w).min(WIDTH));
     let key = storage.add(ext, bytes)?;
     save_preview(storage, &key, &image);
-    item(
-        storage,
-        Shape::Image(Picture {
-            asset: key,
-            name,
-            pixels: Some(pixels),
-            turns,
-            mirror,
-            ..Picture::default()
-        }),
-        [width, width * f64::from(h) / f64::from(w)],
-    )
+    valid(storage, picture_item(key, name, bytes, pixels, width))
 }
 
 fn movie(
@@ -142,7 +121,7 @@ fn movie(
     width: Option<f64>,
 ) -> Result<Item> {
     let pixels = video::size(bytes, ext).context("This video is damaged or has no picture")?;
-    let width = width.unwrap_or(f64::from(pixels[0]).min(WIDTH));
+    let width = width.unwrap_or(f64::from(pixels[0]).min(IMPORT_WIDTH));
     let height = width * f64::from(pixels[1]) / f64::from(pixels[0]);
     let key = storage.add(ext, bytes)?;
     item(

@@ -54,26 +54,47 @@ pub enum Command {
     ExportSelection,
 }
 
-/// The commands pressed this frame; none while `typing` in a text field.
+/// A key that went down.
+struct Press {
+    key: Key,
+    /// As they were then: a quick Ctrl+Z can be over before the frame begins.
+    modifiers: egui::Modifiers,
+    repeat: bool,
+}
+
+impl Press {
+    fn of(event: &egui::Event) -> Option<Self> {
+        match *event {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } => Some(Self {
+                key,
+                modifiers,
+                repeat,
+            }),
+            _ => None,
+        }
+    }
+    fn key_pressed(&self, key: Key) -> bool {
+        self.key == key
+    }
+}
+
+/// The commands pressed this frame, in order; none while `typing` in a text field.
 pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
     if typing {
         return vec![];
     }
-    ctx.input(|i| {
+    let pressed: Vec<Press> = ctx.input(|i| i.events.iter().filter_map(Press::of).collect());
+    let of = |i: Press| {
         let (command, shift, alt) = (i.modifiers.command, i.modifiers.shift, i.modifiers.alt);
         let plain = !command && !alt;
         // It changes the shape each time, so a key held down counts once.
-        let rect = i.events.iter().any(|event| {
-            matches!(
-                event,
-                egui::Event::Key {
-                    key: Key::R,
-                    pressed: true,
-                    repeat: false,
-                    ..
-                }
-            )
-        });
+        let rect = i.key == Key::R && !i.repeat;
         [
             (Command::Escape, i.key_pressed(Key::Escape)),
             (Command::Tool(Tool::Select), plain && i.key_pressed(Key::V)),
@@ -138,6 +159,47 @@ pub fn commands(ctx: &egui::Context, typing: bool) -> Vec<Command> {
         ]
         .into_iter()
         .filter_map(|(c, pressed)| pressed.then_some(c))
-        .collect()
-    })
+    };
+    pressed.into_iter().flat_map(of).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers};
+
+    #[test]
+    fn quick_keys_count_in_order_and_with_what_was_held_then() {
+        let key = |key, modifiers| {
+            [true, false].map(|pressed| Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers,
+            })
+        };
+        let events = [
+            &key(Key::V, Modifiers::NONE)[..],
+            &[Event::ModifiersChanged(Modifiers::COMMAND)],
+            &key(Key::A, Modifiers::COMMAND),
+            &[Event::ModifiersChanged(Modifiers::NONE)],
+            &key(Key::Delete, Modifiers::NONE),
+        ];
+        let input = egui::RawInput {
+            events: events.concat(),
+            ..Default::default()
+        };
+        let mut found = vec![];
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(input, |ui| found = commands(ui.ctx(), false));
+        // Nobody draws it.
+        out.textures_delta.clear();
+        let wanted = [
+            Command::Tool(Tool::Select),
+            Command::SelectAll,
+            Command::Delete,
+        ];
+        assert_eq!(found, wanted);
+    }
 }

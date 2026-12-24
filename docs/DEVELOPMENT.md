@@ -15,7 +15,7 @@ cargo build --release --locked        # target/release/refdesk
 cargo test --locked --workspace       # plain `cargo test` only tests the app crate
 cargo xtask layers                    # crate tiers
 rustup target add wasm32-unknown-unknown
-cargo xtask wasm                      # crates that must keep compiling for the web
+cargo xtask wasm                      # crates that must keep compiling for the web, and running in a page
 ```
 
 `cargo xtask ci` runs both xtask checks. The canvas pixel tests render offscreen; without a graphics adapter they print `skipped` and pass. CI installs a software Vulkan driver on Linux for that reason.
@@ -31,7 +31,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo run --release -p refdesk-canvas --example bench   # offscreen frame costs
 ```
 
-The web shell is built separately with Trunk. See [apps/refdesk-web](../apps/refdesk-web/README.md).
+The web version is built and tested separately, with Trunk and Playwright. See [apps/refdesk-web](../apps/refdesk-web/README.md).
 
 ### On Windows
 

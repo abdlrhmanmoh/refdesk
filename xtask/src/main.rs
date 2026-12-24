@@ -37,6 +37,17 @@ const WASM_PACKAGES: &[&str] = &[
     "refdesk-web",
 ];
 
+/// The ones that run in the page, not only compile. There std has no clock and no
+/// threads, and what asks for them panics: `xtask/page/clippy.toml` lists it.
+const PAGE_PACKAGES: &[&str] = &[
+    "refdesk-core",
+    "refdesk-text",
+    "refdesk-render",
+    "refdesk-canvas",
+    "refdesk-ui",
+    "refdesk-web",
+];
+
 /// Tier per workspace crate. A crate may depend only on lower tiers.
 fn tier(name: &str) -> Option<u8> {
     Some(match name {
@@ -154,6 +165,19 @@ fn cmd_wasm() -> bool {
             eprintln!("wasm check failed for {pkg}");
             ok = false;
         }
+    }
+    let rules = concat!(env!("CARGO_MANIFEST_DIR"), "/page");
+    let packages = PAGE_PACKAGES.iter().flat_map(|p| ["-p", p]);
+    let status = std::process::Command::new("cargo")
+        .env("CLIPPY_CONF_DIR", rules)
+        .args(["clippy", "--target", "wasm32-unknown-unknown"])
+        .args(packages)
+        .args(["--", "-D", "clippy::disallowed_methods"])
+        .status()
+        .expect("cargo clippy");
+    if !status.success() {
+        eprintln!("this would stop the page, or clippy failed");
+        ok = false;
     }
     ok
 }

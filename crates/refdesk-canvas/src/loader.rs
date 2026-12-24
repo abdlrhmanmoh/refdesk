@@ -8,16 +8,16 @@ use refdesk_core::{AssetKind, Assets, Item, decode, look};
 use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{
-        Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex},
     thread,
 };
+use web_time::{Duration, Instant};
 
 /// Finished pictures waiting for upload may take this much memory before the
 /// workers pause.
 const BACKLOG: usize = 96 << 20;
+/// How long a frame decodes where there are no workers.
+const SLICE: Duration = Duration::from_millis(10);
 /// The stored preview's longer edge.
 pub(crate) const THUMB: u32 = 128;
 
@@ -80,13 +80,23 @@ struct Shared {
     notes: NoteRenderer,
     wake: Arc<dyn Fn() + Send + Sync>,
     max_side: u32,
-    /// No worker thread could be spawned (wasm32): jobs decode in `push`.
-    // ponytail: inline decode blocks the caller; a Web Worker per addendum §6.5 if it janks.
-    inline: AtomicBool,
+}
+
+impl Shared {
+    fn next(&self, state: &mut State) -> Option<Job> {
+        if state.done_bytes >= BACKLOG {
+            return None;
+        }
+        let job = state.jobs.pop_front()?;
+        state.active += 1;
+        Some(job)
+    }
 }
 
 pub(crate) struct Loader {
     shared: Arc<Shared>,
+    /// There are no workers: see [`Loader::work_here`].
+    alone: bool,
 }
 
 impl Loader {
@@ -104,50 +114,50 @@ impl Loader {
             notes,
             wake,
             max_side,
-            inline: AtomicBool::new(false),
         });
-        let mut spawned = 0;
-        for _ in 0..workers.max(1) {
+        let mut alone = true;
+        for _ in 0..workers {
             let worker = shared.clone();
             // Without this thread the others still work; nothing to report.
-            // On wasm32 every spawn fails, which selects the inline path.
-            if thread::Builder::new()
+            // In a browser none can start.
+            let started = thread::Builder::new()
                 .name("refdesk-canvas".into())
-                .spawn(move || work(&worker))
-                .is_ok()
-            {
-                spawned += 1;
+                .spawn(move || work(&worker));
+            alone &= started.is_err();
+        }
+        Self { shared, alone }
+    }
+    /// Without workers, do some of the jobs now: at least one, so that they get
+    /// done, but no more than a frame has time for.
+    pub fn work_here(&self) {
+        if !self.alone {
+            return;
+        }
+        let start = Instant::now();
+        loop {
+            let job = self.shared.next(&mut self.shared.state.lock().unwrap());
+            let Some(job) = job else {
+                return;
+            };
+            finish(&self.shared, &job);
+            if start.elapsed() >= SLICE {
+                return;
             }
         }
-        if spawned == 0 {
-            shared.inline.store(true, Ordering::Relaxed);
-        }
-        Self { shared }
     }
     /// Forget every job no worker has started, and hand them back.
     pub fn cancel(&self) -> VecDeque<Job> {
         std::mem::take(&mut self.shared.state.lock().unwrap().jobs)
     }
     pub fn push(&self, jobs: impl IntoIterator<Item = Job>) {
-        self.shared.state.lock().unwrap().jobs.extend(jobs);
+        let mut state = self.shared.state.lock().unwrap();
+        state.jobs.extend(jobs);
+        let some = !state.jobs.is_empty();
+        drop(state);
         self.shared.work.notify_all();
-        if self.shared.inline.load(Ordering::Relaxed) {
-            loop {
-                let job = {
-                    let mut state = self.shared.state.lock().unwrap();
-                    if state.stop || state.done_bytes >= BACKLOG {
-                        break;
-                    }
-                    match state.jobs.pop_front() {
-                        Some(job) => {
-                            state.active += 1;
-                            job
-                        }
-                        None => break,
-                    }
-                };
-                finish(&self.shared, &job);
-            }
+        // The next frame does them.
+        if self.alone && some {
+            (self.shared.wake)();
         }
     }
     pub fn take(&self) -> Option<Done> {
@@ -190,10 +200,7 @@ fn work(shared: &Shared) {
                 if state.stop {
                     return;
                 }
-                if state.done_bytes < BACKLOG
-                    && let Some(job) = state.jobs.pop_front()
-                {
-                    state.active += 1;
+                if let Some(job) = shared.next(&mut state) {
                     break job;
                 }
                 state = shared.work.wait(state).unwrap();
@@ -358,8 +365,7 @@ fn halve(src: &[u8], [w, h]: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering, mpsc};
 
     /// Every read waits until the test lets it through.
     struct Gate {
@@ -416,6 +422,40 @@ mod tests {
         assert_eq!(*assets.read.lock().unwrap(), ["0.png", "wanted.png"]);
         assert!(loader.take().unwrap().result.is_err());
         assert_eq!((loader.working(), loader.waiting()), (0, 1));
+    }
+
+    #[test]
+    fn without_workers_each_frame_does_some_and_asks_for_the_next() {
+        struct Slow(AtomicUsize);
+        impl Assets for Slow {
+            fn bytes(&self, _: AssetKind, _: &str) -> Result<Vec<u8>> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                thread::sleep(SLICE);
+                anyhow::bail!("nothing here")
+            }
+        }
+        let assets = Arc::new(Slow(AtomicUsize::new(0)));
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wake = woken.clone();
+        let loader = Loader::new(
+            0,
+            4096,
+            assets.clone(),
+            Arc::new(|_, _| anyhow::bail!("no notes")),
+            Arc::new(move || {
+                wake.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let count = |n: &AtomicUsize| n.load(Ordering::Relaxed);
+        loader.push([1, 2, 3].map(|n| job(n, "a.png")));
+        assert_eq!((count(&assets.0), count(&woken)), (0, 1));
+        loader.work_here();
+        assert_eq!((count(&assets.0), count(&woken)), (1, 2));
+        assert_eq!((loader.working(), loader.waiting()), (2, 1));
+        loader.work_here();
+        loader.work_here();
+        loader.work_here();
+        assert_eq!((loader.working(), loader.waiting()), (0, 3));
     }
 
     #[test]

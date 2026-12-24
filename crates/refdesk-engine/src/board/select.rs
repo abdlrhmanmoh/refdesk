@@ -2,7 +2,7 @@
 //! copy and paste.
 use super::Board;
 use anyhow::{Context, Result, ensure};
-use refdesk_core::{AssetKind, Assets, Item, Pt, bounds, check_rect, inside};
+use refdesk_core::{AssetKind, Assets, Item, Pt, bounds, check_rect, inside, selection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -105,21 +105,9 @@ impl Board {
         }
     }
 
-    /// The item and its group, which are chosen together, without what is locked.
+    /// See [`selection::family`].
     pub fn family(&self, id: u64) -> Vec<u64> {
-        let Some(item) = self.get(id).filter(|i| !i.locked) else {
-            return vec![];
-        };
-        match item.group {
-            None => vec![id],
-            Some(group) => self
-                .doc
-                .items
-                .iter()
-                .filter(|i| i.group == Some(group) && !i.locked)
-                .map(|i| i.id)
-                .collect(),
-        }
+        selection::family(&self.doc.items, id)
     }
     /// The members of the group that all of the selection belongs to, if it has
     /// others than one.
@@ -134,32 +122,11 @@ impl Board {
     /// Select items and their groups, instead of or in addition to the others.
     /// Locked ones are left out.
     pub fn select(&mut self, ids: &[u64], add: bool) {
-        if !add {
-            self.selection.clear();
-        }
-        let mut seen: HashSet<u64> = self.selection.iter().copied().collect();
-        let mut groups = HashSet::new();
-        for &id in ids {
-            let Some(item) = self.get(id).filter(|i| !i.locked) else {
-                continue;
-            };
-            // A large marquee over one group must not rescan it for every member.
-            let members = match item.group {
-                Some(g) if !groups.insert(g) => vec![id],
-                _ => self.family(id),
-            };
-            self.selection
-                .extend(members.into_iter().filter(|&id| seen.insert(id)));
-        }
+        selection::select(&self.doc.items, &mut self.selection, ids, add);
     }
     /// Add an item and its group to the selection, or take them out.
     pub fn toggle(&mut self, id: u64) {
-        let family = self.family(id);
-        if family.iter().all(|id| self.selection.contains(id)) {
-            self.selection.retain(|id| !family.contains(id));
-        } else {
-            self.select(&[id], true);
-        }
+        selection::toggle(&self.doc.items, &mut self.selection, id);
     }
     /// Everything that is visible and not locked.
     pub fn select_all(&mut self) {

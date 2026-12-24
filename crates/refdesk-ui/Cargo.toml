@@ -16,6 +16,7 @@ egui-wgpu.workspace = true
 wgpu.workspace = true
 
 [dev-dependencies]
+egui = { workspace = true, features = ["default_fonts"] }
 egui_kittest.workspace = true
 anyhow.workspace = true
 image.workspace = true

@@ -1,6 +1,6 @@
-//! Where a board's files live, and the writer of the stored ZIP64 container.
-//! Immutable asset entries come first. The four mutable entries at the end can
-//! be replaced on an atomic copy-on-write clone.
+//! Where a board's files live, and saving into the stored ZIP64 container that
+//! `refdesk-core` reads and writes. Immutable asset entries come first. The four
+//! mutable entries at the end can be replaced on an atomic copy-on-write clone.
 //!
 //! A board is written as `refdesk-zip/1` unless its document needs version 2,
 //! so that older editors keep opening it.
@@ -11,14 +11,16 @@ use crate::{
     versions::Versions,
 };
 use anyhow::{Context, Result, ensure};
+pub use refdesk_core::archive::{Files, files_of, files_of_board, keep_available};
 use refdesk_core::{
-    AssetKind, Assets, BG, Extra, Item, View,
-    archive::{FORMAT, FORMAT_2, Index, MAX_DOC, MAX_MEDIA, MAX_POSTER, MIME, TAIL},
+    AssetKind, Assets, BG, Item, View,
+    archive::{
+        Index, MAX_MEDIA, MAX_POSTER, TAIL, add_files, add_posters, add_tail, poster_ids, write,
+    },
     document::{Document, Lost, V2},
 };
-use serde_json::json;
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::HashSet,
     fs::{self, File},
     io::{Seek, Write},
     path::{Path, PathBuf},
@@ -29,33 +31,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tempfile::{NamedTempFile, TempDir};
-use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+use zip::ZipWriter;
 
 #[cfg(test)]
 mod tests;
-
-type Writer<'a> = ZipWriter<&'a mut File>;
-/// Files a board refers to, sorted so that the same board packs the same way.
-pub type Files = BTreeSet<(AssetKind, String)>;
-
-/// Every file the items need, including originals behind cut-outs.
-pub fn files_of<'a>(items: impl IntoIterator<Item = &'a Item>) -> Files {
-    items
-        .into_iter()
-        .flat_map(Item::assets)
-        .map(|(kind, key)| (kind, key.to_owned()))
-        .collect()
-}
-
-/// Every file of a board: what its items need, and what a newer version's fields
-/// name. Which of the latter are really files is not known, so they may be
-/// missing.
-pub fn files_of_board(doc: &Document) -> Files {
-    let mut files = files_of(doc.items.iter());
-    let named = doc.extras().flat_map(Extra::files);
-    files.extend(named.map(|(kind, key)| (kind, key.to_owned())));
-    files
-}
 
 /// An open project's files. Cloning is cheap and clones may be used by workers.
 #[derive(Clone)]
@@ -79,10 +58,6 @@ fn fresh_key(ext: &str) -> Result<String> {
     let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let n = COUNT.fetch_add(1, Ordering::Relaxed);
     Ok(format!("{time}-{n}.{ext}"))
-}
-
-fn poster_name(id: u64) -> String {
-    format!("{id}.png")
 }
 
 impl Storage {
@@ -111,7 +86,7 @@ impl Storage {
         self.staging().join(kind.folder()).join(key)
     }
     fn poster_file(&self, id: u64) -> PathBuf {
-        self.staging().join("posters").join(poster_name(id))
+        self.staging().join("posters").join(format!("{id}.png"))
     }
     pub(crate) fn preview_file(&self, key: &str) -> PathBuf {
         self.staging().join(".previews").join(format!("{key}.png"))
@@ -234,99 +209,6 @@ impl Assets for Storage {
     }
 }
 
-fn put(w: &mut Writer<'_>, name: &str, data: &[u8]) -> Result<()> {
-    w.start_file(
-        name,
-        SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Stored)
-            .unix_permissions(0o644),
-    )?;
-    w.write_all(data)?;
-    Ok(())
-}
-
-fn add_file(w: &mut Writer<'_>, src: &Storage, kind: AssetKind, key: &str) -> Result<()> {
-    let original = src
-        .bytes(kind, key)
-        .with_context(|| format!("reading {key}"))?;
-    put(w, &format!("{}{key}", kind.folder()), &original)?;
-    if kind == AssetKind::Image {
-        // A picture that cannot be decoded must not stop the board from saving.
-        if let Some(t) = src.thumb(key).or_else(|| assets::thumbnail(&original).ok()) {
-            put(w, &format!("thumbnails/{key}.png"), &t)?;
-        }
-    }
-    Ok(())
-}
-
-/// Leaves out missing files that no item shows. Originals behind cut-outs only
-/// matter for touching them up again, so a missing one does not make the board
-/// unsavable.
-pub fn keep_available(files: &mut Files, src: &Storage, doc: &Document) {
-    let main: HashSet<&str> = doc
-        .items
-        .iter()
-        .filter_map(|i| i.asset())
-        .map(|(_, key)| key)
-        .collect();
-    files.retain(|(kind, key)| main.contains(key.as_str()) || src.has(*kind, key));
-}
-
-fn add_files(w: &mut Writer<'_>, src: &Storage, doc: &Document, mut files: Files) -> Result<()> {
-    keep_available(&mut files, src, doc);
-    for (kind, key) in &files {
-        add_file(w, src, *kind, key)?;
-    }
-    Ok(())
-}
-
-/// Ids of items whose stills belong in the project.
-fn poster_ids(doc: &Document) -> BTreeSet<u64> {
-    if doc.format != V2 {
-        return BTreeSet::new();
-    }
-    doc.items
-        .iter()
-        .filter(|i| matches!(i.asset(), Some((AssetKind::Video | AssetKind::Model, _))))
-        .map(|i| i.id)
-        .collect()
-}
-
-fn add_posters(
-    w: &mut Writer<'_>,
-    src: &Storage,
-    doc: &Document,
-    ids: &BTreeSet<u64>,
-) -> Result<()> {
-    for item in doc.items.iter().filter(|i| ids.contains(&i.id)) {
-        if let Some(png) = src.poster(item, 0) {
-            put(w, &format!("posters/{}", poster_name(item.id)), &png)?;
-        }
-    }
-    Ok(())
-}
-
-fn tail(
-    w: &mut Writer<'_>,
-    doc: &Document,
-    data: &[u8],
-    png: &[u8],
-    preview_revision: u64,
-) -> Result<()> {
-    ensure!(data.len() as u64 <= MAX_DOC, "board.json exceeds 128 MiB");
-    let format = if doc.format == V2 { FORMAT_2 } else { FORMAT };
-    let info = json!({"format":format,"document":"board.json","revision":doc.revision,"preview":"preview.png","preview_revision":preview_revision,"images":"images/","thumbnails":"thumbnails/","sketch_index":"sketches/paths.json"});
-    let paths = doc
-        .items
-        .iter()
-        .filter(|i| i.is_path() || matches!(i.shape, refdesk_core::Shape::Rect))
-        .collect::<Vec<_>>();
-    put(w, TAIL[0], &serde_json::to_vec_pretty(&info)?)?;
-    put(w, TAIL[1], data)?;
-    put(w, TAIL[2], &serde_json::to_vec(&paths)?)?;
-    put(w, TAIL[3], png)
-}
-
 /// The overview stored as `preview.png`. A board is saved even when it cannot
 /// be drawn.
 pub(crate) fn preview(src: &Storage, doc: &Document) -> Vec<u8> {
@@ -356,17 +238,21 @@ fn complete(
     src: &Storage,
     doc: &Document,
     data: &[u8],
-    files: Files,
+    mut files: Files,
     png: &[u8],
     preview_revision: u64,
 ) -> Result<NamedTempFile> {
     let mut out = platform::temp_beside(path)?;
-    let mut w = ZipWriter::new(out.as_file_mut());
-    put(&mut w, "mimetype", MIME)?;
-    add_files(&mut w, src, doc, files)?;
-    add_posters(&mut w, src, doc, &poster_ids(doc))?;
-    tail(&mut w, doc, data, png, preview_revision)?;
-    w.finish()?;
+    keep_available(&mut files, doc, |kind, key| src.has(kind, key));
+    write(
+        out.as_file_mut(),
+        src,
+        doc,
+        data,
+        &files,
+        png,
+        preview_revision,
+    )?;
     out.as_file().sync_all()?;
     Ok(out)
 }
@@ -437,8 +323,9 @@ impl Package {
         self.current.lock().unwrap().clone()
     }
     fn unchanged(&self, old: &Index) -> Result<()> {
+        let known = old.metadata.as_ref().map(stamp);
         ensure!(
-            stamp(&fs::metadata(&self.path)?) == stamp(&old.metadata),
+            known == Some(stamp(&fs::metadata(&self.path)?)),
             "Project changed outside Refdesk; use Save As instead"
         );
         Ok(())
@@ -478,13 +365,14 @@ impl Package {
         truncate.set_len(old.tail)?;
         let mut new = files_of_board(doc);
         new.retain(|(kind, key)| !old.members(*kind).contains(key));
-        add_files(&mut w, src, doc, new)?;
+        keep_available(&mut new, doc, |kind, key| src.has(kind, key));
+        add_files(&mut w, src, &new)?;
         let mut posters = poster_ids(doc);
         posters.retain(|id| !old.posters.contains(id));
         add_posters(&mut w, src, doc, &posters)?;
         match png {
-            Some(p) => tail(&mut w, doc, data, p, doc.revision)?,
-            None => tail(
+            Some(p) => add_tail(&mut w, doc, data, p, doc.revision)?,
+            None => add_tail(
                 &mut w,
                 doc,
                 data,

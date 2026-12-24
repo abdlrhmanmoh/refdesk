@@ -5,7 +5,7 @@ no GTK, Cairo, Pango or web view. Each crate knows only the ones above it.
 
 | Crate | Job |
 | --- | --- |
-| `refdesk-core` | Items, geometry, the document, reading packed projects, the `Assets` trait. No text layout, renderer or window |
+| `refdesk-core` | Items, geometry, the document, reading and writing `.refdesk` files, the `Assets` trait. No text layout, renderer or window |
 | `refdesk-text` | Shaping, wrapping and measuring notes with bundled fonts |
 | `refdesk-render` | CPU drawing: exports, headless jobs, MCP pictures, previews, notes as pictures for the canvas |
 | `refdesk-engine` | The live board: operations, undo, arranging, saving, imports, earlier versions |
@@ -15,7 +15,7 @@ no GTK, Cairo, Pango or web view. Each crate knows only the ones above it.
 | `refdesk-figure` | The posable body: builds, joints, poses, skin. Not used by the app yet |
 | `refdesk-model` | 3D: loading, posing, drawing, picking, lines on surfaces. Empty stub |
 | `refdesk-canvas` | The window's GPU board renderer |
-| `refdesk-ui` | The shared board widget (canvas callback, hit-testing, pan/zoom/drag intents) over a `BoardSource` trait; the desktop shell adapts the engine board, the web shell will adapt a memory document. Depends on egui/egui-wgpu only, never eframe/winit/rfd |
+| `refdesk-ui` | The shared board widget (canvas callback, hit-testing, pan/zoom/drag intents) over a `BoardSource` trait; the desktop shell adapts the engine board, the web shell adapts a document in memory. Depends on egui/egui-wgpu only, never eframe/winit/rfd |
 | `refdesk-mcp` | MCP messages, tool list and transports, behind a `Host` trait |
 | `refdesk` | The window, the command line, and everything wired together |
 
@@ -29,20 +29,24 @@ compiling for `wasm32-unknown-unknown` (everything except the `refdesk` app, `pu
 build is native-only — its code reads PureRef v1 on wasm and fails cleanly on v2 — and the stubs
 `media`/`model`).
 
-Compiling for wasm is not the same as running there. Runtime caveats, by crate:
+Compiling for wasm is not the same as running there. In a page the clock of `std` panics, no thread starts and there are
+no files. `cargo xtask wasm` also runs clippy with `xtask/page/clippy.toml` over the crates of the page, which refuses
+what panics there. By crate:
 
-- `refdesk-canvas` decodes on worker threads natively; where no thread can spawn (wasm32) it decodes
-  inline in `push`. A Web Worker is the upgrade path if that janks.
-- `refdesk-engine` saves and versions through the filesystem and a writer thread: desktop only in
-  practice. The web shell will hold a plain `core::Document` with in-memory assets instead.
+- `refdesk-canvas` decodes on worker threads. Where none can start, each frame decodes one picture, and more only within
+  10 ms, so a very large one stops the page for as long as it takes. Web Workers would end that.
+- `refdesk-core` reads and writes `.refdesk` files, on disk or in memory, for both programs.
+- `refdesk-engine` saves and versions through the file system and a writer thread: desktop only.
 - `refdesk-mcp` protocol, tools and HTTP run anywhere; the Unix-socket transport and stdio forwarding
   are native-only (`cfg(not(target_arch = "wasm32"))`).
 - `refdesk-render` falls back to one decode thread where parallelism is unavailable, which wasm gets.
+- `refdesk-text` has no system fonts in a page, so letters that the bundled fonts lack are not shown.
 
-The web shell (`apps/refdesk-web`, see its [README](../apps/refdesk-web/README.md)) drives the shared
-`refdesk-ui` widget from a memory document: dropped pictures only, nothing persists, and it has not been
-tried in a browser. The plan for persistence is file handles in IndexedDB and only the board JSON and
-thumbnails in OPFS.
+The web shell (`apps/refdesk-web`, see its [README](../apps/refdesk-web/README.md)) drives the shared `refdesk-ui` widget
+from a `Document` with its files in memory (`memory.rs`), with one list of undo steps, as only one person works there. The
+browser keeps that board in IndexedDB (`kept.rs`): new files first, then the document in one transaction, so what is
+kept is always whole. A Web Lock gives the board to one tab at a time. What only the browser can do is in `page.js`. Its bar
+is a small copy of the desktop's, until the two share one.
 
 ## Rules
 

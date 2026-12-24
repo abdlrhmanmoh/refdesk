@@ -6,8 +6,9 @@ use swash::FontRef;
 pub(crate) const SANS: &str = "IBM Plex Sans";
 pub(crate) const ARABIC: &str = "IBM Plex Sans Arabic";
 
-/// Sans first, then Arabic; regular before semibold.
-const FILES: [&[u8]; 4] = [
+/// Sans first, then Arabic; regular before semibold. Static, as a constant would be
+/// in the program once more for each use.
+static FILES: [&[u8]; 4] = [
     include_bytes!("../fonts/IBMPlexSans-Regular.ttf"),
     include_bytes!("../fonts/IBMPlexSans-SemiBold.ttf"),
     include_bytes!("../fonts/IBMPlexSansArabic-Regular.ttf"),
@@ -15,7 +16,7 @@ const FILES: [&[u8]; 4] = [
 ];
 
 /// The regular fonts by name, for the controls of a window to be written in.
-pub const CONTROLS: [(&str, &[u8]); 2] = [(SANS, FILES[0]), (ARABIC, FILES[2])];
+pub static CONTROLS: [(&str, &[u8]); 2] = [(SANS, FILES[0]), (ARABIC, FILES[2])];
 
 /// Text that the bundled fonts cover never looks at system fonts, so it is the
 /// same on every computer and nothing is scanned for it.

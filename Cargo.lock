@@ -680,16 +680,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "console_error_panic_hook"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
-dependencies = [
- "cfg-if",
- "wasm-bindgen",
-]
-
-[[package]]
 name = "constant_time_eq"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3098,6 +3088,7 @@ dependencies = [
  "refdesk-render",
  "serde_json",
  "tempfile",
+ "web-time",
  "wgpu",
 ]
 
@@ -3230,16 +3221,24 @@ name = "refdesk-web"
 version = "0.4.0"
 dependencies = [
  "anyhow",
- "console_error_panic_hook",
  "eframe",
  "egui",
+ "egui_kittest",
  "image",
+ "js-sys",
  "log",
  "refdesk-core",
+ "refdesk-engine",
+ "refdesk-render",
+ "refdesk-text",
  "refdesk-ui",
+ "resvg",
+ "serde_json",
+ "tempfile",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]

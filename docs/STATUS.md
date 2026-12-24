@@ -42,11 +42,22 @@ The five downloads are installed, used and removed on clean systems by the Downl
 - A PDF that uses Chinese, Japanese or Korean fonts without bringing them along is shown without those letters.
 - What an AI is shown of a board, and the preview in a file, have the dark background also where the window is light.
 
+## On the web
+
+`apps/refdesk-web` runs in Chromium with WebGL 2 and with WebGPU, both tested in CI on the processor. Not tried: Firefox,
+Safari, a phone, a real graphics card. It is not hosted anywhere. An older web version is on the branch `web-app-1.2.0`.
+
+- Missing next to the desktop: pasting and copying, the right-click menu and its keys (duplicate, turn, mirror, group, lock,
+  arrange, front and back), choosing an ink other than with the color picker, export, search, slideshow, comments, other
+  colors than Dark, and files other than PNG, JPG, GIF, WebP, BMP and `.refdesk`.
+- Notes in scripts other than Latin, Greek, Cyrillic and Arabic are kept but shown without their letters.
+- One board at a time, of at most 1 GB, all of it in memory. Reading and saving large ones stops the page for a while.
+- Undo starts empty after a reload, and nothing is known of whether a download that was begun ended well.
+- Screen readers find nothing in the page: eframe does not bring AccessKit to browsers.
+
 ## Built but not used
 
 - `refdesk-figure` (posable body) and `refdesk-cutout` (background removal) work and are tested. `refdesk-media` (video)
   and `refdesk-model` (3D) are empty; unfinished code for them is on the branches `wip/media` and `wip/model3d`. The
   workspace lists none of the four as a dependency: add them back when they are used.
-- `apps/refdesk-web` compiles and has never been seen in a browser. Nothing is kept there yet. An older web version is on
-  the branch `web-app-1.2.0`.
 - The tools for AIs leave out what does not work: `figure`, `pose`, `paint`, `unpaint`, `cutout`, `labels` and `url`.

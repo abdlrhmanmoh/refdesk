@@ -352,22 +352,7 @@ impl Board {
                 i.id
             })
             .collect();
-        if items.len() > 1 {
-            let mut y = 0.;
-            for item in &mut items {
-                item.transform(0., y, 1.);
-                y += item.bounds[3] + 40.;
-            }
-            let refs: Vec<&Item> = items.iter().collect();
-            let plan = arrange::plan(&refs, arrange::How::Tidy, 0);
-            for (item, ([x, y], k)) in items.iter_mut().zip(plan) {
-                item.transform(x, y, k);
-            }
-        }
-        let [x, y, w, h] = bounds(items.iter().map(Item::outline)).context("Nothing to add")?;
-        for item in &mut items {
-            item.move_by(at[0] - (x + w / 2.), at[1] - (y + h / 2.));
-        }
+        arrange::place(&mut items, at);
         let added = items.clone();
         if let Err(e) = self.change(|list| {
             list.extend(items);

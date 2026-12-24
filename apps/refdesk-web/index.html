@@ -1,20 +1,59 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="dark" />
 <title>Refdesk</title>
-<!-- wasm-opt off for now: trunk's download of binaryen timed out on this
-     machine; the Craft xtask treats wasm-opt as optional too. Re-enable
-     with data-wasm-opt="z" once binaryen is installed locally. -->
-<link data-trunk rel="rust" data-wasm-opt="0" data-weak-refs data-cargo-profile="web" />
+<link data-trunk rel="icon" href="../../assets/io.refdesk.Refdesk.svg" />
+<link data-trunk rel="rust" data-wasm-opt="z" data-integrity="none" data-weak-refs data-cargo-profile="web" />
 <style>
-  html, body { margin: 0; height: 100%; background: #181a1f; }
-  #refdesk_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #181a1f; }
+  #board { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  #message {
+    position: absolute; inset: 0; z-index: 1; margin: 0; padding: 2rem;
+    display: grid; place-content: center; text-align: center;
+    background: #181a1f; color: #f4f4f1; font: 1.1rem/1.5 system-ui, sans-serif;
+  }
+  #message[hidden] { display: none; }
 </style>
 </head>
 <body>
-<canvas id="refdesk_canvas"></canvas>
-
+<canvas id="board" aria-label="Refdesk board"></canvas>
+<p id="message" role="status">Loading…</p>
+<noscript><p>Refdesk needs JavaScript.</p></noscript>
+<script>
+// In old words, because it has to run where the rest cannot.
+(function () {
+  var message = document.getElementById("message");
+  var ready = false, failed = false;
+  function say(text) {
+    message.textContent = text;
+    message.hidden = false;
+  }
+  function fail(text) {
+    // The first reason is the right one.
+    if (!failed) say(text);
+    failed = true;
+  }
+  window.refdesk = {
+    say: say,
+    ready: function () { ready = true; message.hidden = true; }
+  };
+  function stopped() {
+    fail(ready
+      ? "Refdesk has stopped because of an error. Reload the page to go on."
+      : "Refdesk could not start. Reload the page, or try a newer browser.");
+  }
+  window.addEventListener("error", stopped);
+  window.addEventListener("unhandledrejection", stopped);
+  if (window.isSecureContext === false) {
+    fail("Refdesk only works at an address that starts with https.");
+  } else if (!window.WebAssembly || !window.indexedDB || !navigator.locks
+      || !("noModule" in document.createElement("script"))) {
+    fail("This browser is too old for Refdesk. Please use a newer one.");
+  }
+})();
+</script>
 </body>
 </html>

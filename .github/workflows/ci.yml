@@ -35,6 +35,44 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown && cargo xtask wasm
       - run: cargo test --locked --workspace --no-fail-fast
 
+  # The page, used in a real browser.
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      TRUNK: https://github.com/trunk-rs/trunk/releases/download/v0.22.3/trunk-x86_64-unknown-linux-gnu.tar.gz
+      TRUNK_SHA256: 755255661b7742c87dcf7f966d71c5b0b36cc45ab937305f3a5d297c46f5e797
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: rustup update stable && rustup default stable && rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: |
+          curl -sSfL --retry 5 -o trunk.tar.gz "$TRUNK"
+          echo "$TRUNK_SHA256  trunk.tar.gz" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/bin" && tar xzf trunk.tar.gz -C "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - run: trunk build --release --locked
+        working-directory: apps/refdesk-web
+      - run: npm ci && npx playwright install --with-deps --only-shell chromium
+        working-directory: apps/refdesk-web/test
+      # Both draw on the processor: the runner has no graphics card.
+      - run: npm test
+        working-directory: apps/refdesk-web/test
+      - run: npm test
+        working-directory: apps/refdesk-web/test
+        env:
+          REFDESK_GRAPHICS: webgpu
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: Page
+          path: apps/refdesk-web/test/shots
+
   # macOS runners are scarce and cost the most minutes: start this one by hand.
   macos:
     if: github.event_name == 'workflow_dispatch'

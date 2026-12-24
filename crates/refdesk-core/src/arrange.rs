@@ -74,6 +74,28 @@ fn units<'a>(items: &[&'a Item]) -> Vec<Unit<'a>> {
     units
 }
 
+/// Move new items to around `at`, several of them tidied.
+pub fn place(items: &mut [Item], at: Pt) {
+    if items.len() > 1 {
+        let mut y = 0.;
+        for item in items.iter_mut() {
+            item.transform(0., y, 1.);
+            y += item.bounds[3] + 40.;
+        }
+        let refs: Vec<&Item> = items.iter().collect();
+        let plan = plan(&refs, How::Tidy, 0);
+        for (item, ([x, y], k)) in items.iter_mut().zip(plan) {
+            item.transform(x, y, k);
+        }
+    }
+    let Some([x, y, w, h]) = bounds(items.iter().map(Item::outline)) else {
+        return;
+    };
+    for item in items {
+        item.move_by(at[0] - (x + w / 2.), at[1] - (y + h / 2.));
+    }
+}
+
 /// Where a character sorts: spaces, then punctuation, digits and letters, the
 /// order Unicode collation gives ASCII.
 fn rank(c: char) -> (u8, u32) {

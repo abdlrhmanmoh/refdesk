@@ -19,7 +19,8 @@ refdesk-mcp.workspace = true
 refdesk-pur.workspace = true
 refdesk-ui.workspace = true
 eframe.workspace = true
-egui.workspace = true
+# The emoji are for what AIs write to the person.
+egui = { workspace = true, features = ["monochrome_emoji_fonts"] }
 egui-wgpu.workspace = true
 rfd = "0.17"
 # The version and features of egui's own clipboard.

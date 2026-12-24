@@ -10,9 +10,10 @@ mod edit;
 mod extra;
 mod files;
 pub mod look;
+pub mod selection;
 
 pub use archive::PackedBoard;
-pub use assets::{Assets, MAX_IMAGE, decode, valid_asset};
+pub use assets::{Assets, IMPORT_WIDTH, MAX_IMAGE, decode, picture_item, thumbnail, valid_asset};
 pub(crate) use board::parse;
 pub use board::*;
 pub use edit::*;

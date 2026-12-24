@@ -9,25 +9,41 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-# Elsewhere only the tests of the board in memory are built.
+# Elsewhere only the tests of the board in memory and of the bar are built.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 anyhow.workspace = true
-image.workspace = true
 refdesk-core.workspace = true
+refdesk-render.workspace = true
+refdesk-text.workspace = true
 refdesk-ui.workspace = true
+# Without float_roundtrip a saved number can come back one bit off.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+web-time.workspace = true
 egui.workspace = true
-eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts"] }
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu"] }
+# For the icons, which have no words or pictures in them.
+resvg = { version = "0.51", default-features = false }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-console_error_panic_hook = "0.1"
-web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Blob", "Document", "Element", "File", "HtmlCanvasElement", "Window"] }
 log = "0.4"
 
 [dev-dependencies]
 anyhow.workspace = true
 image.workspace = true
 refdesk-core.workspace = true
+# The desktop's, to exchange files with.
+refdesk-engine.workspace = true
+refdesk-render.workspace = true
+refdesk-text.workspace = true
 refdesk-ui.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+tempfile.workspace = true
+web-time.workspace = true
+egui = { workspace = true, features = ["default_fonts"] }
+egui_kittest.workspace = true
+resvg = { version = "0.51", default-features = false }
 
 [lints]
 workspace = true
