@@ -13,6 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Codex ends every call after 300 s, whatever progress it is told of, and takes that for a failure. An answer that
+/// nothing was asked is none.
+const CODEX_WAIT: u64 = 280;
+
 /// A board_watch this old when another call comes was not sent together with it.
 pub(crate) const SETTLED: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 10_000 });
 
@@ -222,7 +226,7 @@ fn lines<W: Write + Send>(
             if line.trim_ascii().is_empty() {
                 continue;
             }
-            let Ok(message) = serde_json::from_slice::<Value>(&line) else {
+            let Ok(mut message) = serde_json::from_slice::<Value>(&line) else {
                 session.write(&protocol::error(
                     Value::Null,
                     -32700,
@@ -256,6 +260,9 @@ fn lines<W: Write + Send>(
                 continue;
             }
             let waits = call && message["params"]["name"] == "board_watch";
+            if waits && agent.name.starts_with("Codex") {
+                protocol::wait_at_most(&mut message, CODEX_WAIT);
+            }
             let id = message.get("id").cloned().unwrap_or(json!(null));
             let stop = Stop::default();
             let mut running = lock(&session.running);

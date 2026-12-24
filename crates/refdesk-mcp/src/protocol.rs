@@ -34,6 +34,21 @@ pub fn waits(m: &Value) -> Option<&Value> {
     (waits && (token.is_string() || token.is_i64() || token.is_u64())).then_some(token)
 }
 
+/// Shorten the wait that a board_watch asks for.
+pub fn wait_at_most(m: &mut Value, seconds: u64) {
+    let args = &mut m["params"]["arguments"];
+    if args.is_null() {
+        *args = json!({});
+    }
+    if let Some(args) = args.as_object_mut() {
+        let asked = args.get("seconds").and_then(Value::as_u64);
+        args.insert(
+            "seconds".into(),
+            json!(asked.unwrap_or(seconds).min(seconds)),
+        );
+    }
+}
+
 /// Whether a call names files, which the person may be asked about.
 pub fn names_files(m: &Value) -> bool {
     let args = &m["params"]["arguments"];

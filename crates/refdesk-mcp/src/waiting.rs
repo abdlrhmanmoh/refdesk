@@ -164,6 +164,25 @@ fn a_token_brings_progress_and_a_long_wait() {
 }
 
 #[test]
+fn codex_is_answered_before_it_gives_up() {
+    let board = Arc::new(Board::default());
+    let mut c = Client::headless(board.clone());
+    let hello = json!({"protocolVersion": "2025-06-18", "capabilities": {},
+        "clientInfo": {"name": "codex-mcp-client", "version": "1"}});
+    c.say(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": hello}));
+    c.hear();
+    let mut bare = watch(1, Some(json!(1)), json!({}));
+    bare["params"].as_object_mut().unwrap().remove("arguments");
+    c.say(&bare);
+    progress_then_answer(&c, &board, &json!(1));
+    for (id, seconds) in [(2, 1800), (3, 40)] {
+        c.say(&watch(id, Some(json!(id)), json!({"seconds": seconds})));
+        progress_then_answer(&c, &board, &json!(id));
+    }
+    assert_eq!(*lock(&board.asked), [json!(280), json!(280), json!(40)]);
+}
+
+#[test]
 fn without_a_token_there_is_no_progress_and_the_wait_stays_short() {
     let board = Arc::new(Board::default());
     let mut c = Client::headless(board.clone());
