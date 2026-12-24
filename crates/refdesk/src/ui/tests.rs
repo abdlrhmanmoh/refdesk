@@ -1318,3 +1318,38 @@ fn a_click_on_a_message_does_not_take_ctrl_c_from_the_items() {
     double_click(&mut h, at);
     assert_eq!(copy(&mut h), (true, false));
 }
+
+#[test]
+fn going_back_from_a_picture_brings_back_the_last_selection() {
+    let (mut board, dir) = board();
+    let picture = Shape::Image(refdesk_core::Picture {
+        asset: "a.png".into(),
+        ..Default::default()
+    });
+    board
+        .change(|items| {
+            let bounds = [500., 300., 100., 80.];
+            items.push(Item::new(9, picture, bounds, "#ffffff", 1.));
+            Ok(())
+        })
+        .unwrap();
+    let mut h = app_fast(board, &dir.path().join("live.sock"));
+    let at = placed(&h, 550., 340.);
+    // A click on it with nothing selected, some time before.
+    h.hover_at(at);
+    h.run();
+    mouse(&h, at, true);
+    mouse(&h, at, false);
+    h.run();
+    h.run_steps(60);
+    for selected in [vec![1, 2], vec![9]] {
+        lock(&h.state().board).selection = selected.clone();
+        double_click(&mut h, at);
+        assert_eq!(lock(&h.state().board).selection, [9]);
+        h.run_steps(60);
+        h.key_press_modifiers(Modifiers::ALT, egui::Key::ArrowLeft);
+        h.run();
+        assert_eq!(lock(&h.state().board).selection, selected);
+        h.run_steps(60);
+    }
+}
