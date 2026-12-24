@@ -15,6 +15,7 @@
 //! `board_watch` ends for a message or a comment of theirs and for nothing
 //! else, and only one AI gets each. See [`Desk`].
 
+use crate::company::{self, Company, News, PAUSED};
 use crate::gate::{Allowed, Gate, LEAVING};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -39,8 +40,8 @@ use std::{
 
 pub struct BoardHost {
     pub board: Arc<Mutex<Board>>,
-    /// One short message for the person, set by `board_say` and edit `say`.
-    pub say: Arc<Mutex<String>>,
+    /// Who calls, and what they say to the person.
+    pub company: Arc<Company>,
     /// Without a window: the folders the AI may read besides the board's.
     pub allow: Vec<PathBuf>,
 }
@@ -61,7 +62,7 @@ impl Host for BoardHost {
             .read_files(tool, &args, allowed, || ())
             .and_then(|files| {
                 let mut board = lock(&self.board);
-                run(&mut board, &self.say, agent, tool, &args, files)
+                run(&mut board, &self.company, agent, tool, &args, files)
             });
         done.map_err(|e| format!("{e:#}"))
     }
@@ -118,6 +119,55 @@ pub struct Waking {
 
 impl Host for Waking {
     fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
+        let company = &self.host.company;
+        if company.paused() {
+            return Err(PAUSED.into());
+        }
+        // The window shows who is there, so it hears when that changes.
+        let before = company.summary();
+        let visit = company.enter(agent, tool == "board_watch");
+        if company.summary() != before {
+            self.wake.now();
+        }
+        let reply = self.work(agent, tool, args, stop);
+        let before = company.summary();
+        drop(visit);
+        if company.summary() != before {
+            self.wake.now();
+        }
+        reply
+    }
+
+    /// Ask the person about the files a call names. What cannot work anyway is
+    /// refused first, so that they are not asked for nothing.
+    fn ask(&self, agent: &Agent, tool: &str, args: &Value, stop: &Stop) -> Result<(), String> {
+        let paths = paths(tool, args);
+        if paths.is_empty() {
+            return Ok(());
+        }
+        if self.host.company.paused() {
+            return Err(PAUSED.into());
+        }
+        let ask = || {
+            if tool == "board_edit" {
+                parse_ops(args)?;
+            }
+            let board = lock(&self.host.board);
+            ensure!(!self.leaving.load(Ordering::SeqCst), LEAVING);
+            check_revision(&board, args)?;
+            let (storage, round) = (board.storage.clone(), self.gate.round());
+            drop(board);
+            self.gate.admit(agent, &storage, &paths, round, stop)
+        };
+        ask().map_err(|e| match self.host.company.paused() {
+            true => PAUSED.into(),
+            false => format!("{e:#}"),
+        })
+    }
+}
+
+impl Waking {
+    fn work(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
         if tool == "board_watch" {
             let seconds = args["seconds"].as_u64().unwrap_or(DEFAULT_WAIT);
             let time = Duration::from_secs(seconds.clamp(1, LONGEST_WAIT));
@@ -148,10 +198,19 @@ impl Host for Waking {
                 }
                 return Err(LEAVING.into());
             }
+            if self.host.company.paused() {
+                if let Some(files) = files {
+                    files.discard();
+                }
+                return Err(PAUSED.into());
+            }
             // What differs now is the person's doing; what differs after the call is not.
             self.desk.notice(&board);
-            let reply = run(&mut board, &self.host.say, agent, tool, &args, files);
+            let (items, view) = (board.doc.items.clone(), board.doc.view);
+            let selection = board.selection.clone();
+            let reply = run(&mut board, &self.host.company, agent, tool, &args, files);
             self.desk.absorb(&board);
+            self.report(agent, &board, &items, view, selection);
             if waits && reply.is_ok() {
                 let (tx, rx) = mpsc::channel();
                 board.hurry_saves();
@@ -176,27 +235,6 @@ impl Host for Waking {
             Some(Err(_)) => reply.map(|r| not_saved(r, "the save thread stopped")),
             _ => reply,
         }
-    }
-
-    /// Ask the person about the files a call names. What cannot work anyway is
-    /// refused first, so that they are not asked for nothing.
-    fn ask(&self, agent: &Agent, tool: &str, args: &Value, stop: &Stop) -> Result<(), String> {
-        let paths = paths(tool, args);
-        if paths.is_empty() {
-            return Ok(());
-        }
-        let ask = || {
-            if tool == "board_edit" {
-                parse_ops(args)?;
-            }
-            let board = lock(&self.host.board);
-            ensure!(!self.leaving.load(Ordering::SeqCst), LEAVING);
-            check_revision(&board, args)?;
-            let (storage, round) = (board.storage.clone(), self.gate.round());
-            drop(board);
-            self.gate.admit(agent, &storage, &paths, round, stop)
-        };
-        ask().map_err(|e| format!("{e:#}"))
     }
 }
 
@@ -232,13 +270,13 @@ impl Files {
     fn apply(
         self,
         board: &mut Board,
-        say: &Arc<Mutex<String>>,
+        company: &Company,
         agent: &str,
         args: &Value,
     ) -> Result<Reply> {
         let done = if same_storage(&board.storage, &self.storage) {
             check_revision(board, args).and_then(|()| match self.ops {
-                Some(ops) => edit(board, say, agent, args, ops),
+                Some(ops) => edit(board, company, agent, args, ops),
                 None => add(board, args, self.items.clone()),
             })
         } else {
@@ -278,6 +316,32 @@ fn not_saved(mut reply: Reply, error: &str) -> Reply {
 }
 
 impl Waking {
+    /// Have the window say what a call did, for a person who looked elsewhere.
+    fn report(
+        &self,
+        agent: &Agent,
+        board: &Board,
+        items: &Arc<Vec<Item>>,
+        from: View,
+        selection: Vec<u64>,
+    ) {
+        let by = || agent.name.clone();
+        if !Arc::ptr_eq(items, &board.doc.items)
+            && let Some(what) = company::difference(items, &board.doc.items)
+        {
+            self.host.company.tell(News::Changed { by: by(), what });
+        }
+        let to = board.doc.view;
+        if to.center != from.center || to.zoom != from.zoom {
+            self.host.company.tell(News::Moved {
+                from,
+                selection,
+                to,
+                by: by(),
+            });
+        }
+    }
+
     fn meanwhile(&self) {
         #[cfg(test)]
         {
@@ -365,13 +429,13 @@ impl BoardHost {
     }
 
     /// Revision (items and background), selection, camera and message.
-    fn shown(&self) -> (u64, Vec<u64>, [f64; 3], String) {
+    fn shown(&self) -> (u64, Vec<u64>, [f64; 3], usize) {
         let board = lock(&self.board);
         let view = board.doc.view;
         let camera = [view.center[0], view.center[1], view.zoom];
         let (revision, selection) = (board.doc.revision, board.selection.clone());
         drop(board);
-        (revision, selection, camera, lock(&self.say).clone())
+        (revision, selection, camera, self.company.messages())
     }
 }
 
@@ -436,6 +500,8 @@ struct State {
     /// Watches in progress, oldest first.
     waiting: Vec<Waiter>,
     tickets: u64,
+    /// The AI that has just been given a message of the person.
+    took: Option<String>,
 }
 
 /// What passes between the person at the window and the AIs: their messages
@@ -464,6 +530,7 @@ impl Desk {
             pending: Call::default(),
             waiting: Vec::new(),
             tickets: 0,
+            took: None,
         }))
     }
 
@@ -489,6 +556,16 @@ impl Desk {
         !lock(&self.0).pending.messages.is_empty()
     }
 
+    /// The AI that has got a message since the last time this was asked.
+    pub fn took(&self) -> Option<String> {
+        lock(&self.0).took.take()
+    }
+
+    /// End every wait, because the person keeps the AIs out.
+    pub fn dismiss(&self) {
+        lock(&self.0).waiting.iter().for_each(|w| w.stop.set());
+    }
+
     /// Take the board as it is after an AI's call: none of that was the person.
     fn absorb(&self, board: &Board) {
         let mut state = lock(&self.0);
@@ -506,6 +583,9 @@ impl Desk {
         let mut state = lock(&self.0);
         let call = std::mem::take(&mut state.pending);
         let since = state.look(agent);
+        if !call.messages.is_empty() {
+            state.took = Some(agent.to_owned());
+        }
         let mut news = state.asked(&call);
         // At a first look the whole board is news.
         if let Some(since) = since {
@@ -661,6 +741,9 @@ impl State {
         if news.is_empty() {
             return None;
         }
+        if !call.messages.is_empty() {
+            self.took = Some(agent.to_owned());
+        }
         let since = self.look(agent).unwrap_or(0);
         self.changes(board, since, &mut news);
         news.insert("asked".into(), json!(true));
@@ -775,7 +858,8 @@ fn check_revision(board: &Board, args: &Value) -> Result<()> {
     if let Some(v) = args.get("revision") {
         ensure!(
             v.as_u64() == Some(board.doc.revision),
-            "Board changed. Read again before editing."
+            "Board changed: it is at revision {} now. Read it again with board_read before editing.",
+            board.doc.revision
         );
     }
     Ok(())
@@ -807,7 +891,7 @@ fn brief(item: &mut Value, extra: &Extra) {
 /// One call for the command line's own jobs, outside any client.
 pub fn handle(
     board: &mut Board,
-    say: &Arc<Mutex<String>>,
+    company: &Company,
     agent_name: &str,
     tool: &str,
     args: &Value,
@@ -816,7 +900,7 @@ pub fn handle(
         id: agent_name.into(),
         name: agent_name.into(),
     };
-    run(board, say, &agent, tool, args, None)
+    run(board, company, &agent, tool, args, None)
 }
 
 /// One call by an AI: what it changes is its own to undo. `agent.id` tells
@@ -824,21 +908,28 @@ pub fn handle(
 /// names, already read.
 fn run(
     board: &mut Board,
-    say: &Arc<Mutex<String>>,
+    company: &Company,
     agent: &Agent,
     tool: &str,
     args: &Value,
     files: Option<Files>,
 ) -> Result<Reply> {
-    board.as_ai(&agent.id, |board| match files {
-        Some(files) => files.apply(board, say, &agent.name, args),
-        None => dispatch(board, say, agent, tool, args),
+    let done = board.as_ai(&agent.id, |board| match files {
+        Some(files) => files.apply(board, company, &agent.name, args),
+        None => dispatch(board, company, agent, tool, args),
+    });
+    done.map_err(|e| {
+        let why = format!("{e:#}");
+        match why.contains("unknown item id") || why.contains("unknown comment id") {
+            true => anyhow::anyhow!("{why}. It may have been deleted: look with board_read."),
+            false => e,
+        }
     })
 }
 
 fn dispatch(
     board: &mut Board,
-    say: &Arc<Mutex<String>>,
+    company: &Company,
     agent: &Agent,
     tool: &str,
     args: &Value,
@@ -874,7 +965,7 @@ fn dispatch(
             Ok(Reply::json(&state))
         }
         "board_view" => view(board, args),
-        "board_edit" => edit(board, say, agent_name, args, parse_ops(args)?),
+        "board_edit" => edit(board, company, agent_name, args, parse_ops(args)?),
         "board_focus" => {
             let targets = ["id", "view", "group", "region"]
                 .into_iter()
@@ -883,7 +974,10 @@ fn dispatch(
             ensure!(targets <= 1, "Choose only one of id, view, group or region");
             let seen = board.doc.view;
             if let Some(id) = args.get("id") {
+                // Shown, not selected: what is selected is the person's say.
+                let selection = board.selection.clone();
                 board.focus(Some(id.as_u64().context("expected an item id")?))?;
+                board.selection = selection;
             } else if let Some(view) = args.get("view") {
                 board.recall_view(view.as_str().context("expected a view name")?)?;
             } else if let Some(group) = args.get("group") {
@@ -935,7 +1029,7 @@ fn dispatch(
                 !text.is_empty() && text.len() <= 1000,
                 "text must be 1-1000 characters"
             );
-            *lock(say) = text.to_string();
+            company.say(agent_name, text);
             Ok(Reply::json(&json!({"said": text})))
         }
         _ => bail!("Unknown tool: {tool}"),
@@ -950,13 +1044,13 @@ fn parse_ops(args: &Value) -> Result<Vec<Op>> {
 
 fn edit(
     board: &mut Board,
-    say: &Arc<Mutex<String>>,
+    company: &Company,
     agent_name: &str,
     args: &Value,
     ops: Vec<Op>,
 ) -> Result<Reply> {
-    if let Some(text) = args["say"].as_str() {
-        *lock(say) = text.to_string();
+    if let Some(text) = args["say"].as_str().filter(|t| !t.trim().is_empty()) {
+        company.say(agent_name, text);
     }
     let ids = board.edit(ops, By::agent(agent_name))?;
     if args["fit"] == true {
@@ -1094,7 +1188,7 @@ mod tests {
             let host = Waking {
                 host: BoardHost {
                     board: Arc::new(Mutex::new(board)),
-                    say: Arc::default(),
+                    company: Arc::default(),
                     allow: Vec::new(),
                 },
                 desk,
@@ -1188,7 +1282,25 @@ mod tests {
             w.call("b", "board_edit", pin);
             assert_eq!(watch.join().unwrap(), json!({"asked": false}));
         });
-        assert_eq!(*lock(&w.host.host.say), "Done.", "still shown");
+        assert_eq!(w.host.host.company.said()[0].text, "Done.", "still shown");
+    }
+
+    #[test]
+    fn an_error_says_what_to_do_next() {
+        let w = Window::open();
+        let agent = Agent {
+            id: "a".into(),
+            name: "a".into(),
+        };
+        let edit = |args: Value| {
+            let stop = Stop::default();
+            w.host.call(&agent, "board_edit", args, &stop).unwrap_err()
+        };
+        let why = edit(json!({"ops": [{"op": "delete", "id": 99}]}));
+        assert!(why.contains("99") && why.contains("board_read"), "{why}");
+        let revision = lock(&w.host.host.board).doc.revision;
+        let why = edit(json!({"ops": [{"op": "delete", "id": 99}], "revision": revision + 7}));
+        assert!(why.contains(&format!("revision {revision} now")), "{why}");
     }
 
     #[test]
@@ -1401,7 +1513,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let host = BoardHost {
             board: Arc::new(Mutex::new(Board::open(dir.path().to_owned()).unwrap())),
-            say: Arc::default(),
+            company: Arc::default(),
             allow: Vec::new(),
         };
         let agent = Agent {

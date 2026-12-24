@@ -1,3 +1,4 @@
+mod company;
 mod convert;
 mod dialog;
 mod failed;
@@ -93,8 +94,7 @@ refdesk board_history JSON      Undo or redo"
                 Some(s) => serde_json::from_str(&s)?,
                 None => json!({}),
             };
-            let reply = refdesk_mcp::call(&live_socket(), name, params)
-                .with_context(|| "Open Refdesk first: run refdesk on your desktop")?;
+            let reply = refdesk_mcp::call(&live_socket(), name, params)?;
             // Like the GTK CLI: a view answers with raw PNG bytes on stdout.
             if let Some(pic) = reply.pictures.first() {
                 io::stdout().lock().write_all(&pic.bytes)?;
@@ -129,7 +129,7 @@ fn headless_mcp(mut args: impl Iterator<Item = String>) -> Result<()> {
     let board = Arc::new(Mutex::new(board));
     let host = host::BoardHost {
         board: board.clone(),
-        say: Arc::new(Mutex::new(String::new())),
+        company: Arc::default(),
         allow,
     };
     let stdin = io::BufReader::new(io::stdin());
@@ -402,7 +402,7 @@ struct Job {
 
 /// Apply every import and edit without saving; the caller saves once all of
 /// them worked.
-fn apply_job(board: &mut Board, job: &Job, say: &Arc<Mutex<String>>) -> Result<()> {
+fn apply_job(board: &mut Board, job: &Job, company: &company::Company) -> Result<()> {
     board.defer_saves(true);
     let mut imported = Vec::new();
     let result = (|| {
@@ -414,7 +414,7 @@ fn apply_job(board: &mut Board, job: &Job, say: &Arc<Mutex<String>>) -> Result<(
         }
         if let Some(script) = &job.script {
             // Silent on success: --read output must stay machine-readable JSON.
-            host::handle(board, say, "", "board_edit", script)?;
+            host::handle(board, company, "", "board_edit", script)?;
         }
         Ok(())
     })();
@@ -500,13 +500,13 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
         ensure!(editing, "No board at {}", path.display());
         ensure!(is_packed_name(&path), "New boards need a .refdesk filename");
     }
-    let say = Arc::new(Mutex::new(String::new()));
+    let company = company::Company::default();
     // A new NAME.refdesk is built privately and only packed into place once
     // every import and edit succeeded, so failures leave nothing behind.
     let mut board = if create {
         let stage = tempfile::tempdir()?;
         let mut fresh = Board::open(stage.path().to_path_buf())?;
-        apply_job(&mut fresh, &job, &say)?;
+        apply_job(&mut fresh, &job, &company)?;
         // Locked only now, so that a failed job leaves no lock file either.
         let lock = lock::project(&path)?;
         archive::create(&path, &fresh)?;
@@ -514,7 +514,7 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
     } else if editing {
         let mut board = open_board(&path)?;
         left_out::report(&board);
-        apply_job(&mut board, &job, &say)?;
+        apply_job(&mut board, &job, &company)?;
         board.checkpoint()?;
         left_out::report_copy(&board);
         board
@@ -542,7 +542,7 @@ fn headless(mut args: impl Iterator<Item = String>) -> Result<()> {
         }
     }
     if job.read || (!editing && job.output.is_none()) {
-        let reply = host::handle(&mut board, &say, "", "board_read", &json!({}))?;
+        let reply = host::handle(&mut board, &company, "", "board_read", &json!({}))?;
         for text in &reply.text {
             println!("{text}");
         }

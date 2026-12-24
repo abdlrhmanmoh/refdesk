@@ -21,6 +21,8 @@ struct Board {
     asked: Mutex<Vec<Value>>,
     waiting: AtomicUsize,
     stopped: AtomicUsize,
+    /// Whether the last question's client hears that its call still runs.
+    told: AtomicBool,
     /// The person asks: every watch ends.
     message: AtomicBool,
 }
@@ -46,6 +48,7 @@ impl Host for Board {
         if args["path"].is_null() {
             return Ok(());
         }
+        self.told.store(stop.is_told(), Ordering::SeqCst);
         self.waiting.fetch_add(1, Ordering::SeqCst);
         while !self.message.load(Ordering::SeqCst) {
             stop.wait(Duration::from_secs(10));
@@ -307,6 +310,19 @@ fn a_question_does_not_hold_up_what_else_the_same_agent_does() {
     // An answer that needs no wake-up of ours: the call goes on by itself.
     board.message.store(true, Ordering::SeqCst);
     drop(first);
+}
+
+/// So that a client does not give up on it after a minute.
+#[test]
+fn a_question_sends_progress_to_a_client_that_asks_for_it() {
+    let (board, mut c, _server, _dir) = forwarding();
+    let mut call = asking(1);
+    call["params"]["_meta"] = json!({"progressToken": "t"});
+    c.say(&call);
+    until(|| board.waiting.load(Ordering::SeqCst) == 1);
+    assert_eq!(c.hear()["params"]["progressToken"], "t");
+    assert!(board.told.load(Ordering::SeqCst), "the window knows");
+    c.to.take();
 }
 
 #[test]

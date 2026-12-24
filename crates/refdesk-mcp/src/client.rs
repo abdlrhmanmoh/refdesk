@@ -66,9 +66,13 @@ pub fn read_line(r: &mut impl Read, most: usize) -> io::Result<Vec<u8>> {
     }
 }
 
-pub fn request(agent: &Agent, tool: &str, args: Value) -> Vec<u8> {
+/// `told`: the client hears that the call still runs, so the person may take their time.
+pub fn request(agent: &Agent, tool: &str, args: Value, told: bool) -> Vec<u8> {
     let mut line = json!({"agent": {"id": agent.id, "name": agent.name}, "tool": tool});
     line["args"] = args;
+    if told {
+        line["told"] = json!(true);
+    }
     let mut line = line.to_string().into_bytes();
     line.push(b'\n');
     line
@@ -125,7 +129,8 @@ pub fn call(socket: &Path, tool: &str, args: Value) -> Result<Reply> {
         id: "cli".into(),
         name: "Terminal".into(),
     };
-    let line = request(&agent, tool, args);
+    // Someone at a terminal waits as long as it takes.
+    let line = request(&agent, tool, args, true);
     let result =
         exchange(socket, &line, patience(tool), &Stop::default()).map_err(|e| match e {
             Failure::Closed => anyhow!("Open Refdesk first: run refdesk on your desktop"),

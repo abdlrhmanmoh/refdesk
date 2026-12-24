@@ -23,13 +23,19 @@ fn info() -> Value {
 
 /// The progress token of a board_watch whose client asks to be told that it is still running.
 pub fn watched(m: &Value) -> Option<&Value> {
+    waits(m).filter(|_| m["params"]["name"] == "board_watch")
+}
+
+/// The same for every call that may wait for the person: also one that can name files, which they may be asked about.
+pub fn waits(m: &Value) -> Option<&Value> {
     let token = &m["params"]["_meta"]["progressToken"];
-    let watch = m["jsonrpc"] == "2.0"
+    let name = m["params"]["name"].as_str().unwrap_or_default();
+    let waits = m["jsonrpc"] == "2.0"
         && m["method"] == "tools/call"
-        && m["params"]["name"] == "board_watch"
+        && matches!(name, "board_watch" | "board_edit" | "board_add_image")
         && !m["id"].is_null()
         && modern(m).is_none_or(|v| v == NEW);
-    (watch && (token.is_string() || token.is_i64() || token.is_u64())).then_some(token)
+    (waits && (token.is_string() || token.is_i64() || token.is_u64())).then_some(token)
 }
 
 /// Says that the call with this token still waits. Version 2024-11-05 has no `words`.

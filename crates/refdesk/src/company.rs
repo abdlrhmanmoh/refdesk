@@ -1,0 +1,397 @@
+//! Which AIs are at the board and what they do and say, for the person to see.
+//! Only the window shows it; without one it is kept and never read.
+
+use refdesk_core::{Item, View};
+use refdesk_mcp::Agent;
+use std::{
+    collections::HashMap,
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
+};
+
+/// The most AIs and messages remembered.
+const AIS: usize = 32;
+const MESSAGES: usize = 20;
+/// How long after a call an AI still counts as working: it thinks in between.
+const WORKING: Duration = Duration::from_secs(15);
+
+pub const PAUSED: &str = "The person has switched off AI access in the Refdesk window, so nothing was read or \
+                          changed. Do not try again until they tell you that it is on.";
+
+/// Who that is, as a person would say it.
+pub fn who(agent: &str) -> &str {
+    match agent {
+        "" | "AI" => "An AI",
+        "Terminal" => "A command in a terminal",
+        name => name,
+    }
+}
+
+/// The same in the middle of a sentence.
+pub fn whom(agent: &str) -> &str {
+    match who(agent) {
+        "An AI" => "an AI",
+        "A command in a terminal" => "a command in a terminal",
+        name => name,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Doing {
+    /// It gets the person's next message.
+    Listening,
+    Working,
+    /// It called this long ago.
+    Nothing(Duration),
+}
+
+struct Ai {
+    id: String,
+    name: String,
+    /// When each of its waits began.
+    waits: Vec<Instant>,
+    calls: usize,
+    last: Instant,
+}
+
+impl Ai {
+    fn doing(&self) -> Doing {
+        let ago = self.last.elapsed();
+        if !self.waits.is_empty() {
+            Doing::Listening
+        } else if self.calls > 0 || ago < WORKING {
+            Doing::Working
+        } else {
+            Doing::Nothing(ago)
+        }
+    }
+}
+
+/// What an AI said to the person.
+#[derive(Clone)]
+pub struct Said {
+    pub by: String,
+    pub text: String,
+    pub at: Instant,
+}
+
+/// Something an AI just did that the person may not have noticed.
+#[derive(Debug)]
+pub enum News {
+    Changed {
+        by: String,
+        what: String,
+    },
+    Moved {
+        from: View,
+        selection: Vec<u64>,
+        to: View,
+        by: String,
+    },
+}
+
+/// Who is there, in a few words.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Summary {
+    pub text: String,
+    /// The one that gets a message sent now.
+    pub listener: Option<String>,
+    pub working: bool,
+    /// Whether any AI has called since the window opened.
+    pub any: bool,
+}
+
+#[derive(Default)]
+struct State {
+    /// The latest to call comes last.
+    ais: Vec<Ai>,
+    said: Vec<Said>,
+    total: usize,
+    /// How many of the last of `said` the person has not put away.
+    unread: usize,
+    news: Vec<News>,
+    paused: bool,
+}
+
+#[derive(Default)]
+pub struct Company(Mutex<State>);
+
+impl Company {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// An AI calls, or starts to wait for the person. Until the visit is dropped.
+    pub fn enter(&self, agent: &Agent, waits: bool) -> Visit<'_> {
+        let mut state = self.state();
+        let now = Instant::now();
+        let mut ai = match state.ais.iter().position(|a| a.id == agent.id) {
+            Some(n) => state.ais.remove(n),
+            None => {
+                if state.ais.len() >= AIS {
+                    state.ais.remove(0);
+                }
+                Ai {
+                    id: agent.id.clone(),
+                    name: String::new(),
+                    waits: Vec::new(),
+                    calls: 0,
+                    last: now,
+                }
+            }
+        };
+        ai.name.clone_from(&agent.name);
+        ai.last = now;
+        match waits {
+            true => ai.waits.push(now),
+            false => ai.calls += 1,
+        }
+        state.ais.push(ai);
+        Visit {
+            company: self,
+            id: agent.id.clone(),
+            wait: waits.then_some(now),
+        }
+    }
+
+    /// The AIs, the latest to call first.
+    pub fn ais(&self) -> Vec<(String, Doing)> {
+        let state = self.state();
+        let ais = state.ais.iter().rev();
+        ais.map(|a| (a.name.clone(), a.doing())).collect()
+    }
+
+    pub fn name(&self, id: &str) -> Option<String> {
+        let state = self.state();
+        let ai = state.ais.iter().find(|a| a.id == id)?;
+        Some(ai.name.clone())
+    }
+
+    pub fn summary(&self) -> Summary {
+        let state = self.state();
+        // A message goes to the one that started waiting last.
+        let listening = state.ais.iter().filter(|a| !a.waits.is_empty());
+        let count = listening.clone().count();
+        let listener = listening.max_by_key(|a| a.waits.last().copied());
+        let working = state.ais.iter().rev().find(|a| a.doing() == Doing::Working);
+        let text = match (listener, working) {
+            _ if state.paused => "AI access is off".into(),
+            (Some(ai), _) if count == 1 => format!("{} is listening", who(&ai.name)),
+            (Some(_), _) => format!("{count} AIs are listening"),
+            (None, Some(ai)) => format!("{} is working", who(&ai.name)),
+            _ if state.ais.is_empty() => "Connect an AI".into(),
+            _ => "No AI is listening".into(),
+        };
+        Summary {
+            text,
+            listener: listener.filter(|_| !state.paused).map(|a| a.name.clone()),
+            working: listener.is_none() && working.is_some(),
+            any: !state.ais.is_empty(),
+        }
+    }
+
+    /// When the summary may change without a call.
+    pub fn settles(&self) -> Option<Duration> {
+        let state = self.state();
+        let left = state
+            .ais
+            .iter()
+            .map(|a| WORKING.saturating_sub(a.last.elapsed()));
+        left.filter(|d| !d.is_zero()).min()
+    }
+
+    pub fn say(&self, by: &str, text: &str) {
+        let mut state = self.state();
+        if state.said.len() >= MESSAGES {
+            state.said.remove(0);
+        }
+        state.said.push(Said {
+            by: by.into(),
+            text: text.into(),
+            at: Instant::now(),
+        });
+        state.total += 1;
+        state.unread = (state.unread + 1).min(state.said.len());
+    }
+
+    /// Everything said, the latest first.
+    pub fn said(&self) -> Vec<Said> {
+        self.state().said.iter().rev().cloned().collect()
+    }
+
+    /// How many messages there have been, to tell a new one.
+    pub fn messages(&self) -> usize {
+        self.state().total
+    }
+
+    /// The latest message that was not put away, and how many came before it.
+    pub fn unread(&self) -> Option<(Said, usize)> {
+        let state = self.state();
+        let before = state.unread.checked_sub(1)?;
+        Some((state.said.last()?.clone(), before))
+    }
+
+    pub fn put_away(&self) {
+        self.state().unread = 0;
+    }
+
+    pub fn tell(&self, news: News) {
+        self.state().news.push(news);
+    }
+
+    pub fn take_news(&self) -> Vec<News> {
+        std::mem::take(&mut self.state().news)
+    }
+
+    /// The person keeps every AI out, or lets them in again.
+    pub fn pause(&self, on: bool) {
+        self.state().paused = on;
+    }
+
+    pub fn paused(&self) -> bool {
+        self.state().paused
+    }
+
+    /// What was said and done was about the board before.
+    pub fn forget(&self) {
+        let mut state = self.state();
+        state.said.clear();
+        state.unread = 0;
+        state.news.clear();
+    }
+}
+
+pub struct Visit<'a> {
+    company: &'a Company,
+    id: String,
+    wait: Option<Instant>,
+}
+
+impl Drop for Visit<'_> {
+    fn drop(&mut self) {
+        let mut state = self.company.state();
+        let Some(ai) = state.ais.iter_mut().find(|a| a.id == self.id) else {
+            return;
+        };
+        match self.wait {
+            Some(since) => {
+                if let Some(n) = ai.waits.iter().position(|w| *w == since) {
+                    ai.waits.remove(n);
+                }
+            }
+            None => ai.calls = ai.calls.saturating_sub(1),
+        }
+        ai.last = Instant::now();
+    }
+}
+
+/// What a call did to the items, in words. `None` if nothing.
+pub fn difference(before: &[Item], after: &[Item]) -> Option<String> {
+    let mut old: HashMap<u64, &Item> = before.iter().map(|i| (i.id, i)).collect();
+    let (mut added, mut changed) = (0, 0);
+    for item in after {
+        match old.remove(&item.id) {
+            None => added += 1,
+            Some(was) if was != item => changed += 1,
+            Some(_) => {}
+        }
+    }
+    let deleted = old.len();
+    let count = |n: usize| match n {
+        1 => "1 item".to_owned(),
+        n => format!("{n} items"),
+    };
+    Some(match (added, changed, deleted) {
+        (0, 0, 0) => {
+            let ids = |items: &[Item]| items.iter().map(|i| i.id).collect::<Vec<_>>();
+            if ids(before) == ids(after) {
+                return None;
+            }
+            "changed what lies on top".into()
+        }
+        (n, 0, 0) => format!("added {}", count(n)),
+        (0, n, 0) => format!("changed {}", count(n)),
+        (0, 0, n) => format!("deleted {}", count(n)),
+        (0, n, d) => format!("changed {} and deleted {d}", count(n)),
+        (a, n, 0) => format!("added {} and changed {n}", count(a)),
+        (a, 0, d) => format!("added {} and deleted {d}", count(a)),
+        (a, n, d) => format!("added {}, changed {n} and deleted {d}", count(a)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use refdesk_core::Shape;
+
+    fn agent(id: &str) -> Agent {
+        Agent {
+            id: id.into(),
+            name: id.into(),
+        }
+    }
+
+    #[test]
+    fn the_summary_names_who_gets_a_message() {
+        let c = Company::default();
+        assert_eq!(c.summary().text, "Connect an AI");
+        let first = c.enter(&agent("One"), true);
+        assert_eq!(c.summary().text, "One is listening");
+        let second = c.enter(&agent("Two"), true);
+        // One calls something else meanwhile, which makes it no later a listener.
+        drop(c.enter(&agent("One"), false));
+        assert_eq!(c.summary().text, "2 AIs are listening");
+        assert_eq!(c.summary().listener.as_deref(), Some("Two"));
+        drop(second);
+        assert_eq!(c.summary().listener.as_deref(), Some("One"));
+        drop(first);
+        let summary = c.summary();
+        assert!(summary.working && summary.listener.is_none());
+        assert!(c.settles().is_some());
+        for ai in &mut c.state().ais {
+            ai.last = Instant::now().checked_sub(WORKING * 2).unwrap();
+        }
+        assert_eq!(c.summary().text, "No AI is listening");
+        assert_eq!(c.settles(), None);
+    }
+
+    #[test]
+    fn messages_stay_until_they_are_put_away() {
+        let c = Company::default();
+        assert!(c.unread().is_none());
+        c.say("One", "first");
+        c.say("Two", "second");
+        let (latest, before) = c.unread().unwrap();
+        assert_eq!((latest.by.as_str(), before), ("Two", 1));
+        c.put_away();
+        assert!(c.unread().is_none());
+        assert_eq!(c.said().len(), 2);
+        for n in 0..50 {
+            c.say("One", &n.to_string());
+        }
+        assert_eq!(c.unread().unwrap().1, MESSAGES - 1);
+    }
+
+    #[test]
+    fn a_change_is_said_in_words() {
+        let item = |id, x| Item::new(id, Shape::Rect, [x, 0., 1., 1.], "#ffffff", 1.);
+        let [a, b, c] = [1, 2, 3].map(|id| item(id, 0.));
+        let said = |before: &[&Item], after: &[&Item]| {
+            let [before, after] =
+                [before, after].map(|l| l.iter().map(|i| (*i).clone()).collect::<Vec<_>>());
+            difference(&before, &after)
+        };
+        let moved = item(1, 9.);
+        assert_eq!(said(&[&a, &b], &[&a, &b]), None);
+        assert_eq!(said(&[&a], &[&a, &b]).unwrap(), "added 1 item");
+        assert_eq!(said(&[&a, &b, &c], &[&b]).unwrap(), "deleted 2 items");
+        assert_eq!(
+            said(&[&a, &b], &[&b, &a]).unwrap(),
+            "changed what lies on top"
+        );
+        assert_eq!(
+            said(&[&a, &b], &[&moved, &c]).unwrap(),
+            "added 1 item, changed 1 and deleted 1"
+        );
+    }
+}

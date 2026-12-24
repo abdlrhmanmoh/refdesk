@@ -4,6 +4,7 @@
 
 use super::icons::{Icon, IconButton, swatch};
 use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin};
+use crate::company::whom;
 use egui::accesskit::{HasPopup, Role};
 use egui::{Align, Color32, Layout, RichText, Ui};
 use refdesk_core::Shape;
@@ -32,7 +33,7 @@ const TOOLS: [(Tool, &str, &str); 8] = [
     (Tool::Picker, "Color picker", "I"),
 ];
 
-const SHORTCUTS: [(&str, &str); 22] = [
+const SHORTCUTS: [(&str, &str); 23] = [
     ("Select / pan", "V / H"),
     ("Pen / arrow / rectangle / note", "P / A / R / N"),
     ("Eraser / color picker", "E / I"),
@@ -53,6 +54,7 @@ const SHORTCUTS: [(&str, &str); 22] = [
     ("Return to previous view", "Alt Left"),
     ("Find, save views and sets", "Ctrl F"),
     ("Finish note", "Ctrl Enter or click out"),
+    ("Message to the AI", "/"),
     ("Hide controls / cancel", "Tab / Esc"),
     ("This list", "?"),
 ];
@@ -62,6 +64,7 @@ const SHORTCUTS: [(&str, &str); 22] = [
 pub(super) enum Help {
     Shortcuts,
     OnTop,
+    Assistants,
 }
 
 /// What a button or menu entry asks for, done once the bars are drawn.
@@ -71,6 +74,7 @@ enum Press {
     Find,
     Help,
     OnTop,
+    Assistants,
     /// The selection's menu, below this point.
     Edit(egui::Pos2),
 }
@@ -178,11 +182,18 @@ impl BoardApp {
             *press = Some(Press::Command(Command::Redo));
         }
         if ai {
-            let hint = "Take back the AI's last change";
+            let hint = format!("Take back the last change by {}", self.last_ai());
             if ui.button("Undo AI").on_hover_text(hint).clicked() {
                 *press = Some(Press::UndoAi);
             }
         }
+    }
+
+    /// The AI that "Undo AI" is about, in the middle of a sentence.
+    fn last_ai(&self) -> String {
+        let id = lock(&self.board).last_ai().map(str::to_owned);
+        let name = id.and_then(|id| self.company.name(&id));
+        whom(&name.unwrap_or_default()).to_owned()
     }
 
     /// Everything the window can do with the board as a whole.
@@ -258,6 +269,7 @@ impl BoardApp {
                 None => "How to…",
             };
             entry(ui, true, "Always on top", state, Press::OnTop);
+            entry(ui, true, "AI assistants…", "", Press::Assistants);
             entry(ui, true, "Keyboard shortcuts", "?", Press::Help);
         });
         if menu.inner.is_none() {
@@ -296,6 +308,7 @@ impl BoardApp {
             }
             Some(Press::Find) => self.find(),
             Some(Press::Help) => self.help = Some(Help::Shortcuts),
+            Some(Press::Assistants) => self.help = Some(Help::Assistants),
             Some(Press::OnTop) => match self.on_top.seen.take().flatten() {
                 Some(on) => {
                     use egui::viewport::WindowLevel;
@@ -342,13 +355,10 @@ impl BoardApp {
         let width = ui.available_width();
         egui::Panel::bottom("status").show(ui, |ui| {
             part(ui, Role::Status, "Status");
-            let said = lock(&self.say).clone();
             if let Some(error) = &self.error {
                 ui.colored_label(Color32::LIGHT_RED, error);
             }
-            if !said.is_empty() {
-                ui.label(said);
-            }
+            self.messages(ui);
             ui.spacing_mut().interact_size.y = 28.;
             let wide = width >= 1000.;
             // Too narrow for the inks beside the buttons: they take the place
@@ -455,7 +465,7 @@ impl BoardApp {
             }
             let line = self.status_line();
             // Leaves room for the message field.
-            let room = ui.available_width() - if ask { 350. } else { 0. };
+            let room = ui.available_width() - if ask { 500. } else { 0. };
             let text = egui::Label::new(RichText::new(line).size(12.)).truncate();
             ui.scope(|ui| {
                 ui.set_max_width(room.max(0.));
@@ -576,6 +586,7 @@ impl BoardApp {
         let name = match help {
             Help::Shortcuts => "Keyboard shortcuts",
             Help::OnTop => "Always on top",
+            Help::Assistants => "AI assistants",
         };
         let shown = dialog("help", name).show(ctx, |ui| {
             let mut close = false;
@@ -586,6 +597,9 @@ impl BoardApp {
                     let height = ui.ctx().content_rect().height() - 140.;
                     egui::ScrollArea::vertical()
                         .max_height(height)
+                        // At once, or the dialog grows with every frame and its
+                        // button moves away from the pointer.
+                        .min_scrolled_height(height)
                         .show(ui, |ui| {
                             egui::Grid::new("shortcuts")
                                 .num_columns(2)
@@ -598,6 +612,15 @@ impl BoardApp {
                                     }
                                 });
                         });
+                }
+                Help::Assistants => {
+                    ui.heading(name);
+                    ui.add_space(8.);
+                    let height = ui.ctx().content_rect().height() - 140.;
+                    egui::ScrollArea::vertical()
+                        .max_height(height)
+                        .min_scrolled_height(height)
+                        .show(ui, |ui| self.assistants(ui));
                 }
                 Help::OnTop => {
                     ui.set_max_width(380.);
@@ -612,6 +635,7 @@ impl BoardApp {
         });
         if shown.inner || shown.should_close() {
             self.help = None;
+            self.copied = None;
             ctx.request_repaint();
         }
     }
@@ -765,13 +789,32 @@ mod tests {
         assert!(!shows(&h, "Tidy selection into rows"));
         // Typed into the message it is a question mark.
         h.state_mut().ask = "Why".into();
-        let field = super::super::ask_field();
+        let field = super::super::assistants::field();
         h.ctx.memory_mut(|m| m.request_focus(field));
         h.run();
         h.key_press_modifiers(Modifiers::SHIFT, Key::Questionmark);
         h.run();
         assert!(!shows(&h, "Tidy selection into rows"));
         assert!(h.state().help.is_none());
+    }
+
+    #[test]
+    fn a_dialog_keeps_its_size_so_that_its_button_can_be_clicked() {
+        for help in [Help::Shortcuts, Help::Assistants, Help::OnTop] {
+            let (_dir, mut h) = window(1280.);
+            h.state_mut().help = Some(help);
+            // Measured, then drawn.
+            h.step();
+            h.step();
+            h.step();
+            let at = h.get_by_label("Close").rect();
+            for _ in 0..5 {
+                h.step();
+            }
+            assert_eq!(h.get_by_label("Close").rect(), at);
+            click(&mut h, "Close");
+            assert!(h.state().help.is_none());
+        }
     }
 
     /// The harness has no real window, as under native Wayland on Linux.

@@ -11,6 +11,7 @@
 //! - Files being added go to the board they were dropped or chosen for, all of
 //!   one batch as one undo step, and nowhere if another board is opened.
 
+use crate::company::Company;
 use crate::gate::Gate;
 use crate::host::{BoardHost, Desk, Wake, Waking, same_storage};
 use crate::left_out;
@@ -28,6 +29,7 @@ use std::{
 };
 
 mod actions;
+mod assistants;
 mod clipboard;
 #[cfg(test)]
 mod crop_pick;
@@ -122,13 +124,15 @@ impl BoardSource for EngineSource<'_> {
 
 pub struct BoardApp {
     board: Arc<Mutex<Board>>,
-    say: Arc<Mutex<String>>,
+    company: Arc<Company>,
     desk: Arc<Desk>,
     /// What the AIs may read, and what they ask to.
     gate: Arc<Gate>,
     asking: Asking,
     /// What is typed for the AI and not yet sent.
     ask: String,
+    /// What was copied last to connect an AI.
+    copied: Option<&'static str>,
     widget: BoardWidget,
     assets: Arc<dyn Assets>,
     error: Option<String>,
@@ -206,6 +210,8 @@ enum Notice {
     Unseen,
     /// A newer version wrote something this one cannot keep.
     Dropped,
+    /// An AI asked for a file and nobody answered.
+    Missed(String),
 }
 
 impl Notice {
@@ -224,7 +230,7 @@ impl Notice {
     fn text(&self, board: &Board) -> String {
         let name = name_of(&board.root);
         let (what, saved_over) = match self {
-            Self::Text(text) => return text.clone(),
+            Self::Text(text) | Self::Missed(text) => return text.clone(),
             Self::Damaged => (left_out::damaged(board, &name), true),
             Self::Unseen => (left_out::unseen(board, &name), false),
             Self::Dropped => (left_out::dropped(board, &name), true),
@@ -312,7 +318,7 @@ impl BoardApp {
         let opened_as = revision_and_view(&board);
         let notices = Notice::about(&board);
         let assets: Arc<dyn Assets> = Arc::new(board.storage.clone());
-        let say = Arc::new(Mutex::new(String::new()));
+        let company = Arc::new(Company::default());
         let desk = Arc::new(Desk::new(&board));
         let shared = Arc::new(Mutex::new(board));
         let window = Arc::new(OnceLock::<egui::Context>::new());
@@ -327,7 +333,7 @@ impl BoardApp {
         let host = Arc::new(Waking {
             host: BoardHost {
                 board: shared.clone(),
-                say: say.clone(),
+                company: company.clone(),
                 allow: Vec::new(),
             },
             desk: desk.clone(),
@@ -345,11 +351,12 @@ impl BoardApp {
         }
         Self {
             board: shared,
-            say,
+            company,
             desk,
             gate,
             asking: Asking::default(),
             ask: String::new(),
+            copied: None,
             widget: BoardWidget::new(),
             assets,
             error,
@@ -389,28 +396,6 @@ impl BoardApp {
             #[cfg(test)]
             host: tests_host,
             _server: Some(server),
-        }
-    }
-
-    /// One line for the AI. Nothing else the person does calls one.
-    fn ask_ai(&mut self, ui: &mut egui::Ui) {
-        let field = ui.add(
-            egui::TextEdit::singleline(&mut self.ask)
-                .id(ask_field())
-                .hint_text("Message to the AI")
-                .char_limit(1000)
-                .desired_width(260.),
-        );
-        // The hint is gone once something is typed.
-        let field = field.accessible_name("Message to the AI");
-        let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if ui.button("Ask AI").clicked() || entered {
-            self.desk.ask(&lock(&self.board), &self.ask);
-            self.ask.clear();
-        }
-        if self.desk.kept() {
-            ui.weak("Kept: no AI is waiting")
-                .on_hover_text("An AI gets it the next time it looks. Ask yours to look.");
         }
     }
 }
@@ -795,6 +780,7 @@ impl BoardApp {
         let mut board = lock(&self.board);
         let old = std::mem::replace(&mut *board, *fresh);
         self.gate.forget();
+        self.company.forget();
         drop(board);
         self.releases.add(move || drop(old));
         self.refuse.store(false, Ordering::SeqCst);
@@ -1062,13 +1048,16 @@ impl eframe::App for BoardApp {
                 error: &mut self.error,
             },
         );
+        self.poll_assistants(ui.ctx());
         self.find_key(ui.ctx());
         // Also the frame in which Enter or Escape takes the focus from the field.
         // The dialogs have all keys while they are up.
         let typing = self.widget.editing()
             || self.navigator.is_some()
             || self.help.is_some()
-            || ui.memory(|m| m.has_focus(ask_field()) || m.had_focus_last_frame(ask_field()));
+            || ui.memory(|m| {
+                m.has_focus(assistants::field()) || m.had_focus_last_frame(assistants::field())
+            });
         if !typing
             && !self.leaving()
             && !self.widget.busy()
@@ -1092,9 +1081,10 @@ impl eframe::App for BoardApp {
         }
 
         // Keys typed into the message field are not meant for the board.
-        let typing = typing || ui.memory(|m| m.has_focus(ask_field()));
+        let typing = typing || ui.memory(|m| m.has_focus(assistants::field()));
         if !typing && !self.leaving() && !self.widget.busy() {
             self.help_key(ui.ctx());
+            self.ask_key(ui.ctx());
         }
         for command in commands(ui.ctx(), typing || self.leaving()) {
             self.command(command);
@@ -1180,10 +1170,6 @@ fn shell_command(board: &mut Board, command: Command) -> anyhow::Result<()> {
 fn dialog(id: &'static str, name: &str) -> egui::Modal {
     let id = egui::Id::unique(id);
     egui::Modal::new(id).area(egui::Modal::default_area(id).accessible_name(name))
-}
-
-fn ask_field() -> egui::Id {
-    egui::Id::unique("ask_ai")
 }
 
 #[cfg(test)]
@@ -1463,10 +1449,11 @@ pub(super) mod tests {
             std::thread::sleep(std::time::Duration::from_millis(100));
             asked.load(Ordering::SeqCst) > 0
         };
+        assert!(repaints("board_read", json!({})), "who is there");
         assert!(!repaints("board_read", json!({})));
         let op = json!({"op": "note", "x": 0, "y": 0, "text": "hi"});
         assert!(repaints("board_edit", json!({"ops": [op]})), "board");
-        assert!(repaints("board_focus", json!({"id": 1})), "selection");
+        assert!(repaints("board_focus", json!({"id": 1})), "camera");
         assert!(!repaints("board_focus", json!({"id": 1})), "no change");
         let region = json!({"region": [0, 0, 50, 50]});
         assert!(repaints("board_focus", region), "camera");
@@ -1490,7 +1477,7 @@ pub(super) mod tests {
     fn ask_field_of(h: &mut Harness<BoardApp>) {
         h.get_by_role(Role::TextInput).focus();
         h.run();
-        assert!(h.ctx.memory(|m| m.has_focus(ask_field())));
+        assert!(h.ctx.memory(|m| m.has_focus(assistants::field())));
     }
 
     #[test]
@@ -1558,7 +1545,7 @@ pub(super) mod tests {
             });
         }
         h.run();
-        assert!(!h.ctx.memory(|m| m.has_focus(ask_field())));
+        assert!(!h.ctx.memory(|m| m.has_focus(assistants::field())));
         assert_eq!(lock(&h.state().board).selection.len(), 1, "an item is hit");
         h.key_press(egui::Key::Delete);
         h.run();
@@ -1581,10 +1568,10 @@ pub(super) mod tests {
         h.key_press(egui::Key::Enter);
         h.run();
         assert_eq!(h.state().ask, "");
-        assert!(h.query_by_label("Kept: no AI is waiting").is_some());
+        assert!(h.query_by_label_contains("Your message waits").is_some());
         assert_eq!(watch()["message"], "warmer, please");
         h.run();
-        assert!(h.query_by_label("Kept: no AI is waiting").is_none());
+        assert!(h.query_by_label_contains("Your message waits").is_none());
         assert_eq!(watch(), json!({"asked": false}));
 
         h.get_by_label("Ask AI").click();

@@ -374,6 +374,9 @@ fn serve_socket(shared: &Shared, mut stream: UnixStream) -> io::Result<()> {
     };
     let tool = field(&ask["tool"], 64);
     let stop = Stop::default();
+    if ask["told"] == true {
+        stop.tell();
+    }
     let _watcher = Watcher::new(&stream, &stop, Stop::leave)?;
     let result = if tools::known(&tool) {
         shared.calls.run(&*shared.host, &agent, &tool, args, &stop)

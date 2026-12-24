@@ -16,6 +16,8 @@ struct Origin {
 #[derive(Default)]
 pub struct Navigation {
     origin: Option<Origin>,
+    /// The view someone else moved the person to last.
+    shown: Option<View>,
 }
 
 impl Navigation {
@@ -60,6 +62,20 @@ impl Navigation {
         source.set_view(origin.view);
         source.select(&origin.selection, false);
         true
+    }
+
+    /// Someone else moved the view from `from` to `to`. Going back leads to where
+    /// the person was, also after several such moves in a row.
+    pub fn moved(&mut self, from: View, selection: Vec<u64>, to: View) {
+        let same = |a: View, b: View| a.center == b.center && a.zoom == b.zoom;
+        if self.origin.is_none() || !self.shown.is_some_and(|v| same(v, from)) {
+            self.origin = Some(Origin {
+                view: from,
+                selection,
+                focused: 0,
+            });
+        }
+        self.shown = Some(to);
     }
 
     pub fn forget(&mut self) {

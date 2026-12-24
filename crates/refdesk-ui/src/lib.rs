@@ -234,6 +234,12 @@ impl BoardWidget {
         self.navigation.visit(source, id, None);
     }
 
+    /// Someone else moved the view, so that Alt+Left goes back to where the
+    /// person was.
+    pub fn moved(&mut self, from: View, selection: Vec<u64>, to: View) {
+        self.navigation.moved(from, selection, to);
+    }
+
     /// Leave nothing to go back to, once a shell has moved the view elsewhere.
     pub fn forget_return(&mut self) {
         self.navigation.forget();

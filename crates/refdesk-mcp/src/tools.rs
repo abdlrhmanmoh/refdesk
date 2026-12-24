@@ -72,9 +72,10 @@ fn tool(
     if !required.is_empty() {
         schema["required"] = json!(required);
     }
-    // The protocol assumes the worst of a tool that changes things, and the open web.
+    // The protocol assumes the worst of a tool that changes things, and the open web. That is right for the two that
+    // can delete or overwrite.
     let mut hints = json!({"readOnlyHint": read, "openWorldHint": false});
-    if !read {
+    if !read && !matches!(name, "board_edit" | "board_history") {
         hints["destructiveHint"] = json!(false);
     }
     json!({"name": name, "title": title, "description": description, "inputSchema": schema, "annotations": hints})
@@ -152,7 +153,7 @@ fn build() -> Value {
             "board_add_image",
             "Add a picture",
             false,
-            "Puts a picture on the board from SVG code you write, base64 data or a file on this computer. Files outside the board's own folder need the person's OK, asked in the window. SVG is good for clean diagrams, icons and shapes.",
+            "Puts a picture on the board from SVG code you write, base64 data or a file on this computer. Files outside the board's own folder need the person's OK, asked in the window: tell them first. SVG is good for clean diagrams, icons and shapes.",
             json!({"svg": text("A complete <svg> with width and height"),
                 "data": text("Base64 of a PNG, JPG, WebP or GIF"),
                 "path": text("Absolute path of a picture file on this computer"),

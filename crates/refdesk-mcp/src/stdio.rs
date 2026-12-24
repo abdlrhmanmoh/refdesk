@@ -45,7 +45,7 @@ pub fn forward(
         output,
         tools::instructions(false),
         &|agent, tool, args, stop| {
-            let request = client::request(agent, tool, args);
+            let request = client::request(agent, tool, args, stop.is_told());
             let exchange = || client::exchange(socket, &request, client::patience(tool), stop);
             let mut done = exchange();
             if let (Err(client::Failure::Closed), Some(open)) = (&done, open) {
@@ -153,8 +153,11 @@ impl<W: Write + Send> Session<'_, W> {
                     .collect();
                 (!all.is_empty()).then_some(Value::Array(all))
             }
-            message => match protocol::watched(&message).cloned() {
-                Some(token) => self.answer_telling(message, token, &job),
+            message => match protocol::waits(&message).cloned() {
+                Some(token) => {
+                    job.stop.tell();
+                    self.answer_telling(message, token, &job)
+                }
                 None => self.answer(message, &job.agent, &job.stop, false),
             },
         };

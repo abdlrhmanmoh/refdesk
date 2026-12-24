@@ -22,6 +22,30 @@ pub(super) enum Icon {
     Help,
 }
 
+/// The same lamp, only to look at.
+pub(super) fn lamp(ui: &mut Ui, ink: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(12., 18.), egui::Sense::empty());
+    ui.painter().circle_filled(rect.center(), 4., ink);
+}
+
+/// A lamp to click that says how things are. A `compact` one leaves the words to
+/// screen readers and the pointer resting on it.
+pub(super) fn dot(ui: &mut Ui, ink: Color32, text: &str, compact: bool) -> Response {
+    // The spaces are the room for the lamp drawn below.
+    let shown = match compact {
+        true => "     ".into(),
+        false => format!("     {text}"),
+    };
+    let label = egui::RichText::new(shown).size(12.);
+    let button = ui.button(label).accessible_name(text);
+    let at = button.rect.left_center() + vec2(12., 0.);
+    ui.painter().circle_filled(at, 4., ink);
+    match compact {
+        true => button.on_hover_text(text),
+        false => button,
+    }
+}
+
 /// A picture to click. Its name is told to screen readers and, with its key,
 /// to whoever rests the pointer on it.
 pub(super) struct IconButton {

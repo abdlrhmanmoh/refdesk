@@ -153,6 +153,7 @@ struct Waiting {
     question: Arc<Question>,
     agent: String,
     stop: Stop,
+    asked: Instant,
     /// Since when it is the one the person sees.
     since: Option<Instant>,
     outcome: Option<Outcome>,
@@ -166,6 +167,8 @@ struct State {
     /// Oldest first; the person sees the first that is still open.
     waiting: Vec<Waiting>,
     tickets: u64,
+    /// The AI and file of the latest question that nobody answered.
+    missed: Option<(String, PathBuf)>,
     /// Goes up each time the window leaves its board.
     round: u64,
     patience: Duration,
@@ -187,6 +190,7 @@ impl Gate {
                 refused: Vec::new(),
                 waiting: Vec::new(),
                 tickets: 0,
+                missed: None,
                 round: 0,
                 patience: PATIENCE,
             }),
@@ -301,6 +305,7 @@ impl Gate {
                 question: Arc::new(question),
                 agent: agent.id.clone(),
                 stop: stop.clone(),
+                asked: Instant::now(),
                 since: None,
                 outcome: None,
             });
@@ -314,7 +319,11 @@ impl Gate {
             let mut state = self.state();
             let of = |w: &Waiting| w.question.ticket == ticket;
             let at = state.waiting.iter().position(of)?;
-            let patience = state.patience;
+            // One that hears that its call still runs does not give up on it.
+            let patience = match stop.is_told() {
+                true => Duration::from_secs(LONGEST_ASK),
+                false => state.patience,
+            };
             let one = &mut state.waiting[at];
             let until = one.since.map_or(end, |since| end.min(since + patience));
             left = until.saturating_duration_since(Instant::now());
@@ -322,7 +331,10 @@ impl Gate {
             if outcome.is_none() && !stop.has_left() && !left.is_zero() {
                 continue;
             }
-            state.waiting.remove(at);
+            let gone = state.waiting.remove(at).question;
+            if outcome.is_none() && !stop.has_left() {
+                state.missed = Some((gone.agent.clone(), gone.files[0].clone()));
+            }
             state.next();
             break outcome;
         };
@@ -336,6 +348,39 @@ impl Gate {
         let mut open = state.waiting.iter().filter(|w| w.outcome.is_none());
         let first = open.next()?.question.clone();
         Some((first, open.count()))
+    }
+
+    /// How long the question on screen still waits.
+    pub fn left(&self) -> Option<Duration> {
+        let state = self.state();
+        let first = state.waiting.iter().find(|w| w.outcome.is_none())?;
+        let patience = match first.stop.is_told() {
+            true => Duration::from_secs(LONGEST_ASK),
+            false => state.patience,
+        };
+        let end = first.asked + Duration::from_secs(LONGEST_ASK);
+        let until = (first.since? + patience).min(end);
+        Some(until.saturating_duration_since(Instant::now()))
+    }
+
+    /// The AI and file of a question that ran out, once.
+    pub fn take_missed(&self) -> Option<(String, PathBuf)> {
+        self.state().missed.take()
+    }
+
+    /// What the person allowed besides the board's own folder: folders with all
+    /// that is in them, then single files.
+    pub fn list(&self) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let state = self.state();
+        (state.folders.clone(), state.files.clone())
+    }
+
+    /// Take back what was allowed for this folder or file. What was read stays
+    /// on the board.
+    pub fn revoke(&self, path: &Path) {
+        let mut state = self.state();
+        state.folders.retain(|p| p != path);
+        state.files.retain(|p| p != path);
     }
 
     /// The person's answer. It also settles what else waits for the same.
@@ -354,7 +399,12 @@ impl Gate {
         };
         let (question, agent) = (asked.question.clone(), asked.agent.clone());
         match answer {
-            Answer::Folder => folders.push(question.folder.clone()),
+            Answer::Folder => {
+                // It covers what was allowed inside it.
+                folders.retain(|f| !f.starts_with(&question.folder));
+                files.retain(|f| !f.starts_with(&question.folder));
+                folders.push(question.folder.clone());
+            }
             Answer::Files => files.extend(question.files.iter().cloned()),
             Answer::No => refused.push((agent.clone(), question.folder.clone(), Instant::now())),
         }
@@ -398,6 +448,7 @@ impl Gate {
         state.folders.clear();
         state.files.clear();
         state.refused.clear();
+        state.missed = None;
     }
 
     #[cfg(test)]

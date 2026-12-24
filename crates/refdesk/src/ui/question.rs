@@ -2,7 +2,8 @@
 //! the work: it takes no keys, and no clicks until the pointer has been at rest
 //! since it came up. Until then what is pressed there is meant for the board.
 
-use super::BoardApp;
+use super::{BoardApp, Notice};
+use crate::company::who;
 use crate::gate::{Answer, Question};
 use egui::{Align2, Color32, Context, Order, RichText, Sense, Ui, UserAttentionType};
 use egui::{ViewportCommand, vec2};
@@ -14,31 +15,24 @@ use std::time::Duration;
 /// seconds: longer than between two strokes or the clicks of a double click.
 const REST: f64 = 0.7;
 const WIDTH: f32 = 400.;
+/// From how many seconds before its end the question says so.
+const SOON: u64 = 30;
 
 #[derive(Default)]
 pub(super) struct Asking {
     /// The question on screen, and since when the pointer has been at rest.
     shown: Option<(u64, f64)>,
     /// Whether it can be answered.
-    ready: bool,
+    pub(super) ready: bool,
     /// The question the desktop was last told of, for a window out of sight.
     called: Option<u64>,
     /// The window's title says that there is a question.
     titled: bool,
 }
 
-/// Who asks, as a person would say it.
-fn who(agent: &str) -> &str {
-    match agent {
-        "" | "AI" => "An AI",
-        "Terminal" => "A command in a terminal",
-        name => name,
-    }
-}
-
 /// A name from the outside, with what could make it look like another spelled
 /// out: line breaks, and letters that turn or hide the text around them.
-fn plainly(text: &str) -> String {
+pub(super) fn plainly(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         let hides = matches!(c,
@@ -56,8 +50,8 @@ fn plainly(text: &str) -> String {
 fn headline(question: &Question) -> String {
     let who = plainly(who(&question.agent));
     match question.files.len() {
-        1 => format!("{who} asks to read a file"),
-        n => format!("{who} asks to read {n} files"),
+        1 => format!("{who} wants to add a file to the board"),
+        n => format!("{who} wants to add {n} files to the board"),
     }
 }
 
@@ -112,6 +106,14 @@ impl BoardApp {
         } else if !occupied && !self.asking.ready {
             ctx.request_repaint_after(Duration::from_secs_f64(REST - (now - since)));
         }
+        // It is asked again now, so there is nothing left to tell of the last time.
+        self.notices.retain(|n| !matches!(n, Notice::Missed(_)));
+        let left = self.gate.left().filter(|left| left.as_secs() < SOON);
+        if left.is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        } else if let Some(all) = self.gate.left() {
+            ctx.request_repaint_after(all.saturating_sub(Duration::from_secs(SOON - 1)));
+        }
         let ready = self.asking.ready;
         let board = self.widget.rect();
         let mut answer = None;
@@ -136,6 +138,10 @@ impl BoardApp {
                         } else {
                             answer = card(ui, &question, more, ready, board.height());
                         }
+                        if let Some(left) = left {
+                            let left = left.as_secs() + 1;
+                            ui.weak(format!("The AI stops waiting in {left} s."));
+                        }
                     });
             });
         if let Some(answer) = answer {
@@ -157,10 +163,7 @@ fn card(ui: &mut Ui, question: &Question, more: usize, ready: bool, room: f32) -
             }
         });
     let folder = plainly(&platform::shown(&question.folder));
-    ui.weak(format!(
-        "“This folder” is {folder} with all that is in it. Opening another board ends it too."
-    ));
-    ui.weak("What is read goes on the board, where the AI can see it.");
+    ui.weak("The AI can then see what is in it.");
     ui.add_space(4.);
     let mut answer = None;
     let only = match question.files.len() {
@@ -170,7 +173,7 @@ fn card(ui: &mut Ui, question: &Question, more: usize, ready: bool, room: f32) -
     ui.add_enabled_ui(ready, |ui| {
         ui.horizontal_wrapped(|ui| {
             for (text, of) in [
-                ("Allow this folder until Refdesk is closed", Answer::Folder),
+                ("Allow this folder", Answer::Folder),
                 (only.as_str(), Answer::Files),
                 ("Don’t allow", Answer::No),
             ] {
@@ -184,6 +187,10 @@ fn card(ui: &mut Ui, question: &Question, more: usize, ready: bool, room: f32) -
             }
         });
     });
+    ui.weak(format!(
+        "“This folder” is {folder} with all that is in it. What you allow holds until you close \
+         Refdesk or open another board."
+    ));
     match more {
         0 => {}
         1 => drop(ui.weak("1 more question is waiting.")),
@@ -207,7 +214,7 @@ mod tests {
         time::Instant,
     };
 
-    const FOLDER: &str = "Allow this folder until Refdesk is closed";
+    const FOLDER: &str = "Allow this folder";
     const FILE: &str = "Allow only this file";
     const NO: &str = "Don’t allow";
 
@@ -273,7 +280,7 @@ mod tests {
         /// Until this AI's question can be answered.
         fn ready(&mut self, ai: &str) {
             self.until("the question", |d| {
-                d.shows(&format!("{ai} asks to read")) && d.h.state().asking.ready
+                d.shows(&format!("{ai} wants to add")) && d.h.state().asking.ready
             });
             self.step();
         }
@@ -339,7 +346,7 @@ mod tests {
         d.click(FILE);
         d.end(call).unwrap();
         assert_eq!(d.items(), 5);
-        assert!(!d.shows("asks to read"));
+        assert!(!d.shows("wants to add"));
 
         // The other file is asked for again, and the folder then holds for all.
         let call = d.add("Claude Code", &d.picture("b.png"));
@@ -390,7 +397,7 @@ mod tests {
         d.step();
         assert!(d.h.state().widget.editing());
         let call = d.add("x", &d.picture("a.png"));
-        d.until("the question", |d| d.shows("x asks to read a file"));
+        d.until("the question", |d| d.shows("x wants to add a file"));
         for _ in 0..6 {
             d.step();
         }
@@ -437,7 +444,7 @@ mod tests {
 
         d.note_under(button);
         let call = d.add("y", &d.picture("b.png"));
-        d.until("the question", |d| d.shows("y asks to read"));
+        d.until("the question", |d| d.shows("y wants to add"));
         assert!(d.h.get_by_label(FILE).rect().contains(button));
         // As someone does who was already working there.
         for _ in 0..4 {
@@ -482,7 +489,7 @@ mod tests {
         d.ready("first");
         let second = d.add("second", &more.path().join("none.png"));
         d.until("the second", |d| d.shows("1 more question is waiting."));
-        assert!(!d.shows("second asks"));
+        assert!(!d.shows("second wants"));
         let button = d.h.get_by_label(FOLDER).rect().center();
         // A double click answers the first only.
         for _ in 0..2 {
@@ -514,7 +521,7 @@ mod tests {
             };
             d.sent.iter().filter_map(title).collect()
         };
-        assert_eq!(titles(&d), ["x asks to read a file — Refdesk"]);
+        assert_eq!(titles(&d), ["x wants to add a file to the board — Refdesk"]);
         for _ in 0..5 {
             d.step();
         }
@@ -523,7 +530,7 @@ mod tests {
         // The client cancels: nothing is left of it.
         stop.set();
         assert!(d.end(call).is_err());
-        d.until("the end", |d| !d.shows("asks to read"));
+        d.until("the end", |d| !d.shows("wants to add"));
         assert!(titles(&d)[1].starts_with("Refdesk — "), "{:?}", titles(&d));
         let quiet = ViewportCommand::RequestUserAttention(UserAttentionType::Reset);
         assert!(d.sent.contains(&quiet));

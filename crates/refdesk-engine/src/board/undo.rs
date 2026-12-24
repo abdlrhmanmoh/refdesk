@@ -144,7 +144,11 @@ impl Board {
             .is_some_and(|h| !if redo { &h.redo } else { &h.undo }.is_empty())
     }
     pub fn can_undo_ai(&self) -> bool {
-        self.histories.last_ai().is_some()
+        self.last_ai().is_some()
+    }
+    /// The AI whose change `undo_ai` would take back.
+    pub fn last_ai(&self) -> Option<&str> {
+        self.histories.last_ai()
     }
 
     /// Undo, or redo, the person's own last change. What others changed since

@@ -107,6 +107,7 @@ pub struct Stop(Arc<Signal>);
 struct Signal {
     set: AtomicBool,
     left: AtomicBool,
+    told: AtomicBool,
     /// Kept until the next [`Stop::wait`], so that a wake-up just before it is not lost.
     woken: Mutex<bool>,
     changed: Condvar,
@@ -128,6 +129,13 @@ impl Stop {
     pub(crate) fn leave(&self) {
         self.0.left.store(true, Ordering::Release);
         self.wake();
+    }
+    /// Whether the client is told that the call still runs, so that it does not give up on it after a minute.
+    pub fn is_told(&self) -> bool {
+        self.0.told.load(Ordering::Acquire)
+    }
+    pub(crate) fn tell(&self) {
+        self.0.told.store(true, Ordering::Release);
     }
     /// Ends a [`wait`](Self::wait) without stopping the call.
     pub fn wake(&self) {
