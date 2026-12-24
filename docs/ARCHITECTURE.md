@@ -39,7 +39,7 @@ Compiling for wasm is not the same as running there. Runtime caveats, by crate:
   are native-only (`cfg(not(target_arch = "wasm32"))`).
 - `refdesk-render` falls back to one decode thread where parallelism is unavailable, which wasm gets.
 
-The web shell (`apps/refdesk-web`, see its [README](apps/refdesk-web/README.md)) drives the shared
+The web shell (`apps/refdesk-web`, see its [README](../apps/refdesk-web/README.md)) drives the shared
 `refdesk-ui` widget from a memory document: dropped pictures only, nothing persists, and it has not been
 tried in a browser. The plan for persistence is file handles in IndexedDB and only the board JSON and
 thumbnails in OPFS.

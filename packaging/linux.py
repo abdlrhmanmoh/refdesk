@@ -45,7 +45,7 @@ def build():
     """Compile the release program."""
     distro = platform.freedesktop_os_release()
     if (platform.machine(), distro["ID"], distro.get("VERSION_ID")) != ("x86_64", "ubuntu", "24.04"):
-        raise SystemExit("Build on Ubuntu 24.04 x86-64 (see DEVELOPMENT.md)")
+        raise SystemExit("Build on Ubuntu 24.04 x86-64 (see docs/DEVELOPMENT.md)")
     os.chdir(ROOT)
     target = target_dir()
     subprocess.run(["cargo", "build", "--release", "--locked", "--target-dir", target], check=True)

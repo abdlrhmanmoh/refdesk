@@ -1,222 +1,110 @@
 # <img src="assets/io.refdesk.Refdesk.svg" width="38" alt=""> Refdesk
 
-Refdesk is a reference board for artists. It works offline and saves your boards on your computer. No account required.
+**A big, calm table for your reference pictures.** Drop your images on it, sketch and write notes beside them, and keep it all in one file.
 
-**You are on the `rust-native` branch**, a port from GTK to a native Rust window (egui and wgpu). The GTK editor is on [`main`](https://github.com/abdlrhmanmoh/refdesk/tree/main).
+![A camera photo on the left. On the right a sketch of the same camera, with a deeper grip drawn in orange, an arrow and the note “A deeper grip for one-handed use?”](docs/images/board.png)
 
-- **It can:** what the GTK editor does: open and arrange boards, draw, write notes, crop, search and export. It also converts PureRef `.pur` boards, runs without a window and serves AI assistants over MCP. What is left is under [Not ported yet](#not-ported-yet).
-- **It isn't well tested by hand:** most of it has only been checked by automatic tests, not on a real desktop. Work on copies of your boards. Whether the GTK editor opens boards saved by this build is also unverified.
+- **Made for artists.** Collect, arrange, crop, compare and draw over your references.
+- **Yours.** It works offline, needs no account, and your boards stay on your computer.
+- **Safe for your pictures.** The originals are kept as they are. Cropping or turning a picture never changes the file.
+- **Works with your AI, if you want.** Claude Code, Codex and others can look at your board, sketch on it and ask you questions.
 
-**Quick start:** [Install on Windows](#windows) · [Linux](#linux) · [macOS](#macos) · [Use the window](#use-the-window) · [Save and share](#save-and-share) · [Connect an AI assistant](#work-with-ai-using-mcp)
+Free and open source, for Windows and Linux.
 
-![A camera reference beside a sketch with a proposed deeper grip outlined in orange, an arrow and a note asking about one-handed use](preview.png)
+## Get Refdesk
 
-*A screenshot of the GTK editor on `main`. This build opens the same board, made from [`examples/study.json`](examples/study.json), and looks much the same.*
+> **The first version is not out yet.** Soon you will find it on the [download page](https://github.com/abdlrhmanmoh/refdesk/releases).
 
-## Use the window
-
-Start `refdesk` to go on with your last board, or `refdesk NAME.refdesk` to open one. The menu with the board's name, at the top left, has **New…**, **Open…**, **Save as…** and the rest. Press **?** for all shortcuts.
-
-| What you want to do | How |
-| --- | --- |
-| Add files | **Add images…**, or drag files or folders onto the window. **Ctrl+V** pastes a picture. A board dropped on its own is opened. |
-| Draw | **P** pen, **A** arrow, **R** rectangle, **E** eraser. Colors and sizes are at the bottom; **I** picks a color from a picture. |
-| Write a note | **N**, then click or drag a box. Double-click a note to edit it. **Ctrl+Enter** or a click outside saves it, **Esc** cancels. |
-| Resize / crop / rotate / mirror | Drag a corner / **C** / **T** / **M** |
-| Arrange, copy, change the order | Right-click, or **Edit** at the bottom. **Ctrl+P** tidies the selection into rows. |
-| Find something, save a view or a set | **Ctrl+F** |
-| Export a picture | **Ctrl+E** |
-| Grid / grayscale / hide the controls | **G** / **Shift+G** / **Tab** |
-| Keep the window on top | **Always on top** in the board menu. Where the desktop decides, it says how. |
-| Zoom / pan | Scroll or pinch / hold **Space** and drag, drag with the middle or right button, or press **H** for the hand and **V** to go back |
-| Select | Click an item, or drag a box from an empty spot. **Shift** adds to the selection. **Ctrl+A** selects everything. |
-| Move items | Drag one, or a selection. It snaps to other items; hold **Ctrl** to turn that off. |
-| Frame one item / the whole board | Double-click it / double-click empty space, or press **F** |
-| Remove selected items | **Delete** or **Backspace** |
-| Undo / redo | **Ctrl+Z** / **Ctrl+Shift+Z** or **Ctrl+Y** (**Cmd** on macOS), or the buttons |
-| Cancel a drag | **Esc** |
-
-**Wayland:** Refdesk uses native Wayland. There the desktop decides which windows stay on top. Starting it with `WAYLAND_DISPLAY= refdesk` uses XWayland instead, where **Always on top** can work, but dragging may feel less direct.
-
-**Files you can add:** PNG, JPEG, WebP, BMP and GIF (still frame only), up to 64 MB and 20,000 pixels per side. SVG, TIFF and icons are converted to PNG or JPEG. A ZIP of pictures adds each one. Video and 3D model files are stored, but this build doesn't play or render them; it can only show a still already saved in the board.
-
-**PureRef boards:** opening `NAME.pur` converts it into a `NAME.refdesk` file beside it. Linked or unreadable pictures and PureRef drawings are left out, and Refdesk tells you how many. Refdesk won't overwrite an existing `NAME.refdesk`; open that instead.
-
-## Save and share
-
-Every change is saved in the background as you make it. The view is saved with the next change, with **Ctrl+S** and when you close. If a save fails, a red line stays until one works, with **Try again** and **Save a copy…**, and Refdesk asks before it closes. You can undo up to 100 changes during a session.
-
-With no file named, `refdesk` opens the board you had open last, or `Workspace.refdesk` in its data folder (`~/.local/share/refdesk` on Linux, `%LOCALAPPDATA%\refdesk` on Windows, `~/Library/Application Support/refdesk` on macOS). The GTK editor uses the same folder and the same last board. Earlier versions of this build kept a board called `shared` there; it is left as it is, and **Open…** finds it.
-
-Only one program can edit a board at a time; a second one gets an error. This build and the GTK editor also use the same data folder and connection for AI assistants. Close one before starting the other, or give one a different `REFDESK_HOME`.
-
-- **To share a picture:** press **Ctrl+E**, or run `refdesk -b Study.refdesk --render Study.png`. The command needs a new filename; it won't overwrite a file.
-- **To keep an editable copy:** use **Save as…**, which goes on in the new file, or `refdesk pack Study.refdesk Copy.refdesk`. Both keep your original images, and neither replaces an existing board.
-
-## Install
-
-**No version of this build is published yet**, so for now you have to [build it yourself](#build-it-yourself). These are the downloads a release will have:
-
-| Your computer | Download | How to install |
+| Your computer | Take the file that ends in | Then |
 | --- | --- | --- |
-| Windows 10 or 11 | `…-windows-x64-setup.exe` | Open it and click **Install**. It needs no administrator password. Refdesk is then in the Start menu. |
-| Windows, without installing | `…-windows-x64-portable.zip` | Extract the whole ZIP, then open `refdesk` in the `bin` folder. |
-| Ubuntu 24.04, Debian 13, Linux Mint 22 or newer | `….deb` | Open it with your software app, or run `sudo apt install ./refdesk_*.deb`. |
-| Fedora 40 or newer | `….rpm` | Open it with your software app, or run `sudo dnf install ./refdesk-*.rpm`. |
-| openSUSE Tumbleweed | `….rpm` | `sudo zypper install --allow-unsigned-rpm ./refdesk-*.rpm` |
-| Any other Linux from 2024 or newer | `….AppImage` | Allow it to run as a program in its properties, then open it. |
+| **Windows 10 or 11** | `setup.exe` | Open it and click **Install**. You find Refdesk in the Start menu. |
+| Windows, without installing | `portable.zip` | Right-click it and choose **Extract All**. Open `refdesk` in the `bin` folder. |
+| **Ubuntu, Debian, Linux Mint** | `.deb` | Open it with your software app. |
+| **Fedora** | `.rpm` | Open it with your software app. |
+| Other Linux | `.AppImage` | In its properties, allow it to run as a program. Then open it. |
 
-All are for 64-bit Intel and AMD computers. Installing a newer version replaces the old one, and removing Refdesk leaves your boards alone.
+**Windows says it “protected your PC”?** It says so about new apps it doesn't know yet. If you got Refdesk from the download page above, click **More info**, then **Run anyway**.
 
-**Windows warns** that it “protected your PC”, because Refdesk is not signed yet. If you downloaded it from this page, choose **More info → Run anyway**.
+Linux needs to be fairly new: Ubuntu 24.04, Debian 13, Linux Mint 22, Fedora 40, or anything else from 2024 on.
 
-### Build it yourself
+## Your first board
 
-Download the source from the [`rust-native` branch](https://github.com/abdlrhmanmoh/refdesk/tree/rust-native) (**Code → Download ZIP**) and extract the folder containing `Cargo.toml`. You need Rust 1.95 or newer and a C compiler.
+1. **Add pictures.** Drag them from a folder onto the window, or paste one with **Ctrl+V**.
+2. **Look around.** Scroll to zoom. Hold **Space** and drag to move about. Press **F** to see everything.
+3. **Arrange.** Drag pictures where you want them, and drag a corner to resize. **Ctrl+P** puts the selected ones in tidy rows.
+4. **Draw and write.** Press **P** for the pen and **N** for a note. Press **V** to go back to selecting.
+5. **That's it.** Refdesk saves by itself as you work.
 
-### Windows
+Made a mistake? **Ctrl+Z** undoes it.
 
-1. Install [MSYS2](https://www.msys2.org/), open **MSYS2 UCRT64** and run `pacman -Syu`. If prompted to close the terminal, reopen UCRT64 and run the update again.
-2. In UCRT64, install the tools, build and start Refdesk (replace `YOU` with your username):
+## Good to know
 
-```sh
-pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-rust
-cd "/c/Users/YOU/refdesk"
-cargo build --release --locked
-./target/release/refdesk.exe
-```
-
-If `refdesk.exe` reports a missing DLL outside UCRT64, add `C:\msys64\ucrt64\bin` to your Windows user `Path`.
-
-### Linux
-
-Install [Rust](https://rustup.rs/) and a C compiler (`build-essential` on Ubuntu, `base-devel` on Arch). No GTK packages are needed. In the source folder:
-
-```sh
-cargo build --release --locked
-./target/release/refdesk
-```
-
-`sh install.sh` also installs `~/.local/bin/refdesk` and a desktop launcher. **It replaces a GTK Refdesk installed the same way.** To build the downloads instead, see the [technical guide](DEVELOPMENT.md#downloads).
-
-### macOS
-
-Untested. `cargo build --release --locked` is the expected way to build; the [manual CI job](.github/workflows/ci.yml) runs the tests on macOS.
-
-## Work with AI using MCP
-
-**Claude Code**, **Codex CLI** and other MCP (Model Context Protocol) clients can work on your open board. Keep the board window open. After connecting, click an image to select it and ask: *“What do I have selected? Describe it without changing the board.”* **Undo AI** takes back its last change; **Ctrl+Z** only takes back yours.
-
-### The easy way: let your AI set it up
-
-[Install Refdesk](#install) and open it. Click **Connect an AI** at the bottom, then **Copy message for your AI**, and paste it into your AI assistant. The message has the right path in it already. If you can't find the button, use this one:
-
-```text
-Connect yourself to Refdesk, the reference board app on this computer, so you can see and edit my open board.
-Add it to your own MCP settings, for all my projects, as a local (stdio) server named "refdesk". The command is the full path of the refdesk program (refdesk.exe on Windows) and its only argument is "mcp". If you can't find the program, ask me where it is.
-Keep my other servers and settings as they are, and change nothing else on my computer.
-Then tell me in simple words whether I need to restart or reload you, and what I can ask you first.
-```
-
-This is for assistants that can change files or run commands on your computer, such as Claude Code, Codex, OpenCode and Pi. It may ask you to approve the change. Restart or reload it if it says so, then ask: *“What’s on my Refdesk board?”*
-
-An AI chat on a website can't reach a program on your computer. For Claude Desktop, or to do it yourself, use the steps below.
-
-### Claude Code and Codex CLI
-
-Run **only the line for your client**, with the full path of your Refdesk:
-
-| Installed with | Path |
+| I want to… | Do this |
 | --- | --- |
-| Windows installer | `C:\Users\YOU\AppData\Local\Programs\Refdesk\bin\refdesk.exe` |
-| `.deb` or `.rpm` | `/usr/bin/refdesk` |
-| `install.sh` | `/home/YOU/.local/bin/refdesk` |
-| Portable ZIP or AppImage | Wherever you keep it. Connect again if you move it. |
+| Crop, turn or mirror a picture | Select it and press **C**, **T** or **M** |
+| Draw an arrow or a rectangle | **A** or **R** |
+| Erase lines | **E** |
+| Pick a color from a picture | **I**, then click the color |
+| See it in grayscale | **Shift+G** |
+| Look at one picture closely | Double-click it. Double-click again to go back. |
+| Select several things | Drag a box around them, or hold **Shift** and click |
+| Find a picture or note, or save a view | **Ctrl+F** |
+| Hide all buttons | **Tab** |
+| Keep Refdesk above other windows | **Always on top**, in the menu with the board's name |
+| Send someone a picture of the board | **Ctrl+E** |
+| See every shortcut | **?** |
 
-Replace `YOU` with your username. These lines are for a Refdesk you built yourself on Windows, and for `install.sh` on Linux:
+## Work with an AI
 
-**Windows (PowerShell):**
+You don't need one to use Refdesk. But if you already use an AI app that works on your computer, such as Claude Code, Codex, OpenCode or Pi, it can join you at the board.
 
-```powershell
-claude mcp add --transport stdio --scope user refdesk -- "C:\Users\YOU\refdesk\target\release\refdesk.exe" mcp
-codex mcp add refdesk -- "C:\Users\YOU\refdesk\target\release\refdesk.exe" mcp
-```
+![The same board. Claude Code has pinned a comment to the sketched grip: “Should the grip wrap around the corner, or stop at the front?”](docs/images/ai.png)
 
-**Linux (after `install.sh`; otherwise use the path to `target/release/refdesk`):**
+**Connect it once:**
 
-```sh
-claude mcp add --transport stdio --scope user refdesk -- "/home/YOU/.local/bin/refdesk" mcp
-codex mcp add refdesk -- "/home/YOU/.local/bin/refdesk" mcp
-```
+1. Click **Connect an AI** at the bottom of the window.
+2. Click **Copy message for your AI**.
+3. Paste it into your AI app. It sets itself up and tells you if it has to be restarted.
+4. Ask it: *“What's on my Refdesk board?”*
 
-Restart your client and check its `/mcp` menu for `refdesk`. To disconnect, use `claude mcp remove --scope user refdesk` or `codex mcp remove refdesk`.
+<img src="docs/images/connect.png" width="420" alt="The window for AI assistants, with the button “Copy message for your AI”">
 
-### Claude Desktop
+**Things to try:**
 
-On Windows, merge this entry into `%APPDATA%\Claude\claude_desktop_config.json`. Replace `YOU` and keep the doubled backslashes in JSON. Fully quit and restart Claude Desktop after saving.
+- “Draw the line of action over this figure in orange.”
+- “Sketch this camera with a deeper grip, to the right of the photo.”
+- “Arrange the pictures I selected in tidy rows.”
+- “Work with me live on the board.” After that, write to it in the field at the bottom of Refdesk.
 
-```json
-{
-  "mcpServers": {
-    "refdesk": {
-      "command": "C:\\Users\\YOU\\refdesk\\target\\release\\refdesk.exe",
-      "args": ["mcp"]
-    }
-  }
-}
-```
+**You stay in charge:**
 
-### Pi
+- **Undo AI** takes back what the AI did last. Your own **Ctrl+Z** never touches its work.
+- It can use pictures from the folder your board is in. For any other file, Refdesk asks you first.
+- To keep every AI out, click the AI button at the bottom and untick **Let AIs see and change this board**. Closing Refdesk does the same.
+- What an AI looks at on your board goes to the company behind it, like anything else you show it. Only connect one you trust.
 
-On Linux with Pi installed, run `sh install.sh --pi` from the source folder **instead of** `sh install.sh` to install and register Refdesk. Run `/reload` in Pi. To disconnect, run `pi mcp remove refdesk` in a terminal, then `/reload` in Pi.
+An AI that you use on a website can't reach your computer, so it can't join. For Claude Desktop, [connect it by hand](docs/AI.md).
 
-### Other MCP clients
+## Questions
 
-Add a local **stdio** server named `refdesk`. Set the command to the absolute executable path and pass `mcp` as a separate argument.
+**Where are my boards?** Wherever you save them, as one `.refdesk` file with all your pictures inside. **Save as…** is in the menu with the board's name. If you never chose a place, your board is called *Workspace* and Refdesk opens it by itself.
 
-**To work without a window**, use a separate project. Set `args` to `["mcp", "--headless", "C:\\Users\\YOU\\Study.refdesk"]` on Windows or `["mcp", "--headless", "/home/YOU/Study.refdesk"]` on Linux. The server opens the board, or creates it. It reads files only from the board's folder; add `"--allow", "FOLDER"` to `args` for each other folder it may read. Stop it before opening that file in the window. The marks stay editable, but undo history ends with the session.
+**Can I open my PureRef boards?** Yes. Open the `.pur` file, and Refdesk makes a new board from it. Your PureRef file stays as it is. PureRef drawings are not taken over.
 
-The tools are `board_read`, `board_view`, `board_edit`, `board_watch`, `board_say`, `board_add_image`, `board_focus` and `board_history`. [Tool details and command-line examples](DEVELOPMENT.md#bridge)
+**Which pictures can I add?** PNG, JPG, WebP, GIF, BMP, TIFF and SVG, and ZIP files with pictures in them. Not yet: HEIC (iPhone photos) and AVIF. Save those as JPG first.
 
-### Work together live
+**What if saving fails?** Refdesk tells you in red at the top and lets you save a copy. It doesn't close with unsaved work without asking.
 
-Tell your assistant to work live with you on the board. Then change what you like, and when you want its help, type in **Ask AI** at the bottom of the window and press **Enter**. Send it empty to mean "look at what I did". It gets your message, your selection and a short list of what you changed. The **/** key goes straight to the field.
+**Will uninstalling delete my boards?** No.
 
-The button beside it says who is there, such as **Claude Code is listening**, and that is who gets your message. What an AI says appears in a line above, with its name. It can also pin comments to the board: click one to read it, answer, or mark it as done.
+## Not there yet
 
-Nothing else you do calls it, so it doesn't spend your usage while you work. If no assistant is waiting, your message is kept for the next one that looks.
+- GIFs show a still picture, and videos and 3D models can be stored but not played or turned.
+- There is no Mac version that anyone has tried.
+- Use one Refdesk window at a time. An AI only works with the first one.
 
-### Try these prompts
+Found a problem or missing something? [Tell us here](https://github.com/abdlrhmanmoh/refdesk/issues).
 
-- **Study a pose:** “Draw the line of action over the selected figure in orange. Mark the shoulder and hip angles in blue.”
-- **Explore a design:** “Sketch a version of this camera with a deeper grip to the right of the reference. Leave the original where it is.”
-- **Organize a mood board:** “Arrange only my selected images in tidy rows. Leave space below for sketches.”
+---
 
-**Privacy:** Refdesk shares board snapshots on request, not a continuous view of your desktop. Selecting an image doesn’t limit access to that image. Only connect clients you trust. They can read and edit the whole board and send data to their model provider. They can add files from the board's own folder; for a file anywhere else, Refdesk asks you first, in the window. Your answer holds until you close Refdesk or open another board. To stop that, click the AI button at the bottom and untick **Let AIs see and change this board**, or close the window; there you also see and take back what they may read. Disconnect a headless server in your client.
-
-## Build a board without opening a window
-
-No AI assistant or display is required. With `refdesk` on your `PATH` (or use the full path to the executable):
-
-```sh
-refdesk build Study.refdesk References
-refdesk -b Study.refdesk --render Study.png
-```
-
-`build` takes the files directly inside `References`, not subfolders, and stops if one of them isn't something it can add. To add single files to an existing or new board, repeat `--import`:
-
-```sh
-refdesk -b Study.refdesk --import one.jpg --import two.png --render Study.png
-```
-
-[More command-line options, including JSON scripts](DEVELOPMENT.md#headless-cli)
-
-## Not ported yet
-
-- Writing a new comment yourself. You can read and answer those of an AI.
-- Handing a board to a window that is already open. A second start gets an error instead.
-- Animated GIFs, video playback, 3D models, posable figures and background removal.
-
-The window always draws on the graphics card, so there is no GPU setting.
-
-[Technical guide](DEVELOPMENT.md) · [File format](FORMAT.md) · [Where the port stands](reference/STATUS.md) · [Roadmap](ROADMAP.md) · [MIT license](LICENSE)
+**For developers:** [build it and use it from the command line](docs/DEVELOPMENT.md) · [connect AI apps by hand](docs/AI.md) · [how it is made](docs/ARCHITECTURE.md) · [file format](docs/FORMAT.md) · [plans](docs/ROADMAP.md) · [MIT license](LICENSE)

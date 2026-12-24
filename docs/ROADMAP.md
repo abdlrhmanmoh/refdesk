@@ -3,10 +3,6 @@
 These are proposed milestones, not release dates. A checked box means the work
 is in the repository; it does not mean a download has been published.
 
-This branch is porting Refdesk to a native Rust window. Boxes marked **(GTK)**
-were completed in the GTK editor on `main`; that work is not proof that this
-build does the same. See [what is not ported yet](README.md#not-ported-yet).
-
 Work is ordered by what protects users first: trust in their files, then the
 desktop basics, then new artist features.
 
@@ -48,26 +44,8 @@ desktop basics, then new artist features.
 - [x] Enforce `cargo fmt --check` and `cargo clippy -- -D warnings` in CI.
 - [ ] Check on-screen frame pacing on real mixed boards at 1080p and 4K on
   Windows and Linux.
-- [ ] Verify pointer input, GPU rendering and save/reopen by hand on a Windows
-  desktop without MSYS2.
-
-### Already in the GTK editor
-
-- [x] **(GTK)** Build a portable x86-64 Linux AppImage with GTK, an application icon,
-  desktop metadata and the same CLI and MCP entry points as the source build.
-- [x] **(GTK)** Add a tagged-release workflow with SHA-256 checksums and a draft for review.
-- [x] **(GTK)** Verify the GitHub build under Xvfb and Weston without system GTK, and
-  test the downloaded AppImage with the MCP SDK on Wayland and XWayland.
-- [x] **(GTK)** Document Windows source builds and connections for Claude, Codex and Pi.
-- [x] **(GTK)** Prioritize visible previews, cancel outdated loads and accelerate panning
-  across large image-only overviews. Add a repeatable jump test.
-- [x] **(GTK)** Browse images with a return point, search references and notes, and save
-  views and nested selection groups. Expose named focus through MCP.
-- [x] **(GTK)** Show a quiet loading indicator for visible previews that take over 250 ms.
-- [x] **(GTK)** Draw the board on the GPU through GTK, with a setting to turn it off and
-  the Cairo path as a fallback.
-- [x] **(GTK)** Run the Windows portable test build. Verify image import, MCP drawing,
-  live reads and repeated packed saves on the runner.
+- [ ] On Windows, by hand: draw, save and reopen, and connect an AI. Installing and
+  opening worked on Windows 10, without a console window.
 
 ## After the first release — Actions
 
@@ -91,9 +69,6 @@ each set as a picture.
 
 ## 0.5 — Artist workflow
 
-- [x] **(GTK)** Always on top on Windows and supported X11 desktops. On Wayland, show
-  compositor-specific guidance where available instead of a switch the app
-  cannot enforce.
 - [ ] Adjustable transparency, borderless mode and click-through with a reliable
   way to get control of the window back.
 - [ ] Animated GIF playback (currently only the still frame).
@@ -117,7 +92,7 @@ each set as a picture.
 - [x] Build an AppImage, `.deb`, `.rpm`, Windows portable ZIP and Windows installer
   from one machine, and test each on a clean system.
 - [ ] Publish the first release. The repository or its downloads have to be public
-  for that. Try the Windows downloads by hand first, also for the console window.
+  for that.
 - [ ] Sign the Windows build and the `.rpm`, and make release builds reproducible.
 - [ ] Run the manual macOS CI job (**Actions → CI → Run workflow**), test the
   application on a Mac, sign the app and distribute a DMG.

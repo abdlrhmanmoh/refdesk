@@ -2,7 +2,7 @@ name: Downloads
 on:
   workflow_dispatch:
   push:
-    branches: [main, rust-native]
+    branches: [main]
     tags: ['v*']
     paths: ['packaging/**', 'assets/**', 'crates/refdesk/build.rs', 'crates/refdesk/refdesk.exe.manifest', '.github/workflows/downloads.yml']
 

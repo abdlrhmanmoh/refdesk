@@ -1,8 +1,10 @@
 # Refdesk technical guide
 
-[Artist guide](README.md) · [Architecture](ARCHITECTURE.md) · [File format and offline reader](FORMAT.md) · [Roadmap](ROADMAP.md)
+[Start](../README.md) · [Connecting an AI](AI.md) · [Architecture](ARCHITECTURE.md) · [File format and offline reader](FORMAT.md) · [Roadmap](ROADMAP.md) · [Status](STATUS.md)
 
-On this branch Refdesk is a Rust workspace using egui and wgpu. It does not link GTK, Cairo or Pango. [ARCHITECTURE.md](ARCHITECTURE.md) lists the crates, and [reference/STATUS.md](reference/STATUS.md) says what is missing. Python is only needed for the packaging scripts.
+Refdesk is a Rust workspace using egui and wgpu. [ARCHITECTURE.md](ARCHITECTURE.md) lists the crates, and [STATUS.md](STATUS.md) says what is known to be wrong or missing. Python is only needed for the packaging scripts.
+
+Versions up to December 2026 used GTK. The last of them is at the tag `gtk-final`.
 
 ## Build and test
 
@@ -25,15 +27,30 @@ cargo fmt --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
 
-See [reference/STATUS.md](reference/STATUS.md) for the review follow-ups.
-
 ```sh
 cargo run --release -p refdesk-canvas --example bench   # offscreen frame costs
 ```
 
-The web shell is built separately with Trunk. See [apps/refdesk-web](apps/refdesk-web/README.md).
+The web shell is built separately with Trunk. See [apps/refdesk-web](../apps/refdesk-web/README.md).
 
-## Install on Linux
+### On Windows
+
+Install [MSYS2](https://www.msys2.org/), open **MSYS2 UCRT64** and run `pacman -Syu`. If it closes, open it again and repeat. Then, with your username for `YOU`:
+
+```sh
+pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-rust
+cd "/c/Users/YOU/refdesk"
+cargo build --release --locked
+./target/release/refdesk.exe
+```
+
+If `refdesk.exe` misses a DLL outside UCRT64, add `C:\msys64\ucrt64\bin` to your user `Path`. The downloads don't need any of this.
+
+### On macOS
+
+Untested. `cargo build --release --locked` is the expected way; the [manual CI job](../.github/workflows/ci.yml) runs the tests there.
+
+## Install from source on Linux
 
 ```sh
 ./install.sh                  # binary, desktop launcher and file association, user level
@@ -41,7 +58,7 @@ The web shell is built separately with Trunk. See [apps/refdesk-web](apps/refdes
 ./install.sh --pi             # same as install.sh + register the stdio server with Pi
 ```
 
-The installer puts the binary in `~/.local/bin`, over any GTK build installed there. If `refdesk` is not on your PATH, use `~/.local/bin/refdesk` in the examples below.
+The installer puts the binary in `~/.local/bin`, over an older Refdesk installed the same way. If `refdesk` is not on your PATH, use `~/.local/bin/refdesk` in the examples below.
 
 ## Downloads
 
@@ -81,20 +98,24 @@ Under Wine the installer and the window work, but saving over an open board and 
 - **`.deb` and `.rpm`** use the libraries of the system. winit and wgpu load some while they run, which no packaging tool can see; they are listed in `packaging/linux.py`.
 - **AppImage:** the build adds a [versioned Type 2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108) after checking its SHA-256, and bundles the libraries in that list with what they need. The host supplies glibc, the GCC and C++ runtimes, Fontconfig, FreeType, the core X11 libraries and graphics drivers. It installs no file associations.
 - **Windows installer:** `packaging/windows/installer.nsi`, for the current user, in `%LOCALAPPDATA%\Programs\Refdesk`. `/S` installs silently and returns 2 if Refdesk is open, which includes an AI app that is connected to it. Boards and settings are in `%LOCALAPPDATA%\refdesk` and are not touched.
-- **No console window:** Refdesk is one program for the window, the command line and MCP. `crates/refdesk/refdesk.exe.manifest` tells Windows 11 24H2 and newer not to open a console for it; older versions show one for a moment.
+- **No console window:** Refdesk is one program for the window, the command line and MCP. `crates/refdesk/refdesk.exe.manifest` tells Windows 11 24H2 and newer not to open a console for it; older versions may show one for a moment, though none was seen on Windows 10.
 - **Licence texts** of the Rust crates, the standard library and the fonts are in every download, and the build stops when one is missing. `python3 packaging/licenses.py` checks that without building. A crate that is published without its text needs an entry there.
 
 Pushing a change to the packaging, or **Actions → Downloads → Run workflow** once that workflow is on the default branch, builds and tests all of them on GitHub. Pushing a `v<version>` tag also prepares a **draft** release when every test has passed. Nothing is signed yet.
 
 ## Other platforms
 
-CI runs the tests on Linux and Windows; macOS is a manual job. Windows and macOS desktop behavior needs hands-on verification.
+CI runs the tests on Linux and Windows; macOS is a manual job.
+
+On Wayland the desktop decides which windows stay on top. `WAYLAND_DISPLAY= refdesk` uses XWayland instead, where **Always on top** can work, but dragging may feel less direct.
+
+ Windows and macOS desktop behavior needs hands-on verification.
 
 ## Projects and imports
 
 A board is a `.refdesk` file or a folder with `board.json` and `images/`. With no path, the window opens the last board, or `Workspace.refdesk` in the data directory if there is none: `$XDG_DATA_HOME/refdesk` or `~/.local/share/refdesk` on Linux, `%LOCALAPPDATA%\refdesk` on Windows, `~/Library/Application Support/refdesk` on macOS. `REFDESK_HOME` replaces that directory, which also moves the socket used by `refdesk mcp`. Set it to the same private directory for the window and its clients.
 
-Only one process can edit a board at a time. The window, `mcp --headless` and `-b` jobs that edit take a [lock](FORMAT.md#locking) and fail at once if someone else has it. Jobs that only read work beside them and see the last save. The lock files are the GTK editor's.
+Only one process can edit a board at a time. The window, `mcp --headless` and `-b` jobs that edit take a [lock](FORMAT.md#locking) and fail at once if someone else has it. Jobs that only read work beside them and see the last save. The lock files are those of the GTK versions.
 
 Imported originals are stored byte for byte. Pictures: PNG, JPEG, WebP, BMP and GIF, up to 64 MB and 20,000 pixels per side. SVG, TIFF and icons are converted. Video and 3D files (up to 256 MB) and ZIPs of pictures or a model are accepted. A folder dropped on the window, or chosen with **Add folder…**, adds the pictures in it and its subfolders; a board folder dropped on its own is opened. `--import` takes files only.
 
