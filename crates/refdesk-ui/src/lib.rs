@@ -16,14 +16,14 @@ mod source;
 pub mod tools;
 
 pub use command::{Command, commands};
-pub use marks::Mark;
+pub use marks::{Colors, Mark};
 pub use source::BoardSource;
 pub use tools::{Tool, ToolState};
 
 use editor::{End, NoteEditor};
 use navigation::Navigation;
 use refdesk_canvas::{Canvas, Frame, Options};
-use refdesk_core::{Assets, CORAL, Item, Rect, Shape, View, ZOOM};
+use refdesk_core::{Assets, Item, Rect, Shape, View, ZOOM};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, PoisonError},
@@ -51,7 +51,7 @@ struct Paint {
     view: View,
     size: [u32; 2],
     scale: f32,
-    background: Option<String>,
+    background: String,
     grid: bool,
     gray: bool,
     /// When given, only these items are drawn, as while erasing.
@@ -82,7 +82,7 @@ impl egui_wgpu::CallbackTrait for BoardCallback {
         let paint = lock(&self.paint);
         if let Some(canvas) = lock(&self.canvas).as_mut() {
             let mut frame = Frame::new(paint.view, paint.size, paint.scale);
-            frame.background = paint.background.as_deref();
+            frame.background = Some(&paint.background);
             frame.grid = paint.grid;
             frame.gray = paint.gray;
             frame.solo = paint.solo.as_ref();
@@ -112,6 +112,8 @@ pub struct BoardWidget {
     paint: Arc<Mutex<Paint>>,
     assets: Option<Arc<dyn Assets>>,
     pub tools: ToolState,
+    /// Set by the shell to what its other controls have.
+    pub colors: Colors,
     /// Show the grid of dots behind the board.
     pub grid: bool,
     /// Show the whole board in grayscale.
@@ -154,7 +156,7 @@ impl BoardWidget {
                 view: View::new(),
                 size: [1, 1],
                 scale: 1.,
-                background: None,
+                background: String::new(),
                 grid: false,
                 gray: false,
                 solo: None,
@@ -165,6 +167,7 @@ impl BoardWidget {
             })),
             assets: None,
             tools: ToolState::default(),
+            colors: Colors::default(),
             grid: false,
             gray: false,
             hidden: false,
@@ -184,6 +187,12 @@ impl BoardWidget {
     /// Where the board was drawn last.
     pub fn rect(&self) -> egui::Rect {
         self.rect
+    }
+
+    /// What is behind the items of a board, given the color of its `own` if it
+    /// has one, as `#rrggbb`. A picture made of the board has to have it too.
+    pub fn background(&self, own: Option<&str>) -> String {
+        own.map_or_else(|| marks::hex(self.colors.board), str::to_owned)
     }
 
     /// What the gesture under way drew over the board last.
@@ -662,7 +671,7 @@ impl BoardWidget {
                 (size[1] as f32 * scale).round().max(1.) as u32,
             ];
             paint.scale = scale;
-            paint.background = source.background();
+            paint.background = self.background(source.background().as_deref());
             paint.grid = self.grid && !self.hidden;
             paint.gray = self.gray;
             paint.solo = match self.solo {
@@ -682,7 +691,7 @@ impl BoardWidget {
             let Paint { moved, top, .. } = &mut *paint;
             // A crop has its own frame.
             if !self.hidden && preview.crop.is_none() {
-                outlines(source, moved, top);
+                outlines(source, moved, &marks::hex(self.colors.mark), top);
             } else {
                 top.clear();
             }
@@ -703,10 +712,16 @@ impl BoardWidget {
             ),
         ));
         for mark in &self.marks {
-            marks::paint(&ui.painter_at(rect), rect, source.view(), mark);
+            marks::paint(
+                &ui.painter_at(rect),
+                rect,
+                source.view(),
+                &self.colors,
+                mark,
+            );
         }
         if let Some(editor) = &mut self.editor {
-            editor.paint(ui, rect, source.view());
+            editor.paint(ui, rect, source.view(), self.colors.mark);
         }
         if let Some(canvas) = lock(&self.canvas).as_ref()
             && (canvas.busy() || canvas.needs_repaint())
@@ -718,7 +733,7 @@ impl BoardWidget {
 
 /// A frame around each selected item, turned with it and as thick at any zoom,
 /// and a thinner one around all of several.
-fn outlines(source: &dyn BoardSource, moved: &HashMap<u64, Item>, out: &mut Vec<Item>) {
+fn outlines(source: &dyn BoardSource, moved: &HashMap<u64, Item>, ink: &str, out: &mut Vec<Item>) {
     out.clear();
     if source.selection().is_empty() {
         return;
@@ -734,13 +749,13 @@ fn outlines(source: &dyn BoardSource, moved: &HashMap<u64, Item>, out: &mut Vec<
     let around = |[x, y, w, h]: Rect, pad: f64| [x - pad, y - pad, w + 2. * pad, h + 2. * pad];
     out.extend(chosen.iter().map(|item| {
         // Lines are painted half their width beyond their bounds.
-        let ink = if item.is_path() || matches!(item.shape, Shape::Rect) {
+        let half = if item.is_path() || matches!(item.shape, Shape::Rect) {
             item.size / 2.
         } else {
             0.
         };
-        let bounds = around(item.bounds, GAP / zoom + ink);
-        let mut outline = Item::new(item.id, Shape::Rect, bounds, CORAL, OUTLINE / zoom);
+        let bounds = around(item.bounds, GAP / zoom + half);
+        let mut outline = Item::new(item.id, Shape::Rect, bounds, ink, OUTLINE / zoom);
         outline.rot = item.rot;
         outline
     }));
@@ -748,6 +763,6 @@ fn outlines(source: &dyn BoardSource, moved: &HashMap<u64, Item>, out: &mut Vec<
         && let Some(all) = refdesk_core::bounds(chosen.iter().map(|i| i.outline()))
     {
         let all = around(all, 2. * GAP / zoom);
-        out.push(Item::new(0, Shape::Rect, all, CORAL, OUTLINE / 2. / zoom));
+        out.push(Item::new(0, Shape::Rect, all, ink, OUTLINE / 2. / zoom));
     }
 }

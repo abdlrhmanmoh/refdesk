@@ -33,6 +33,8 @@ x11-dl = "2.21"
 # What winit already uses, to come forward under Wayland, which it cannot.
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+# What screen readers are told through already, to ask whether the desktop is dark.
+zbus = "5"
 
 # To let go of the console that older versions of Windows open for us, and to
 # open links.
@@ -46,6 +48,10 @@ winresource = "0.1"
 
 [dev-dependencies]
 egui_kittest = { workspace = true, features = ["eframe"] }
+
+# To play the desktop portal without a bus.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", features = ["p2p"] }
 
 [lints]
 workspace = true

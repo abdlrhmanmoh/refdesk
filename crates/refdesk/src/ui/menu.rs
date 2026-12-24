@@ -2,7 +2,7 @@
 
 use super::actions::{Action, Chosen};
 use super::icons::swatch;
-use super::toolbar::INKS;
+use super::toolbar::{INKS, legible_keys};
 use super::{BoardApp, lock};
 use egui::containers::menu::menu_style;
 use egui::{Align, Button, Layout, PointerButton, Popup, PopupKind, Pos2, Ui};
@@ -140,6 +140,7 @@ impl BoardApp {
             .open_bool(&mut open)
             .show(|ui| {
                 ui.set_min_width(200.);
+                legible_keys(ui);
                 if can_ask {
                     let about = match any {
                         true => "Ask AI about this…",

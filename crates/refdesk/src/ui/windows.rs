@@ -1,6 +1,7 @@
 //! This window among the other ones of the same person. Each shows a board of its
 //! own. The AIs have one way in, which leads to one window at a time.
 
+use super::jobs::Task;
 use super::toolbar::Help;
 use super::{Asking, BoardApp, lock};
 use crate::others::{Ear, Wish};
@@ -12,6 +13,31 @@ use std::time::{Duration, Instant};
 const HANDOVER: Duration = Duration::from_secs(3);
 
 impl BoardApp {
+    /// Write down how the person wants the window to look, and tell the others.
+    pub(super) fn keep_look(&mut self) {
+        if let Some(done) = self.keeping.as_ref().and_then(Task::poll) {
+            self.keeping = None;
+            match done {
+                Some(Err(e)) => self.error = Some(format!("{e:#}")),
+                _ => {
+                    if let Some(others) = &self.others {
+                        others.tell_later(Wish::Settings);
+                    }
+                }
+            }
+        }
+        if let Some(home) = &self.files.home
+            && self.keeping.is_none()
+            && self.look != self.kept
+        {
+            self.kept = self.look;
+            let (home, look) = (home.clone(), self.look);
+            self.keeping = Some(Task::start(&self.wake, move || {
+                settings::set_look(&home, look)
+            }));
+        }
+    }
+
     /// Hear from other windows, and be found by a second start.
     pub(super) fn meet_others(&mut self) {
         let (board, wishes, wake) = (self.board.clone(), self.wishes.clone(), self.wake.clone());
@@ -40,8 +66,13 @@ impl BoardApp {
                 Wish::Board(_, token) => come_forward(ctx, frame, token),
                 Wish::LetGo => self.close_door(),
                 Wish::Settings => {
-                    let home = self.files.home.as_deref();
-                    if let Some(on) = home.map(|home| settings::ai(home) == Some(true)) {
+                    if let Some(home) = &self.files.home {
+                        // Not over a choice made here that is still to be written.
+                        if self.look == self.kept && self.keeping.is_none() {
+                            self.look = settings::look(home);
+                            self.kept = self.look;
+                        }
+                        let on = settings::ai(home) == Some(true);
                         self.switch_ai(on);
                         if !on && self.help == Some(Help::Assistants) {
                             self.help = None;

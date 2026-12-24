@@ -5,6 +5,7 @@
 use super::icons::{Icon, IconButton, swatch};
 use super::{Asked, BoardApp, Pick, dialog, lock, name_of, pin, slideshow};
 use crate::company::{items, whom};
+use crate::theme::{self, Look};
 use egui::accesskit::{HasPopup, Role};
 use egui::{Align, Color32, Layout, RichText, Ui};
 use refdesk_core::Shape;
@@ -13,7 +14,7 @@ use refdesk_ui::{Command, Tool};
 use std::time::Duration;
 
 /// The inks of the GTK editor.
-pub(super) const INKS: [(&str, &str); 6] = [
+pub const INKS: [(&str, &str); 6] = [
     (refdesk_core::CORAL, "Coral"),
     (refdesk_core::PAPER, "Sand"),
     ("#8ae0b4", "Mint"),
@@ -88,44 +89,6 @@ enum Press {
     Settings,
     /// The selection's menu, below this point.
     Edit(egui::Pos2),
-}
-
-/// The font and colors of the GTK editor.
-pub(super) fn style(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    let family = fonts.families.entry(egui::FontFamily::Proportional);
-    let family = family.or_default();
-    for (n, (name, file)) in refdesk_text::CONTROLS.into_iter().enumerate() {
-        family.insert(n, name.into());
-        let data = egui::FontData::from_static(file);
-        fonts.font_data.insert(name.into(), data.into());
-    }
-    ctx.set_fonts(fonts);
-    let color = |hex: &str| Color32::from_hex(hex).unwrap_or(Color32::PLACEHOLDER);
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(|style| {
-        let v = &mut style.visuals;
-        v.panel_fill = color("#242629");
-        v.window_fill = v.panel_fill;
-        v.window_stroke.color = color("#45474a");
-        v.extreme_bg_color = color("#181a1f");
-        v.selection.bg_fill = color("#573b31");
-        v.selection.stroke.color = color("#fff2eb");
-        v.widgets.noninteractive.bg_stroke.color = color("#444548");
-        v.widgets.noninteractive.fg_stroke.color = color("#ccced0");
-        for (state, fill, ink) in [
-            (&mut v.widgets.inactive, "#36393d", "#e4e5e5"),
-            (&mut v.widgets.hovered, "#45484d", "#f4f4f1"),
-            (&mut v.widgets.active, "#50545a", "#ffffff"),
-            (&mut v.widgets.open, "#484b50", "#f4f4f1"),
-        ] {
-            state.weak_bg_fill = color(fill);
-            state.bg_fill = color(fill);
-            state.fg_stroke.color = color(ink);
-            state.corner_radius = 5.into();
-        }
-        style.spacing.item_spacing.x = 4.;
-    });
 }
 
 impl BoardApp {
@@ -236,6 +199,7 @@ impl BoardApp {
         let other = free && self.opening.is_none();
         let menu = ui.menu_button(RichText::new(shown).strong(), |ui| {
             ui.set_min_width(230.);
+            legible_keys(ui);
             let mut entry = |ui: &mut Ui, on, name: &str, keys: &str, what| {
                 let button = egui::Button::new(name).shortcut_text(platform::keys(keys));
                 if ui.add_enabled(on, button).clicked() {
@@ -380,7 +344,7 @@ impl BoardApp {
         egui::Panel::bottom("status").show(ui, |ui| {
             part(ui, Role::Status, "Status");
             if let Some(error) = &self.error {
-                ui.colored_label(Color32::LIGHT_RED, error);
+                ui.colored_label(ui.visuals().error_fg_color, error);
             }
             self.messages(ui);
             ui.spacing_mut().interact_size.y = 28.;
@@ -582,16 +546,16 @@ impl BoardApp {
         }
         let center = self.widget.rect().center();
         let hint = platform::keys("Paste with Ctrl+V, or press P to sketch");
-        for (y, text, size, ink) in [
-            (-14., "Drop images or a board here", 22., "#ecece9"),
-            (18., &hint, 14., "#b0b3b8"),
+        for (y, text, size) in [
+            (-14., "Drop images or a board here", 22.),
+            (18., &hint, 14.),
         ] {
             ui.painter().text(
                 center + egui::vec2(0., y),
                 egui::Align2::CENTER_CENTER,
                 text,
                 egui::FontId::proportional(size),
-                Color32::from_hex(ink).unwrap_or(Color32::WHITE),
+                self.widget.colors.pale,
             );
         }
     }
@@ -653,6 +617,42 @@ impl BoardApp {
         }
     }
 
+    /// What the dialog with the settings shows.
+    fn settings(&mut self, ui: &mut Ui) {
+        ui.set_width(340_f32.min(ui.ctx().content_rect().width() - 60.));
+        ui.spacing_mut().interact_size.y = 28.;
+        ui.add_space(8.);
+        let rows = egui::Grid::new("settings").num_columns(2);
+        rows.spacing([24., 10.]).show(ui, |ui| {
+            let label = ui.label("Colors");
+            let choice = egui::ComboBox::from_id_salt("colors")
+                .selected_text(self.look.name())
+                .width(200.)
+                .height(400.)
+                // To look at one after the other.
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            let choice = choice.show_ui(ui, |ui| {
+                let sets = theme::SETS.iter().map(|c| c.name);
+                for name in [Look::SYSTEM].into_iter().chain(sets) {
+                    let chosen = self.look.name() == name;
+                    if ui.selectable_label(chosen, name).clicked() {
+                        self.look = Look::named(name);
+                        // The bars have been drawn already.
+                        ui.ctx().request_repaint();
+                    }
+                }
+            });
+            choice.response.labelled_by(label.id);
+            ui.end_row();
+        });
+        ui.add_space(4.);
+        self.ai_switch(ui);
+        ui.weak("AI apps on this computer can then see and edit your board.");
+        if self.ai() && ui.button("Connect an AI…").clicked() {
+            self.help = Some(Help::Assistants);
+        }
+    }
+
     /// What `command` asks the person for, if it is about files.
     pub(super) fn wanted(&self, command: Command) -> Option<(Asked, Pick)> {
         let storage = || lock(&self.board).storage.clone();
@@ -685,6 +685,12 @@ fn scrolled(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
         // away from the pointer.
         .min_scrolled_height(height)
         .show(ui, show);
+}
+
+/// In a menu the keys are also read on the entry under the pointer, where weak
+/// text would be too faint.
+pub(super) fn legible_keys(ui: &mut Ui) {
+    ui.visuals_mut().weak_text_color = Some(ui.visuals().text_color());
 }
 
 /// Tell screen readers what a part of the window is.

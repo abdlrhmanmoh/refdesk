@@ -1,6 +1,7 @@
 //! A short message over the board that goes away by itself, as in GTK.
 
-use egui::{Align2, Color32, RichText};
+use crate::theme;
+use egui::{Align2, RichText};
 use std::time::Duration;
 
 /// How long a message stays, in seconds.
@@ -41,11 +42,11 @@ impl Toast {
             .fixed_pos(board.center_top() + egui::vec2(0., 16.))
             .show(ctx, |ui| {
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(0x38, 0x3b, 0x40))
+                    .fill(theme::colors(ctx).toast)
                     .corner_radius(5.)
                     .inner_margin(egui::vec2(14., 8.))
                     .show(ui, |ui| {
-                        let ink = Color32::from_rgb(0xf4, 0xf4, 0xf1);
+                        let ink = theme::colors(ctx).hovered_text;
                         let text = RichText::new(&self.text).color(ink).size(13.);
                         ui.add(egui::Label::new(text).extend());
                     });

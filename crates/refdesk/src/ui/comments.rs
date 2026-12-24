@@ -3,8 +3,9 @@
 
 use super::{BoardApp, assistants, lock};
 use crate::company::who;
-use egui::{Align2, Color32, Order, Pos2, RichText, Sense, Ui, vec2};
-use refdesk_core::{CORAL, Item, PAPER, document::Comment};
+use crate::theme;
+use egui::{Align2, Order, Pos2, RichText, Sense, Ui, vec2};
+use refdesk_core::{Item, document::Comment};
 use refdesk_engine::board::By;
 use std::collections::HashMap;
 
@@ -289,26 +290,22 @@ fn pin(ctx: &egui::Context, comment: &Comment, at: Pos2, chosen: bool, on: bool)
             let name = format!("Comment, {words}");
             response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name.as_str()));
-            // Coral while it waits for the person, sand once they have answered.
+            // Marked while it waits for the person, calmer once they have answered.
+            let colors = theme::colors(ctx);
             let theirs = comment.thread.last().is_some_and(|m| m.by.is_empty());
-            let fill = Color32::from_hex(if theirs { PAPER } else { CORAL });
+            let fill = if theirs { colors.answered } else { colors.mark };
             let ring = match chosen || response.hovered() {
-                true => Color32::WHITE,
-                false => Color32::from_rgb(0x18, 0x1a, 0x1f),
+                true => colors.pale,
+                false => colors.board,
             };
             let painter = ui.painter();
-            painter.circle(
-                rect.center(),
-                RADIUS - 1.5,
-                fill.unwrap_or(Color32::WHITE),
-                (2., ring),
-            );
+            painter.circle(rect.center(), RADIUS - 1.5, fill, (2., ring));
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
                 comment.thread.len(),
                 egui::FontId::proportional(13.),
-                Color32::from_rgb(0x18, 0x1a, 0x1f),
+                colors.mark_text,
             );
             response.on_hover_text(words).clicked()
         });

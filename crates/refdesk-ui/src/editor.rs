@@ -21,7 +21,7 @@ use egui::{
     text_edit::TextEditState,
     vec2,
 };
-use refdesk_core::{CORAL, Change, Edit, Item, Pt, Rect, Shape, View, inside, rotate};
+use refdesk_core::{Change, Edit, Item, Pt, Rect, Shape, View, inside, rotate};
 use refdesk_text::{Layout, from_layout, note_bounds, note_ink, source_layout, to_layout};
 use std::{
     any::TypeId,
@@ -32,7 +32,7 @@ use std::{
 
 /// The most bytes a note holds.
 const LONGEST: usize = 8192;
-/// The coral frame around the note: its width and distance in screen pixels.
+/// The frame around the note: its width and distance in screen pixels.
 const FRAME: f64 = 2.;
 const GAP: f64 = 4.;
 /// How near the edge of the board area the caret may come before it moves.
@@ -462,14 +462,13 @@ impl NoteEditor {
 
     /// Draw the note with what is typed, its frame, the selection and the
     /// caret, and tell the input method where the caret is.
-    pub fn paint(&mut self, ui: &egui::Ui, area: egui::Rect, view: View) {
+    pub fn paint(&mut self, ui: &egui::Ui, area: egui::Rect, view: View, mark: Color32) {
         let item = self.shown();
         let painter = ui.painter_at(area);
         self.paint_note(ui.ctx(), &painter, &item, area, view);
-        let coral = Color32::from_hex(CORAL).unwrap_or(Color32::RED);
         painter.add(Painted::closed_line(
             corners(&item, area, view, GAP).to_vec(),
-            Stroke::new(FRAME as f32, coral),
+            Stroke::new(FRAME as f32, mark),
         ));
         let at = |p: Pt| on_screen(area, view, from_layout(&item, p));
         if let Some(range) = self.selected(ui.ctx()) {

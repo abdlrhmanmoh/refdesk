@@ -470,8 +470,10 @@ impl BoardApp {
             ));
             return;
         }
-        let doc = board.snapshot();
+        let mut doc = board.snapshot();
         drop(board);
+        // As it is on screen.
+        doc.background = Some(self.widget.background(doc.background.as_deref()));
         self.files.exporting = Some(Task::start(&self.wake, move || {
             write_picture(storage, doc, path, only)
         }));

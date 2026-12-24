@@ -7,6 +7,8 @@ mod host;
 mod left_out;
 mod others;
 mod settings;
+mod system;
+mod theme;
 mod ui;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -331,7 +333,7 @@ fn explain(message: &str) -> bool {
             Err(message)
         }
     };
-    let app = failed::Failed::new(message.to_owned(), pick, open);
+    let app = failed::Failed::new(message.to_owned(), settings::look(&data_dir()), pick, open);
     if let Err(e) = native_window("Refdesk".into(), Box::new(|| Box::new(app))) {
         // No window of ours either: the system's dialog is what is left.
         eprintln!("Error: {e}");
@@ -380,6 +382,10 @@ const APP_ID: &str = "io.refdesk.Refdesk";
 const ICON: &[u8] = include_bytes!("../../../assets/io.refdesk.Refdesk.png");
 
 fn native_window(title: String, make: MakeApp) -> Result<(), eframe::Error> {
+    let look = settings::look(&data_dir());
+    if look.colors.is_none() {
+        system::ask();
+    }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(title)
         .with_app_id(APP_ID)
@@ -393,7 +399,12 @@ fn native_window(title: String, make: MakeApp) -> Result<(), eframe::Error> {
         viewport,
         ..Default::default()
     };
-    eframe::run_native("Refdesk", options, Box::new(move |_cc| Ok(make())))
+    let start = move |cc: &eframe::CreationContext<'_>| {
+        // Before the first frame, so that it is not drawn in another look.
+        look.apply(&cc.egui_ctx);
+        Ok(make())
+    };
+    eframe::run_native("Refdesk", options, Box::new(start))
 }
 
 fn unpack(src: &Path, dst: &Path) -> Result<()> {

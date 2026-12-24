@@ -3,8 +3,9 @@
 //! selected and where the person was looking stay as they are.
 
 use super::{BoardApp, dialog, lock, surface};
+use crate::theme;
 use egui::{Color32, Context, Key, Modifiers, RichText, Ui, vec2};
-use refdesk_core::{BG, CORAL, Edit, Item, Pt, Rect, Shape, View};
+use refdesk_core::{Edit, Item, Pt, Rect, Shape, View};
 use refdesk_engine::board::Board;
 use refdesk_ui::BoardSource;
 use std::{
@@ -326,14 +327,14 @@ impl BoardApp {
             around: item.outline(),
             screen: [1., 1.],
         };
-        let color = |hex: &str| Color32::from_hex(hex).unwrap_or(Color32::BLACK);
-        let panel = egui::CentralPanel::default().frame(egui::Frame::new().fill(color(BG)));
+        let colors = theme::colors(&ctx);
+        let panel = egui::CentralPanel::default().frame(egui::Frame::new().fill(colors.board));
         panel.show(ui, |ui| {
             let (surface, assets) = (surface(frame), self.assets.clone());
             self.widget.show(ui, &mut framed, surface, assets);
             let ink = match seconds <= SOON {
-                true => color(CORAL),
-                false => Color32::from_gray(200),
+                true => colors.accent,
+                false => colors.text,
             };
             countdown(ui, self.widget.rect(), &line, ink);
         });
@@ -342,14 +343,14 @@ impl BoardApp {
     }
 }
 
-/// In the lower right corner, on a shade that keeps it legible on any picture.
+/// In the lower right corner, on a plate that keeps it legible on any picture.
 fn countdown(ui: &mut Ui, board: egui::Rect, line: &str, ink: Color32) {
     let corner = egui::UiBuilder::new()
         .max_rect(board.shrink(12.))
         .layout(egui::Layout::right_to_left(egui::Align::BOTTOM));
     ui.scope_builder(corner, |ui| {
         egui::Frame::new()
-            .fill(Color32::from_black_alpha(120))
+            .fill(ui.visuals().panel_fill)
             .corner_radius(5.)
             .inner_margin(vec2(8., 4.))
             .show(ui, |ui| {
@@ -593,8 +594,8 @@ mod tests {
             assert!(text.pos.x > board.right() - 120. && text.pos.y > board.bottom() - 50.);
             text.galley.job.sections[0].format.color
         };
-        let coral = Color32::from_hex(CORAL).unwrap();
         let mut w = Window::started();
+        let coral = theme::colors(&w.h.ctx).accent;
         w.key(Key::ArrowRight);
         w.wait(54.);
         assert_ne!(ink(&w), coral);

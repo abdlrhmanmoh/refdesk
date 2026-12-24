@@ -2,6 +2,7 @@
 //! so that nobody needs `zenity` to read it. Opening another board there turns
 //! it into that board's window, as the event loop cannot be made twice.
 
+use crate::theme::Look;
 use std::path::{Path, PathBuf};
 
 /// A board window and its title, or what to say about why there is none.
@@ -9,6 +10,7 @@ pub type Opened = Result<(Box<dyn eframe::App>, String), String>;
 
 pub struct Failed {
     message: String,
+    look: Look,
     board: Option<Box<dyn eframe::App>>,
     /// Asks the person for a file; `None` when they choose none.
     pick: Box<dyn FnMut() -> Option<PathBuf>>,
@@ -18,11 +20,13 @@ pub struct Failed {
 impl Failed {
     pub fn new(
         message: String,
+        look: Look,
         pick: impl FnMut() -> Option<PathBuf> + 'static,
         open: impl FnMut(&Path) -> Opened + 'static,
     ) -> Self {
         Self {
             message,
+            look,
             board: None,
             pick: Box::new(pick),
             open: Box::new(open),
@@ -70,8 +74,9 @@ impl eframe::App for Failed {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if let Some(board) = &mut self.board {
-            board.logic(ctx, frame);
+        match &mut self.board {
+            Some(board) => board.logic(ctx, frame),
+            None => self.look.apply(ctx),
         }
     }
 
@@ -137,6 +142,7 @@ mod tests {
         let mut h = Harness::builder().build_eframe(move |_| {
             Failed::new(
                 "bad.refdesk is damaged.".into(),
+                Look::default(),
                 move || picks.next().expect("asked too often").map(PathBuf::from),
                 |path| match path.to_str() {
                     Some("good") => Ok((Box::new(FakeBoard), "Refdesk — good".into())),

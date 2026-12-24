@@ -1,8 +1,8 @@
 //! The buttons of the window, with the pictures of the GTK editor. They are
 //! drawn, not loaded, so they are sharp at any scale.
 
+use crate::theme;
 use egui::{Color32, Painter, Pos2, Rect, Response, Shape, Stroke, Ui, Widget, pos2, vec2};
-use refdesk_core::CORAL;
 use refdesk_engine::platform;
 use refdesk_ui::Tool;
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -87,8 +87,8 @@ impl Widget for IconButton {
                 .rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
         }
         let ink = match chosen {
-            true => Color32::from_hex(CORAL).unwrap_or(Color32::WHITE),
-            false => Color32::from_rgb(0xda, 0xdb, 0xdc),
+            true => theme::colors(ui.ctx()).chosen_icon,
+            false => visuals.fg_stroke.color,
         };
         let center = rect.center();
         Pen {
@@ -324,9 +324,11 @@ pub(super) fn swatch(ui: &mut Ui, color: &str, name: &str, chosen: bool) -> Resp
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, name));
     let ink = Color32::from_hex(color).unwrap_or(Color32::WHITE);
     let center = pos2(rect.center().x, rect.center().y);
-    ui.painter().circle_filled(center, 7., ink);
+    let colors = theme::colors(ui.ctx());
+    // The edge is for the light inks on a light panel.
+    ui.painter().circle(center, 7., ink, (1., colors.border));
     if chosen || response.has_focus() {
-        let ring = Stroke::new(1.5, Color32::from_rgb(0xf1, 0xef, 0xe9));
+        let ring = Stroke::new(1.5, colors.hovered_text);
         ui.painter().circle_stroke(center, 9.5, ring);
     }
     response.on_hover_text(name)
