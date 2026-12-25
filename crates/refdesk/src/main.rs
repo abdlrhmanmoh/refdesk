@@ -507,7 +507,7 @@ struct Job {
 
 /// Apply every import and edit without saving; the caller saves once all of
 /// them worked.
-fn apply_job(board: &mut Board, job: &Job, company: &company::Company) -> Result<()> {
+fn apply_job(board: &mut Board, job: &Job) -> Result<()> {
     board.defer_saves(true);
     let mut imported = Vec::new();
     let result = (|| {
@@ -519,7 +519,7 @@ fn apply_job(board: &mut Board, job: &Job, company: &company::Company) -> Result
         }
         if let Some(script) = &job.script {
             // Silent on success: --read output must stay machine-readable JSON.
-            host::handle(board, company, "", "board_edit", script)?;
+            host::handle(board, "", "board_edit", script)?;
         }
         Ok(())
     })();
@@ -607,13 +607,12 @@ fn headless(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         ensure!(editing, "No board at {}", path.display());
         ensure!(is_packed_name(&path), "New boards need a .refdesk filename");
     }
-    let company = company::Company::default();
     // A new NAME.refdesk is built privately and only packed into place once
     // every import and edit succeeded, so failures leave nothing behind.
     let board = if create {
         let stage = tempfile::tempdir()?;
         let mut fresh = Board::open(stage.path().to_path_buf())?;
-        apply_job(&mut fresh, &job, &company)?;
+        apply_job(&mut fresh, &job)?;
         // Locked only now, so that a failed job leaves no lock file either.
         let lock = lock::project(&path)?;
         archive::create(&path, &fresh)?;
@@ -621,7 +620,7 @@ fn headless(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     } else if editing {
         let mut board = open_board(&path)?;
         left_out::report(&board);
-        apply_job(&mut board, &job, &company)?;
+        apply_job(&mut board, &job)?;
         board.checkpoint()?;
         left_out::report_copy(&board);
         board

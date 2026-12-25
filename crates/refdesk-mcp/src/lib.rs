@@ -37,9 +37,7 @@ pub trait Host: Send + Sync {
     /// Does one tool call. `tool` is a name from [`tools`], `args` is always an object and is not validated.
     /// An `Err` is shown to the AI as the reason the call failed.
     ///
-    /// Calls may block and come from several threads. One agent has only one call running at a time, except that
-    /// `board_watch` runs beside the others. A call that waits must return soon after `stop` turns true, and must
-    /// not mark anything as seen then, because nobody will read the answer.
+    /// Calls may block and come from several threads. One agent has only one call running at a time.
     fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String>;
 
     /// Asks the person whatever the call needs their leave for, and waits for the answer, up to [`LONGEST_ASK`] and
@@ -51,10 +49,6 @@ pub trait Host: Send + Sync {
 
     /// The app of an agent that has called is there from now on, or has gone.
     fn here(&self, _: &Agent, _there: bool) {}
-
-    /// The answer to the call with this `stop` did not reach `refdesk mcp`: the call was cancelled or the connection
-    /// ended while it was on its way. Only told of the private socket, and an app can drop an answer without a word.
-    fn lost(&self, _: &Agent, _: &Stop) {}
 }
 
 /// Who is calling.
@@ -177,14 +171,6 @@ pub fn new_key() -> std::io::Result<String> {
         .collect())
 }
 
-/// The longest a board_watch may wait, in seconds. A client that gave a progress token is sent progress while it
-/// waits, and waits this long unless told: an empty wait costs a model turn, so it should outlast a pause at the
-/// board. Not longer, because a client that ignores progress and gives up without saying so leaves its wait behind.
-pub const LONGEST_WAIT: u64 = 1800;
-/// How long it waits when not told, without progress. Common AI apps give up on a tool call after 60 s.
-pub const DEFAULT_WAIT: u64 = 50;
-/// The longest it may wait without progress.
-const LONGEST_UNTOLD: u64 = 300;
 /// The longest [`Host::ask`] may take with all its questions, in seconds.
 pub const LONGEST_ASK: u64 = 300;
 

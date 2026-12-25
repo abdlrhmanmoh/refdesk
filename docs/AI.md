@@ -60,9 +60,9 @@ Add a local **stdio** server named `refdesk`: the command is the full path of th
 
 ## Several AIs at once
 
-Each app that you open is an AI of its own, named after the app and the folder it works in, such as **Pi · website**. What you write goes to the one you talk to: choose it in the box for a message, or click **Reply** beside what it said. An answer under a comment goes to the AI that wrote there.
+Each app that you open is an AI of its own, named after the app and the folder it works in, such as **Pi · website**. Tell the one you mean, in its own app, to do your comments. An answer under a comment is told to the AI that wrote there, if it is still open.
 
-Some apps have all their chats share one connection. To Refdesk these are one AI: a message can arrive in any of these chats, and they share one undo.
+Some apps have all their chats share one connection. To Refdesk these are one AI, with one undo.
 
 ## Without a window
 
@@ -73,5 +73,5 @@ An AI can also work on a board file by itself. Set the arguments to `["mcp", "--
 - **“Refdesk is not open”:** open the window, then ask again. The AI can't open it for you, on purpose: closing the window is how you end its access.
 - **“The person has AI assistants switched off”:** tick the box under **Settings…** in the menu with the board's name.
 - **It looks at the wrong board:** AIs work with one Refdesk window at a time. In the one you want, click **AI is at your other window**, then **Use AI in this window**.
-- **It stops listening:** AI apps limit how long a call may take. What you write is kept; tell it “work with me live on the board” again.
-- **It worked before an update:** restart or reload the AI app. It may still run the old Refdesk.
+- **Nothing happens after a comment:** Refdesk cannot wake an AI. Tell it in its own app: “do my comments on the board”.
+- **It worked before an update, or it looks for `board_watch`:** restart or reload the AI app. It may still run the old Refdesk.

@@ -124,8 +124,6 @@ fn one_tool_list_serves_old_gtk_and_web_clients() {
             "board_read",
             "board_view",
             "board_edit",
-            "board_watch",
-            "board_say",
             "board_add_image",
             "board_focus",
             "board_history"
@@ -146,8 +144,7 @@ fn one_tool_list_serves_old_gtk_and_web_clients() {
     };
     has("board_read", &["ids", "search", "offset", "limit"]);
     has("board_view", &["id", "ids", "all", "region", "width"]);
-    has("board_watch", &["seconds"]);
-    has("board_edit", &["ops", "say", "fit", "revision"]);
+    has("board_edit", &["ops", "fit", "revision"]);
     has(
         "board_focus",
         &["id", "view", "group", "region", "revision"],
@@ -191,6 +188,10 @@ fn one_tool_list_serves_old_gtk_and_web_clients() {
         "\"name\":{",
         "camera",
         "\"look\"",
+        // The person talks with the AI in its own app.
+        "board_say",
+        "board_watch",
+        "\"say\"",
     ] {
         assert!(!list_text.contains(absent), "{absent}");
     }

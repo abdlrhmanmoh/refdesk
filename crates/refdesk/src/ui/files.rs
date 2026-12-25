@@ -1313,8 +1313,8 @@ mod tests {
         ];
         assert_eq!(*lock(&asked), expected);
 
-        // Not while a message is typed.
-        super::super::tests::write_to_ai(&mut h);
+        // Not while a comment is typed.
+        super::super::tests::begin_comment(&mut h);
         h.key_press_modifiers(Modifiers::COMMAND, Key::I);
         h.run();
         assert_eq!(lock(&asked).len(), 5);

@@ -1,9 +1,7 @@
-//! A call that waits for the person. A board_watch: progress for the client that asks for it, and what becomes of the wait when the client
-//! cancels, goes away or moves on. Then a call that needs the person's leave. In the crate, so that the beat and the grace are short.
+//! A call that waits for the person's leave to read a file: progress for the client that asks for it, and what becomes
+//! of the call when the client cancels or goes away. In the crate, so that the beat is short.
 
-use crate::{
-    Agent, BEAT, Host, LONGEST_WAIT, Reply, Server, Stop, forward, lock, new_key, protocol, serve,
-};
+use crate::{Agent, BEAT, Host, Reply, Server, Stop, forward, lock, new_key, protocol};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write, pipe},
@@ -19,31 +17,25 @@ use std::{
 
 #[derive(Default)]
 struct Board {
-    /// The seconds each watch was asked to wait.
-    asked: Mutex<Vec<Value>>,
     waiting: AtomicUsize,
     stopped: AtomicUsize,
     /// Whether the last question's client hears that its call still runs.
     told: AtomicBool,
-    /// The person asks: every watch ends.
+    /// The person answers: every question ends.
     message: AtomicBool,
+    asked: Mutex<Vec<Stop>>,
+}
+
+impl Board {
+    fn answer(&self) {
+        self.message.store(true, Ordering::SeqCst);
+        lock(&self.asked).iter().for_each(Stop::wake);
+    }
 }
 
 impl Host for Board {
-    fn call(&self, _: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
-        if tool != "board_watch" {
-            return Ok(Reply::text(format!("did {tool}")));
-        }
-        lock(&self.asked).push(args["seconds"].clone());
-        self.waiting.fetch_add(1, Ordering::SeqCst);
-        while !self.message.load(Ordering::SeqCst) && !stop.is_set() {
-            stop.wait(Duration::from_millis(5));
-        }
-        if stop.is_set() {
-            self.stopped.fetch_add(1, Ordering::SeqCst);
-            return Ok(Reply::text("stopped"));
-        }
-        Ok(Reply::text("the message"))
+    fn call(&self, _: &Agent, tool: &str, _: Value, _: &Stop) -> Result<Reply, String> {
+        Ok(Reply::text(format!("did {tool}")))
     }
 
     fn ask(&self, _: &Agent, _: &str, args: &Value, stop: &Stop) -> Result<(), String> {
@@ -51,6 +43,7 @@ impl Host for Board {
             return Ok(());
         }
         self.told.store(stop.is_told(), Ordering::SeqCst);
+        lock(&self.asked).push(stop.clone());
         self.waiting.fetch_add(1, Ordering::SeqCst);
         while !self.message.load(Ordering::SeqCst) {
             stop.wait(Duration::from_secs(10));
@@ -89,9 +82,6 @@ impl Client {
         });
         Self { to: Some(to), from }
     }
-    fn headless(board: Arc<Board>) -> Self {
-        Self::start(move |input, output| serve(&*board, input, output).unwrap())
-    }
     fn say(&mut self, message: &Value) {
         writeln!(self.to.as_mut().unwrap(), "{message}").unwrap();
     }
@@ -114,12 +104,15 @@ impl Client {
     }
 }
 
-fn watch(id: u64, token: Option<Value>, args: Value) -> Value {
-    let mut call = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-        "params": {"name": "board_watch", "arguments": args}});
-    if let Some(token) = token {
-        call["params"]["_meta"] = json!({"progressToken": token});
-    }
+fn asking(id: u64) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+        "params": {"name": "board_add_image", "arguments": {"path": "/x.png"}}})
+}
+
+/// The same from a client that asks to be told that it still runs.
+fn telling(id: u64, token: Value) -> Value {
+    let mut call = asking(id);
+    call["params"]["_meta"] = json!({"progressToken": token});
     call
 }
 
@@ -140,93 +133,14 @@ fn progress_then_answer(c: &Client, board: &Board, token: &Value) {
         assert!(now > last, "{beat}");
         last = now;
     }
-    board.message.store(true, Ordering::SeqCst);
+    board.answer();
     let answer = c.answer();
-    assert_eq!(answer["result"]["content"][0]["text"], "the message");
+    assert_eq!(
+        answer["result"]["content"][0]["text"],
+        "did board_add_image"
+    );
     c.silent();
     board.message.store(false, Ordering::SeqCst);
-}
-
-#[test]
-fn a_token_brings_progress_and_a_long_wait() {
-    let board = Arc::new(Board::default());
-    let mut c = Client::headless(board.clone());
-    for (id, token) in [(1, json!(7)), (2, json!("abc"))] {
-        c.say(&watch(id, Some(token.clone()), json!({})));
-        progress_then_answer(&c, &board, &token);
-    }
-    c.say(&watch(3, Some(json!(1)), json!({"seconds": 40})));
-    progress_then_answer(&c, &board, &json!(1));
-    assert_eq!(
-        *lock(&board.asked),
-        [json!(LONGEST_WAIT), json!(LONGEST_WAIT), json!(40)]
-    );
-}
-
-#[test]
-fn codex_is_answered_before_it_gives_up() {
-    let board = Arc::new(Board::default());
-    let mut c = Client::headless(board.clone());
-    let hello = json!({"protocolVersion": "2025-06-18", "capabilities": {},
-        "clientInfo": {"name": "codex-mcp-client", "version": "1"}});
-    c.say(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": hello}));
-    c.hear();
-    let mut bare = watch(1, Some(json!(1)), json!({}));
-    bare["params"].as_object_mut().unwrap().remove("arguments");
-    c.say(&bare);
-    progress_then_answer(&c, &board, &json!(1));
-    for (id, seconds) in [(2, 1800), (3, 40)] {
-        c.say(&watch(id, Some(json!(id)), json!({"seconds": seconds})));
-        progress_then_answer(&c, &board, &json!(id));
-    }
-    assert_eq!(*lock(&board.asked), [json!(280), json!(280), json!(40)]);
-}
-
-#[test]
-fn without_a_token_there_is_no_progress_and_the_wait_stays_short() {
-    let board = Arc::new(Board::default());
-    let mut c = Client::headless(board.clone());
-    let cases = [
-        (None, json!({})),
-        (None, json!({"seconds": 9000})),
-        (None, json!({"seconds": 200})),
-        // Not a token.
-        (Some(json!({"a": 1})), json!({})),
-    ];
-    for (id, (token, args)) in cases.into_iter().enumerate() {
-        c.say(&watch(id as u64, token, args));
-        until(|| board.waiting.load(Ordering::SeqCst) == id + 1);
-        c.silent();
-        board.message.store(true, Ordering::SeqCst);
-        assert_eq!(c.hear()["id"], id);
-        board.message.store(false, Ordering::SeqCst);
-    }
-    assert_eq!(
-        *lock(&board.asked),
-        [Value::Null, json!(300), json!(200), Value::Null]
-    );
-}
-
-#[test]
-fn the_first_version_gets_progress_without_words() {
-    let board = Arc::new(Board::default());
-    let mut c = Client::headless(board.clone());
-    c.say(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
-        "params": {"protocolVersion": "2024-11-05"}}));
-    assert_eq!(c.hear()["result"]["protocolVersion"], "2024-11-05");
-    c.say(&watch(1, Some(json!(1)), json!({})));
-    let beat = c.hear();
-    assert_eq!(beat["params"], json!({"progressToken": 1, "progress": 1}));
-}
-
-#[test]
-fn the_newest_version_gets_progress_too() {
-    let board = Arc::new(Board::default());
-    let mut c = Client::headless(board.clone());
-    let mut call = watch(1, Some(json!(5)), json!({}));
-    call["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2026-07-28");
-    c.say(&call);
-    progress_then_answer(&c, &board, &json!(5));
 }
 
 /// The window on a socket, and `refdesk mcp` passing on to it.
@@ -243,78 +157,42 @@ fn forwarding() -> (Arc<Board>, Client, Server, tempfile::TempDir) {
 }
 
 #[test]
-fn forwarding_sends_progress_until_cancelled() {
+fn a_token_brings_progress_until_the_answer() {
     let (board, mut c, _server, _dir) = forwarding();
-    c.say(&watch(1, Some(json!(1)), json!({})));
-    progress_then_answer(&c, &board, &json!(1));
-    c.say(&watch(2, Some(json!(2)), json!({})));
-    assert_eq!(c.hear()["method"], "notifications/progress");
-    c.say(
-        &json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-        "params": {"requestId": 2}}),
-    );
-    until(|| board.stopped.load(Ordering::SeqCst) == 1);
-    // At most one beat was on its way, and no answer follows.
-    while let Ok(heard) = c.from.recv_timeout(10 * BEAT) {
-        assert_eq!(heard["method"], "notifications/progress", "{heard}");
+    for (id, token) in [(1, json!(7)), (2, json!("abc"))] {
+        c.say(&telling(id, token.clone()));
+        progress_then_answer(&c, &board, &token);
     }
-    assert_eq!(
-        *lock(&board.asked),
-        [json!(LONGEST_WAIT), json!(LONGEST_WAIT)]
-    );
+    let mut new = telling(3, json!(5));
+    new["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2026-07-28");
+    c.say(&new);
+    progress_then_answer(&c, &board, &json!(5));
 }
 
 #[test]
-fn a_client_that_leaves_stops_the_wait_in_the_window() {
+fn without_a_token_there_is_no_progress() {
     let (board, mut c, _server, _dir) = forwarding();
-    c.say(&watch(1, Some(json!(1)), json!({})));
-    until(|| board.waiting.load(Ordering::SeqCst) == 1);
+    // An object is none.
+    for (id, call) in [asking(0), telling(1, json!({"a": 1}))].iter().enumerate() {
+        c.say(call);
+        until(|| board.waiting.load(Ordering::SeqCst) == id + 1);
+        c.silent();
+        board.answer();
+        assert_eq!(c.hear()["id"], id);
+        board.message.store(false, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn the_first_version_gets_progress_without_words() {
+    let (_board, mut c, _server, _dir) = forwarding();
+    c.say(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+        "params": {"protocolVersion": "2024-11-05"}}));
+    assert_eq!(c.hear()["result"]["protocolVersion"], "2024-11-05");
+    c.say(&telling(1, json!(1)));
+    let beat = c.hear();
+    assert_eq!(beat["params"], json!({"progressToken": 1, "progress": 1}));
     c.to.take();
-    until(|| board.stopped.load(Ordering::SeqCst) == 1);
-}
-
-#[test]
-fn a_client_that_stops_reading_stops_the_wait() {
-    let board = Arc::new(Board::default());
-    let (input, mut to) = pipe().unwrap();
-    let (output, out) = pipe().unwrap();
-    let running = board.clone();
-    thread::spawn(move || serve(&*running, BufReader::new(input), out));
-    writeln!(to, "{}", watch(1, Some(json!(1)), json!({}))).unwrap();
-    until(|| board.waiting.load(Ordering::SeqCst) == 1);
-    // Its input stays open: only the progress finds out.
-    drop(output);
-    until(|| board.stopped.load(Ordering::SeqCst) == 1);
-}
-
-#[test]
-fn a_later_call_ends_a_wait_the_client_may_have_given_up_on() {
-    let (board, mut c, _server, _dir) = forwarding();
-    for token in [None, Some(json!(1))] {
-        c.say(&watch(1, token, json!({})));
-        until(|| board.waiting.load(Ordering::SeqCst) > board.stopped.load(Ordering::SeqCst));
-        // Sent together with it: both run.
-        c.say(&other(2));
-        assert_eq!(c.answer()["id"], 2);
-        let stopped = board.stopped.load(Ordering::SeqCst);
-        thread::sleep(super::stdio::SETTLED);
-        assert_eq!(board.stopped.load(Ordering::SeqCst), stopped);
-        c.say(&other(3));
-        let mut got = [c.answer(), c.answer()];
-        got.sort_by_key(|r| r["id"].as_u64());
-        assert_eq!(
-            got[0]["result"]["content"],
-            json!([{"type": "text", "text": r#"{"asked":false,"stopped":true}"#}])
-        );
-        assert!(got[0]["result"].get("isError").is_none());
-        assert_eq!(got[1]["id"], 3);
-        until(|| board.stopped.load(Ordering::SeqCst) == stopped + 1);
-    }
-}
-
-fn asking(id: u64) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-        "params": {"name": "board_add_image", "arguments": {"path": "/x.png"}}})
 }
 
 #[test]
@@ -330,18 +208,15 @@ fn a_question_does_not_hold_up_what_else_the_same_agent_does() {
     let other = crate::call(&socket, "board_read", json!({})).unwrap();
     assert_eq!(other.text, ["did board_read"]);
     assert!(!first.is_finished());
-    // An answer that needs no wake-up of ours: the call goes on by itself.
-    board.message.store(true, Ordering::SeqCst);
-    drop(first);
+    board.answer();
+    first.join().unwrap().unwrap();
 }
 
 /// So that a client does not give up on it after a minute.
 #[test]
 fn a_question_sends_progress_to_a_client_that_asks_for_it() {
     let (board, mut c, _server, _dir) = forwarding();
-    let mut call = asking(1);
-    call["params"]["_meta"] = json!({"progressToken": "t"});
-    c.say(&call);
+    c.say(&telling(1, json!("t")));
     until(|| board.waiting.load(Ordering::SeqCst) == 1);
     assert_eq!(c.hear()["params"]["progressToken"], "t");
     assert!(board.told.load(Ordering::SeqCst), "the window knows");
@@ -425,13 +300,13 @@ fn over_http_progress_comes_as_events() {
     let port = server.listen_http(&key, 0..=0).unwrap();
     let both = "application/json, text/event-stream";
 
-    let call = watch(1, Some(json!("t")), json!({}));
+    let call = telling(1, json!("t"));
     let mut reader = BufReader::new(post(port, &key, both, &call));
     let mut heard = String::new();
     while heard.matches("notifications/progress").count() < 3 {
         assert!(reader.read_line(&mut heard).unwrap() > 0, "{heard}");
     }
-    board.message.store(true, Ordering::SeqCst);
+    board.answer();
     reader.read_to_string(&mut heard).unwrap();
     let (head, body) = heard.split_once("\r\n\r\n").unwrap();
     assert!(head.starts_with("HTTP/1.1 200"), "{head}");
@@ -442,31 +317,21 @@ fn over_http_progress_comes_as_events() {
         .collect();
     let (answer, beats) = events.split_last().unwrap();
     assert_eq!(answer["id"], 1);
-    assert_eq!(answer["result"]["content"][0]["text"], "the message");
+    assert_eq!(
+        answer["result"]["content"][0]["text"],
+        "did board_add_image"
+    );
     for (n, beat) in beats.iter().enumerate() {
         assert_eq!(beat["params"]["progress"], n + 1);
         assert_eq!(beat["params"]["progressToken"], "t");
     }
 
-    // So does that of a question about a file, and the person gets longer to answer.
-    board.message.store(false, Ordering::SeqCst);
-    let mut question = asking(5);
-    question["params"]["_meta"] = json!({"progressToken": "q"});
-    let mut reader = BufReader::new(post(port, &key, both, &question));
-    let mut heard = String::new();
-    while !heard.contains("\"progressToken\":\"q\"") {
-        assert!(reader.read_line(&mut heard).unwrap() > 0, "{heard}");
-    }
-    assert!(board.told.load(Ordering::SeqCst));
-    drop(reader);
-    board.waiting.store(1, Ordering::SeqCst);
-    until(|| board.stopped.swap(0, Ordering::SeqCst) == 1);
-    board.message.store(true, Ordering::SeqCst);
-
-    // No stream wanted, or no token: one JSON answer and a short wait.
-    for (accept, token) in [("application/json", Some(json!(1))), (both, None)] {
+    // No stream wanted, or no token: one JSON answer.
+    for (accept, call) in [
+        ("application/json", telling(2, json!(1))),
+        (both, asking(2)),
+    ] {
         let mut answer = String::new();
-        let call = watch(2, token, json!({"seconds": 9000}));
         post(port, &key, accept, &call)
             .read_to_string(&mut answer)
             .unwrap();
@@ -476,15 +341,12 @@ fn over_http_progress_comes_as_events() {
         );
         assert!(!answer.contains("progress"), "{answer}");
     }
-    assert_eq!(
-        *lock(&board.asked),
-        [json!(LONGEST_WAIT), json!(300), json!(300)]
-    );
 
     // Closing the stream is how it is cancelled.
     board.message.store(false, Ordering::SeqCst);
     let stream = post(port, &key, both, &call);
     until(|| board.waiting.load(Ordering::SeqCst) == 4);
+    assert!(board.told.load(Ordering::SeqCst));
     drop(stream);
     until(|| board.stopped.load(Ordering::SeqCst) == 1);
 }

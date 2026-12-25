@@ -22,12 +22,11 @@ use uds_windows::UnixStream;
 
 const ANSWER: Duration = Duration::from_secs(120);
 
-/// How long to wait for the answer. A board_watch may itself wait [`LONGEST_WAIT`](crate::LONGEST_WAIT), and a call
-/// that names files may wait [`LONGEST_ASK`](crate::LONGEST_ASK) for the person.
+/// How long to wait for the answer. A call that names files may wait [`LONGEST_ASK`](crate::LONGEST_ASK) for the
+/// person.
 pub fn patience(tool: &str) -> Duration {
     ANSWER
         + Duration::from_secs(match tool {
-            "board_watch" => crate::LONGEST_WAIT,
             "board_edit" | "board_add_image" => crate::LONGEST_ASK,
             _ => 0,
         })

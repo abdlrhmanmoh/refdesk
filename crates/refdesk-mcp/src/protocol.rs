@@ -1,6 +1,6 @@
 //! MCP messages, ported from the web version's mcp.js. Nothing here knows how the messages travel.
 
-use crate::{LONGEST_UNTOLD, LONGEST_WAIT, Reply, tools};
+use crate::{Reply, tools};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
 
@@ -22,31 +22,16 @@ fn info() -> Value {
 }
 
 /// The progress token of a call that may wait for the person, whose client asks to be told that it is still running:
-/// a board_watch, or one that can name files, which they may be asked about.
+/// one that can name files, which they may be asked about.
 pub fn waits(m: &Value) -> Option<&Value> {
     let token = &m["params"]["_meta"]["progressToken"];
     let name = m["params"]["name"].as_str().unwrap_or_default();
     let waits = m["jsonrpc"] == "2.0"
         && m["method"] == "tools/call"
-        && matches!(name, "board_watch" | "board_edit" | "board_add_image")
+        && matches!(name, "board_edit" | "board_add_image")
         && !m["id"].is_null()
         && modern(m).is_none_or(|v| v == NEW);
     (waits && (token.is_string() || token.is_i64() || token.is_u64())).then_some(token)
-}
-
-/// Shorten the wait that a board_watch asks for.
-pub fn wait_at_most(m: &mut Value, seconds: u64) {
-    let args = &mut m["params"]["arguments"];
-    if args.is_null() {
-        *args = json!({});
-    }
-    if let Some(args) = args.as_object_mut() {
-        let asked = args.get("seconds").and_then(Value::as_u64);
-        args.insert(
-            "seconds".into(),
-            json!(asked.unwrap_or(seconds).min(seconds)),
-        );
-    }
 }
 
 /// Whether a call names files, which the person may be asked about.
@@ -71,15 +56,6 @@ pub fn progress(token: &Value, count: u64, words: bool) -> Value {
     json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": params})
 }
 
-/// Sets how long a board_watch waits: long only if its client is `told` that it is still running.
-fn pace(args: &mut Value, told: bool) {
-    if told && args["seconds"].is_null() {
-        args["seconds"] = json!(LONGEST_WAIT);
-    } else if !told && args["seconds"].as_u64().is_some_and(|s| s > LONGEST_UNTOLD) {
-        args["seconds"] = json!(LONGEST_UNTOLD);
-    }
-}
-
 pub fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> Value {
     let mut error = json!({"code": code, "message": message});
     if let Some(data) = data {
@@ -88,12 +64,10 @@ pub fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> Value 
     json!({"jsonrpc": "2.0", "id": id, "error": error})
 }
 
-/// Answers one JSON-RPC message. `call` does a tool and returns a CallToolResult. `told` says that progress is
-/// being sent for this call. None when no answer is due.
+/// Answers one JSON-RPC message. `call` does a tool and returns a CallToolResult. None when no answer is due.
 pub fn handle(
     mut m: Value,
     instructions: &str,
-    told: bool,
     call: impl FnOnce(&str, Value) -> Value,
 ) -> Option<Value> {
     let id = m.get("id").cloned().unwrap_or(Value::Null);
@@ -148,13 +122,10 @@ pub fn handle(
             if !tools::known(&name) {
                 return Some(error(id, -32602, &format!("Unknown tool: {name}"), None));
             }
-            let mut args = match m.pointer_mut("/params/arguments") {
+            let args = match m.pointer_mut("/params/arguments") {
                 Some(args) if args.is_object() => args.take(),
                 _ => json!({}),
             };
-            if name == "board_watch" {
-                pace(&mut args, told);
-            }
             call(&name, args)
         }
         _ => {

@@ -54,6 +54,7 @@ impl Icon {
             Self::Tool(Tool::Rect) => lucide!("square"),
             Self::Tool(Tool::Ellipse) => lucide!("circle"),
             Self::Tool(Tool::Note) => lucide!("sticky-note"),
+            Self::Tool(Tool::Comment) => lucide!("message-square"),
             Self::Tool(Tool::Eraser) => lucide!("eraser"),
             Self::Tool(Tool::Picker) => lucide!("pipette"),
             Self::Tool(Tool::Crop) => lucide!("crop"),
@@ -146,11 +147,10 @@ fn colored(svg: &[u8], side: u32) -> egui::ColorImage {
     egui::ColorImage::new([side as usize; 2], pixels.collect())
 }
 
-/// The light of an AI: full while it listens, a ring while it is only there, and
-/// both while it works. Its color says which AI it is.
+/// The light of an AI: a ring while it is only there, and a dot in it while it
+/// works. Its color says which AI it is.
 fn light(painter: &Painter, at: Pos2, ink: Color32, doing: Doing) {
     match doing {
-        Doing::Listening => drop(painter.circle_filled(at, 4., ink)),
         Doing::Working => {
             painter.circle_filled(at, 2., ink);
             painter.circle_stroke(at, 4., (1.2, ink));
@@ -287,7 +287,7 @@ pub(super) fn swatch(ui: &mut Ui, color: &str, name: &str, chosen: bool) -> Resp
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 25] = [
+    const ALL: [Icon; 26] = [
         Icon::Tool(Tool::Select),
         Icon::Tool(Tool::Hand),
         Icon::Tool(Tool::Pen),
@@ -295,6 +295,7 @@ mod tests {
         Icon::Tool(Tool::Rect),
         Icon::Tool(Tool::Ellipse),
         Icon::Tool(Tool::Note),
+        Icon::Tool(Tool::Comment),
         Icon::Tool(Tool::Eraser),
         Icon::Tool(Tool::Picker),
         Icon::Tool(Tool::Crop),

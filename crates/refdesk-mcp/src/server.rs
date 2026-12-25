@@ -63,15 +63,12 @@ impl Calls {
         } else {
             guarded(|| host.ask(agent, tool, &args, stop))
         };
-        // Watching runs beside the rest, or an agent could not change anything while it waits for the person.
-        let turn = (tool != "board_watch").then(|| {
-            lock(&self.turns)
-                .entry(agent.id.clone())
-                .or_default()
-                .clone()
-        });
+        let turn = lock(&self.turns)
+            .entry(agent.id.clone())
+            .or_default()
+            .clone();
         let done = asked.and_then(|()| {
-            let _turn = turn.as_deref().map(lock);
+            let _turn = lock(&turn);
             if stop.is_set() || self.closed.load(Ordering::SeqCst) {
                 Err("Stopped".into())
             } else {
@@ -466,11 +463,5 @@ fn serve_socket(shared: &Shared, mut stream: UnixStream, room: Room) -> io::Resu
     };
     let mut out = serde_json::to_vec(&result)?;
     out.push(b'\n');
-    // Looked at before sending: a client that has its answer closes its end too.
-    let gone = stop.is_set();
-    let sent = send(&mut stream, &out);
-    if gone || sent.is_err() {
-        shared.host.lost(&agent, &stop);
-    }
-    sent
+    send(&mut stream, &out)
 }

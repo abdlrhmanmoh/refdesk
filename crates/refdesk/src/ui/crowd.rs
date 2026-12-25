@@ -1,5 +1,5 @@
 //! Many AIs at one board, each through a real `refdesk mcp`, while the person
-//! talks to one of them.
+//! answers the comments of one of them.
 
 use super::tests::{app, board};
 use super::*;
@@ -13,6 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// In an answer, and not in what every app is told at the start.
+const TOLD: &str = r#"\"person_wrote\""#;
 const PATIENCE: Duration = Duration::from_secs(20);
 
 /// An AI app with a `refdesk mcp` of its own.
@@ -74,10 +76,6 @@ impl App {
         self.begin(tool, args);
         self.end()
     }
-    /// Wait for the person.
-    fn watch(&mut self) {
-        self.begin("board_watch", json!({"seconds": 60}));
-    }
     /// Move the first item to `x`.
     #[track_caller]
     fn shift(&mut self, x: i32) {
@@ -131,8 +129,9 @@ impl Window {
     }
     fn until_open(&mut self, count: usize) {
         self.until("so many", |w| {
-            let ais = w.h.state().company.ais();
-            ais.iter().filter(|ai| ai.open).count() == count
+            let company = &w.h.state().company;
+            let ais = company.ais();
+            ais.iter().filter(|ai| company.is_here(&ai.id)).count() == count
         });
     }
     #[track_caller]
@@ -140,19 +139,16 @@ impl Window {
         self.h.get_by_label(name).click();
         self.h.run();
     }
-    /// Write in the box for a message, to whom it says.
+    /// Answer a comment, at its mark.
     #[track_caller]
-    fn write(&mut self, to: &str, words: &str) {
-        assert!(self.shows(&format!("To {to}")));
+    fn answer(&mut self, comment: u64, words: &str) {
+        self.h.state_mut().show_comment(comment);
+        self.h.run();
+        self.h.get_by_label("Answer").focus();
+        self.h.run();
         self.h.event(egui::Event::Text(words.into()));
         self.h.run();
         self.h.key_press(Key::Enter);
-        self.h.run();
-    }
-    fn slash(&mut self) {
-        let middle = self.h.state().widget.rect().center();
-        self.h.hover_at(middle + vec2(100., -50.));
-        self.h.key_press(Key::Slash);
         self.h.run();
     }
     fn item(&self) -> f64 {
@@ -164,7 +160,7 @@ impl Window {
 }
 
 #[test]
-fn among_fifteen_ais_each_message_and_each_undo_stays_with_the_one_it_is_for() {
+fn among_fifteen_ais_each_answer_and_each_undo_stays_with_the_one_it_is_for() {
     let mut w = Window::new();
     let mut stay = Vec::new();
     for (n, (name, folder)) in [
@@ -185,16 +181,19 @@ fn among_fifteen_ais_each_message_and_each_undo_stays_with_the_one_it_is_for() {
     let [mut pi, mut game, mut claude, mut codex, mut game2] =
         <[App; 5]>::try_from(stay).ok().unwrap();
 
-    // The person chooses one of the five.
-    w.slash();
-    w.click("To Pi · game 2");
-    w.click("4 others");
-    for name in ["Pi · website", "Claude Code · website", "Codex · game"] {
-        assert!(w.shows(&format!("{name}, working")));
+    // Two of them ask the person something.
+    let ask = |app: &mut App| {
+        let op = json!({"op": "comment", "id": 1, "text": "Like this?"});
+        let id = app.call("board_edit", json!({"ops": [op]}))["ids"][0].clone();
+        id.as_u64().unwrap()
+    };
+    let (of_game, of_claude) = (ask(&mut game), ask(&mut claude));
+    w.h.state_mut().help = Some(Help::Assistants);
+    w.h.run();
+    for name in ["Pi · website", "Pi · game 2", "Codex · game"] {
+        assert!(w.shows(name));
     }
-    w.click("Pi · game, working");
-    game.watch();
-    w.until("it waits", |w| w.shows("Pi · game is listening"));
+    w.click("Close");
 
     // Ten come, and all work at once.
     let ten: Vec<App> = thread::scope(|scope| {
@@ -213,10 +212,14 @@ fn among_fifteen_ais_each_message_and_each_undo_stays_with_the_one_it_is_for() {
     });
     w.until_open(15);
     assert_eq!(w.count(), 13);
-    // The one that is waiting is the one that the person chose, and gets it.
-    w.write("Pi · game", "bluer");
-    assert_eq!(game.end()["message"], "bluer");
-    pi.watch();
+    w.answer(of_game, "bluer");
+    let told = format!("Comment {of_game}: bluer");
+    assert_eq!(
+        codex.call("board_view", json!({}))["person_wrote"],
+        Value::Null
+    );
+    assert_eq!(game.call("board_view", json!({}))["person_wrote"], *told);
+    assert_eq!(game.call("board_read", json!({}))["person_wrote"], *told);
 
     // Each takes back its own, and they leave.
     let left: Vec<String> = thread::scope(|scope| {
@@ -245,19 +248,15 @@ fn among_fifteen_ais_each_message_and_each_undo_stays_with_the_one_it_is_for() {
     codex.undo();
     assert_eq!(w.item(), 1001.);
 
-    // One closes with something still to be read, while another waits.
-    w.slash();
-    w.click("To Pi · game");
-    w.click("Claude Code · website, working");
-    w.write("Claude Code · website", "rounder");
-    w.until("it waits", |w| {
-        w.shows("Your message waits for Claude Code · website.")
-    });
+    // One closes with something still to be read, and no other is told.
+    w.answer(of_claude, "rounder");
     let claude = claude.close();
-    w.until("it is closed", |w| {
-        w.shows("Claude Code · website has closed.")
-    });
+    w.until_open(4);
     assert!(!claude.contains("rounder"));
+    for app in [&mut pi, &mut game, &mut codex] {
+        let heard = app.call("board_view", json!({}));
+        assert_eq!(heard["person_wrote"], Value::Null);
+    }
     // What it did can still be taken back.
     let bar = w.h.state().company.summary().text;
     w.click(&bar);
@@ -265,20 +264,15 @@ fn among_fifteen_ais_each_message_and_each_undo_stays_with_the_one_it_is_for() {
     assert_eq!(w.item(), 1000.);
     game.undo();
     assert_eq!(w.item(), first);
-    assert!(w.shows("Claude Code · website has closed."), "also here");
-    w.click("Who gets your message?");
-    w.click("Codex · game, working");
-    assert!(!w.shows("has closed"));
-    assert!(w.shows("To Codex · game"));
-    assert_eq!(codex.call("board_read", json!({}))["message"], "rounder");
+    // It is still on the board for any that is asked to do the comments.
+    let read = codex.call("board_read", json!({"limit": 0}));
+    assert_eq!(read["person_wrote"], Value::Null);
+    assert_eq!(read["comments"][1]["thread"][1]["text"], "rounder");
 
     let [pi, game, codex, game2] = [pi, game, codex, game2].map(App::close);
     w.until_open(0);
-    let all = [&left[..], &[pi, game2]].concat();
-    for heard in all.iter().chain([&codex, &claude]) {
-        assert!(!heard.contains("bluer"));
+    for heard in left.iter().chain([&pi, &codex, &claude, &game2]) {
+        assert!(!heard.contains(TOLD));
     }
-    for heard in all.iter().chain([&game]) {
-        assert!(!heard.contains("rounder"));
-    }
+    assert!(game.contains(TOLD));
 }

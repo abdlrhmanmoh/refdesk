@@ -1,9 +1,9 @@
 //! Comments, which the person and AIs pin to the board: a mark where each one is,
-//! and what was said, to answer or to mark as done. What the person says there
-//! calls an AI like a message.
+//! and what was said, to answer or to mark as done. The person asks an AI to do
+//! them in its own app; one that works hears of a new one with its next step.
 
 use super::{BoardApp, assistants, lock};
-use crate::company::who;
+use crate::company::{Doing, Seen, who};
 use crate::theme;
 use egui::{Align2, Key, Modifiers, Order, Pos2, Sense, Ui, vec2};
 use refdesk_core::{Extra, Item, Pt, document::Comment};
@@ -11,9 +11,8 @@ use refdesk_engine::board::By;
 use refdesk_ui::Tool;
 use std::collections::HashMap;
 
-/// Drawn at once, and listed in the dialog about the AIs.
+/// Drawn at once.
 const PINS: usize = 200;
-const LISTED: usize = 8;
 const RADIUS: f32 = 13.;
 const WIDTH: f32 = 290.;
 
@@ -53,7 +52,7 @@ enum Press {
 impl BoardApp {
     /// Who wrote part `n` of a comment, as the rest of the window calls it, and in
     /// which color while it is open.
-    fn by(&self, comment: &Comment, n: usize) -> (String, Option<usize>) {
+    pub(super) fn by(&self, comment: &Comment, n: usize) -> (String, Option<usize>) {
         let name = &comment.thread[n].by;
         match self.company.author(comment.id, n) {
             _ if name.is_empty() => ("You".into(), None),
@@ -63,7 +62,7 @@ impl BoardApp {
     }
 
     /// The first words, for a list and for screen readers.
-    fn brief(&self, comment: &Comment) -> String {
+    pub(super) fn brief(&self, comment: &Comment) -> String {
         let Some(first) = comment.thread.first() else {
             return "Comment".into();
         };
@@ -116,11 +115,50 @@ impl BoardApp {
             extra: Extra::default(),
         };
         drop(board);
+        let before = std::mem::take(&mut self.comments);
         self.comments = Comments {
+            // One that was begun can be put elsewhere.
+            answer: before.new.map_or_else(String::new, |_| before.answer),
             new: Some(new),
             fresh: true,
-            ..Comments::default()
+            open: None,
         };
+    }
+
+    /// `/` begins a comment where the pointer is, and `J` shows or hides the pane.
+    pub(super) fn comment_keys(&mut self, ctx: &egui::Context) {
+        let pressed = |key, letter| {
+            let pressed = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+            if pressed {
+                // The letter itself would be typed into the field.
+                ctx.input_mut(|i| {
+                    i.events
+                        .retain(|e| !matches!(e, egui::Event::Text(t) if t == letter));
+                });
+            }
+            pressed
+        };
+        if pressed(Key::J, "j") {
+            self.toggle_pane();
+            ctx.request_repaint();
+        }
+        if pressed(Key::Slash, "/") {
+            self.hidden = false;
+            // Or a tool that is in use would have the next click.
+            self.widget.tools.set_tool(Tool::Select);
+            let board = self.widget.rect();
+            let pointer = ctx.input(|i| i.pointer.latest_pos());
+            match pointer.filter(|p| board.contains(*p)) {
+                Some(at) => self.comment_at(self.board_point(at)),
+                None => self.comment_here(None),
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// The point of the board at a point of the window.
+    pub(super) fn board_point(&self, at: Pos2) -> Pt {
+        self.widget.area().world(lock(&self.board).doc.view, at)
     }
 
     /// The one that the person begins, beside its spot.
@@ -136,11 +174,12 @@ impl BoardApp {
         let at = self.widget.area().at(board.doc.view, spot);
         drop(board);
         let area = self.widget.rect();
-        assistants::mark_spot(ctx, area, at);
+        mark_spot(ctx, area, at);
         let press = self.thread(ctx, &new, at, area);
         if std::mem::take(&mut self.comments.fresh) {
             ctx.memory_mut(|m| m.request_focus(field()));
-            // As in the box for a message, letters come a frame later.
+            // The field takes letters from the frame after its next one, and a window
+            // at rest would draw that only for the first letter.
             ctx.request_repaint();
         }
         self.pressed(ctx, press);
@@ -214,8 +253,9 @@ impl BoardApp {
         let Some(press) = press else {
             return;
         };
-        // The AI that what is written here is for.
+        // The AI that hears of what is written here while it works.
         let mut to = None;
+        let mut pinned = false;
         let done = match press {
             Press::Open(id) => {
                 self.comments = Comments::on(id);
@@ -247,9 +287,11 @@ impl BoardApp {
                         // The item may be gone by now.
                         let on = new.on.filter(|id| board.get(*id).is_some());
                         board.add_comment(on, at, &text, By::PERSON).map(|_| {
-                            to = self.company.focused();
+                            to = self.company.at_work();
                             self.desk.commented(&board, to.clone());
                             self.comments = Comments::default();
+                            self.connect.copied = None;
+                            pinned = true;
                         })
                     }
                     _ => {
@@ -266,7 +308,19 @@ impl BoardApp {
         if let Err(e) = done {
             self.error = Some(format!("{e:#}"));
         }
-        self.wrote_to(to);
+        if pinned && !self.has_pane() {
+            // The pane says it too.
+            let works = |ai: &Seen| ai.doing == Doing::Working && to.as_ref() == Some(&ai.id);
+            self.toast
+                .show(match self.company.ais().into_iter().find(works) {
+                    Some(ai) => format!("{} hears of it with its next step", who(&ai.called)),
+                    None => format!("Now tell your AI: “{}”", assistants::WORDS),
+                });
+        }
+        if let Some(id) = to {
+            // It may have been closed just now.
+            self.host.closed(&id);
+        }
         ctx.request_repaint();
     }
 
@@ -354,65 +408,7 @@ impl BoardApp {
         press
     }
 
-    /// The open comments in the dialog about the AIs, each to go to.
-    pub(super) fn list_comments(&mut self, ui: &mut Ui) {
-        let all = lock(&self.board).doc.comments.clone();
-        let (done, open): (Vec<&Comment>, Vec<&Comment>) = all.iter().partition(|c| c.done);
-        let mut show = None;
-        self.list_open(ui, &open, &mut show);
-        if !done.is_empty() {
-            let title = format!("{} done", done.len());
-            let list = egui::CollapsingHeader::new(title).id_salt("done_comments");
-            list.show(ui, |ui| {
-                for comment in done.iter().rev().take(LISTED) {
-                    let text = self.brief(comment);
-                    ui.horizontal_wrapped(|ui| {
-                        let button = ui.small_button("Open again");
-                        let button = button.accessible_name(format!("Open again {text}"));
-                        if button.clicked() {
-                            if let Err(e) = lock(&self.board).set_done(comment.id, false) {
-                                self.error = Some(format!("{e:#}"));
-                            }
-                            show = Some(comment.id);
-                        }
-                        ui.label(&text);
-                    });
-                }
-            });
-        }
-        if let Some(id) = show {
-            self.show_comment(id);
-        }
-    }
-
-    fn list_open(&self, ui: &mut Ui, open: &[&Comment], show: &mut Option<u64>) {
-        if open.is_empty() {
-            return;
-        }
-        let title = match open.len() {
-            1 => "1 open comment".into(),
-            n => format!("{n} open comments"),
-        };
-        // The number changes, and it stays as it is.
-        let list = egui::CollapsingHeader::new(title).id_salt("open_comments");
-        list.show(ui, |ui| {
-            for comment in open.iter().rev().take(LISTED) {
-                let text = self.brief(comment);
-                ui.horizontal_wrapped(|ui| {
-                    let button = ui.small_button("Show");
-                    if button.accessible_name(format!("Show {text}")).clicked() {
-                        *show = Some(comment.id);
-                    }
-                    ui.label(&text);
-                });
-            }
-            if open.len() > LISTED {
-                ui.weak(format!("and {} more on the board", open.len() - LISTED));
-            }
-        });
-    }
-
-    fn show_comment(&mut self, id: u64) {
+    pub(super) fn show_comment(&mut self, id: u64) {
         let mut board = lock(&self.board);
         let Some(comment) = board.doc.comments.iter().find(|c| c.id == id) else {
             return;
@@ -426,6 +422,14 @@ impl BoardApp {
         self.help = None;
         self.hidden = false;
     }
+}
+
+/// The dot that shows which spot on the board a new comment is about.
+fn mark_spot(ctx: &egui::Context, board: egui::Rect, spot: Pos2) {
+    let colors = theme::colors(ctx);
+    let layer = egui::LayerId::new(Order::Middle, egui::Id::unique("here"));
+    let painter = ctx.layer_painter(layer).with_clip_rect(board);
+    painter.circle(spot, 5., colors.mark, (2., colors.pale));
 }
 
 /// A mark on the board. True when it is clicked. It is open or not, can be clicked
@@ -524,6 +528,14 @@ mod tests {
         }
     }
 
+    fn agent(id: &str) -> Agent {
+        Agent {
+            id: id.into(),
+            name: id.into(),
+            folder: None,
+        }
+    }
+
     const PIN: &str = "Comment, A command in a terminal: Deeper grip?";
 
     #[test]
@@ -531,6 +543,7 @@ mod tests {
         let mut w = Window::new();
         let id = w.comment(json!({"op": "comment", "id": 1, "text": "Deeper grip?"}));
         assert!(w.shows("left a comment"));
+        w.h.state().host.here(&agent("cli"), true);
         w.click(PIN);
         assert!(w.shows("Mark as done"));
         lock(&w.h.state().board).selection = vec![1];
@@ -544,12 +557,12 @@ mod tests {
         assert_eq!(lock(&w.h.state().board).doc.items.len(), 3);
         w.h.key_press(Key::Enter);
         w.h.run();
-        assert!(w.shows("yes, vp") && w.shows("Your message waits"));
-        // It is for an AI like a message, and once.
+        assert!(w.shows("yes, vp") && w.h.state().desk.waits());
+        // The AI that wrote there hears of it, and once.
         let heard = w.call("board_read", json!({"limit": 0}));
-        assert_eq!(heard["new_comments"][0]["comment"], id);
-        assert_eq!(heard["new_comments"][0]["text"], "yes, vp");
-        assert!(w.shows("Sent to a command in a terminal.") && !w.shows("Your message waits"));
+        assert_eq!(heard["person_wrote"], format!("Comment {id}: yes, vp"));
+        let again = w.call("board_read", json!({"limit": 0}));
+        assert_eq!(again["person_wrote"], Value::Null);
         w.click("Mark as done");
         assert!(!w.shows("Comment, "));
         assert!(lock(&w.h.state().board).doc.comments[0].done);
@@ -582,12 +595,11 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_out_of_sight_is_found_in_the_chat() {
+    fn a_comment_out_of_sight_is_found_in_the_pane() {
         let mut w = Window::new();
         w.comment(json!({"op": "comment", "x": 90000, "y": 0, "text": "Over here"}));
         assert!(!w.shows("Comment, "));
         w.click("A command in a terminal is working");
-        w.click("1 open comment");
         w.click("Show A command in a terminal: Over here");
         assert!(w.shows("Mark as done") && w.h.state().help.is_none());
         assert_eq!(lock(&w.h.state().board).doc.view.center, [90000., 0.]);
@@ -661,7 +673,7 @@ mod tests {
     /// Right-click a point of the board, and begin a comment there.
     fn begin(w: &mut menu::tests::Window, at: [f64; 2]) {
         w.right_click(at);
-        w.pick("Comment…");
+        w.pick("Comment… /");
         assert!(w.h.ctx.memory(|m| m.has_focus(field())), "ready to type");
     }
 
@@ -693,9 +705,8 @@ mod tests {
         assert!((x + 70.).abs() < 1. && (y + 20.).abs() < 1., "{x} {y}");
         assert_eq!(comment.thread[0].by, "", "the person");
         assert_eq!(comment.thread[0].text, "Deeper grip");
-        // An ordinary one: it waits for an AI, and can be marked as done.
-        assert!(w.h.state().desk.kept());
-        assert!(w.h.query_by_label("Comment").is_none(), "closed");
+        // An ordinary one, which can be marked as done.
+        assert!(w.h.state().comments.new.is_none(), "closed");
         w.pick("Comment, You: Deeper grip");
         w.pick("Mark as done");
         assert!(pinned(&w, 0).0.done);
@@ -711,7 +722,7 @@ mod tests {
         // From the button there is no spot, only the item.
         w.select(&[3]);
         w.pick("Edit");
-        w.pick("Comment…");
+        w.pick("Comment… /");
         write(&mut w, "Louder");
         // Someone deletes it before the words are there.
         w.board(|b| {
@@ -732,7 +743,7 @@ mod tests {
     fn a_comment_given_up_leaves_nothing_behind() {
         let mut w = menu::tests::Window::new();
         let before = w.board(|b| b.doc.revision);
-        let open = |w: &menu::tests::Window| w.h.query_by_label("Comment").is_some();
+        let open = |w: &menu::tests::Window| w.h.state().comments.new.is_some();
         for words in ["", "half a"] {
             begin(&mut w, [-120., -20.]);
             write(&mut w, words);
@@ -753,7 +764,6 @@ mod tests {
         assert!(open(&w));
         let after = w.board(|b| (b.doc.revision, b.doc.comments.len()));
         assert_eq!(after, (before, 0));
-        assert!(!w.h.state().desk.kept());
     }
 
     #[test]
@@ -767,7 +777,7 @@ mod tests {
         for at in [[-120., -20.], [-400., -300.]] {
             w.right_click(at);
             let names = w.entries();
-            assert!(!names.is_empty() && !names.contains(&"Comment…".into()));
+            assert!(!names.is_empty() && !names.iter().any(|n| n.starts_with("Comment")));
         }
         assert!(w.board(|b| b.doc.comments.is_empty()));
     }
@@ -790,73 +800,127 @@ mod tests {
         let error = h.state().error.clone().unwrap_or_default();
         assert!(error.contains("read-only"), "{error}");
         assert!(lock(&h.state().board).doc.comments.is_empty());
-        assert!(!h.state().desk.kept());
         // What was typed can still be copied.
         assert_eq!(h.state().comments.answer, "Deeper");
     }
 
-    #[test]
-    fn a_comment_goes_to_the_ai_that_was_picked() {
-        let mut w = Window::new();
-        let ais = ["One", "Two"].map(|name| Agent {
-            id: name.into(),
-            name: name.into(),
-            folder: None,
-        });
-        for ai in &ais {
-            drop(w.h.state().company.enter(ai, false));
-            w.h.state().host.here(ai, true);
+    /// Click a point of the board, half its units from the middle of the window.
+    fn click_at(w: &mut Window, x: f32, y: f32) {
+        let at = w.h.state().widget.rect().center() + vec2(x, y);
+        for pressed in [true, false] {
+            w.h.hover_at(at);
+            w.h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
         }
-        let told = |w: &Window, ai: &Agent| {
-            let host = &w.h.state().host;
-            let reply = host.call(ai, "board_read", json!({"limit": 0}), &Stop::default());
-            reply.unwrap().text[0].contains("new_comments")
-        };
-        w.h.state().company.focus("One");
-        w.h.state_mut().new_comment(None, [0., 0.]);
         w.h.run();
-        w.h.event(egui::Event::Text("Here".into()));
-        w.h.run();
-        w.h.key_press(Key::Enter);
-        w.h.run();
-        assert!(w.shows("Your message waits for One."));
-        assert!(!told(&w, &ais[1]) && told(&w, &ais[0]));
-        // So does an answer.
-        w.h.state().company.focus("Two");
-        w.click("Comment, You: Here");
-        w.h.get_by_label("Answer").focus();
-        w.h.run();
-        w.h.event(egui::Event::Text("And there".into()));
-        w.h.run();
-        w.h.key_press(Key::Enter);
-        w.h.run();
-        assert!(!told(&w, &ais[0]) && told(&w, &ais[1]));
+    }
 
-        // Once the other one has written there, it is for that one, and the person
-        // still talks to the same.
+    fn type_and_send(w: &mut Window, text: &str) {
+        assert!(w.h.ctx.memory(|m| m.has_focus(field())), "ready to type");
+        w.h.event(egui::Event::Text(text.into()));
+        w.h.run();
+        w.h.key_press(Key::Enter);
+        w.h.run();
+    }
+
+    #[test]
+    fn the_button_and_the_key_pin_a_comment_where_the_person_points() {
+        let mut w = Window::new();
+        lock(&w.h.state().board).selection = vec![3];
+        w.click("Comment");
+        assert!(w.shows("Click what it is about"));
+        // The first note, whatever is selected.
+        click_at(&mut w, -125., -25.);
+        assert_eq!(w.h.state().widget.tools.tool(), Tool::Select, "once");
+        type_and_send(&mut w, "Warmer");
+        assert!(w.shows("Now tell your AI: “do my comments on the board”"));
+        let last = |w: &Window| {
+            lock(&w.h.state().board)
+                .doc
+                .comments
+                .last()
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(
+            (last(&w).on, &*last(&w).thread[0].text),
+            (Some(1), "Warmer")
+        );
+        assert_eq!(lock(&w.h.state().board).selection, [3]);
+
+        // The key is not typed into the field.
+        let at = w.h.state().widget.rect().center() + vec2(200., 150.);
+        w.h.hover_at(at);
+        w.h.event(egui::Event::Text("/".into()));
+        w.h.key_press(Key::Slash);
+        w.h.run();
+        type_and_send(&mut w, "Empty here");
+        assert_eq!((last(&w).on, last(&w).at), (None, [400., 300.]));
+        assert_eq!(last(&w).thread[0].text, "Empty here");
+
+        // Escape puts the tool down, and with AIs off there is none.
+        w.click("Comment");
+        w.h.key_press(Key::Escape);
+        w.h.run();
+        assert_eq!(w.h.state().widget.tools.tool(), Tool::Select);
+        w.click("Comment");
+        w.h.state_mut().switch_ai(false);
+        w.h.run();
+        assert_eq!(w.h.state().widget.tools.tool(), Tool::Select);
+        assert!(!w.shows("Comment"));
+        w.h.key_press(Key::Slash);
+        w.h.run();
+        assert!(w.h.state().comments.new.is_none());
+    }
+
+    #[test]
+    fn an_ai_hears_of_a_comment_only_where_it_is_clear_that_it_is_meant() {
+        let mut w = Window::new();
+        let told = |w: &Window, ai: &str| {
+            let host = &w.h.state().host;
+            let args = json!({"limit": 0});
+            let reply = host.call(&agent(ai), "board_read", args, &Stop::default());
+            reply.unwrap().text[0].contains("person_wrote")
+        };
+        let pin = |w: &mut Window, text: &str| {
+            w.h.state_mut().new_comment(None, [0., 0.]);
+            w.h.run();
+            type_and_send(w, text);
+        };
+        told(&w, "One");
+        w.h.state().host.here(&agent("One"), true);
+        pin(&mut w, "Here");
+        assert!(w.shows("One hears of it with its next step"));
+        assert!(told(&w, "One") && !told(&w, "One"));
+        told(&w, "Two");
+        w.h.state().host.here(&agent("Two"), true);
+        pin(&mut w, "There");
+        assert!(!told(&w, "One") && !told(&w, "Two"), "both work");
+
+        // An answer is for the one that wrote there last.
         let id = lock(&w.h.state().board).doc.comments[0].id;
         let answer = json!({"ops": [{"op": "reply", "comment": id, "text": "Like this?"}]});
         let host = w.h.state().host.clone();
-        host.call(&ais[0], "board_edit", answer, &Stop::default())
+        host.call(&agent("One"), "board_edit", answer, &Stop::default())
             .unwrap();
+        w.h.state_mut().show_comment(id);
         w.h.run();
-        assert!(w.shows("One") && w.shows("Like this?"));
+        assert!(w.shows("Like this?"));
         let answers = |w: &mut Window, text: &str| {
             w.h.get_by_label("Answer").focus();
             w.h.run();
-            w.h.event(egui::Event::Text(text.into()));
-            w.h.run();
-            w.h.key_press(Key::Enter);
-            w.h.run();
+            type_and_send(w, text);
         };
         answers(&mut w, "Yes");
-        assert!(!told(&w, &ais[1]) && told(&w, &ais[0]));
-        assert_eq!(w.h.state().company.focused().as_deref(), Some("Two"));
-        // That one closed, it is for whom they talk to.
-        told(&w, &ais[0]);
-        w.h.state().host.here(&ais[0], false);
+        assert!(!told(&w, "Two") && told(&w, "One"));
+        // That one closed, it is for the only one that is left.
+        w.h.state().host.here(&agent("One"), false);
         w.h.run();
         answers(&mut w, "Hello?");
-        assert!(told(&w, &ais[1]));
+        assert!(told(&w, "Two"));
     }
 }

@@ -9,7 +9,8 @@ Refdesk was rewritten from GTK to egui and wgpu, and that is `main` since today.
 ## Tried by hand
 
 - **Linux** (native Wayland, NVIDIA): dragging, dropping, pasting, notes, crop, export, Save as, a failed save,
-  closing with unsaved work, what an AI may read, and working live with a real Pi: message, comment, answer, change.
+  closing with unsaved work, what an AI may read, and a real Pi: comment, answer, change. Not yet: the pane
+  and the tool for comments of 0.4.8, seen only in pictures made by the tests.
 - **Windows 10** laptop: both downloads install and open, with no console window. Not yet: an AI app (**Connect** was only tried with Pi and OpenCode, on Linux), opening a link, Windows 11,
   dragging a picture out of a browser (tried under Wine with a program made for it, not with a browser).
 - **macOS**: never started.
@@ -30,14 +31,9 @@ The five downloads are installed, used and removed on clean systems by the Downl
 
 - Earlier versions go by the path of the board: one that is moved or renamed begins a new list. Ctrl+Z after restoring one
   does not bring back the color behind the items, where another program had changed it.
-- An AI client that silently gives up on `board_watch` gets the message with its next call. It is lost if that answer is
-  dropped too, and one more call then has the window say that the AI has it.
-- An AI app that moves a `board_watch` to the background and goes on loses that wait with its next call, as Refdesk cannot
-  tell it from one that gave up. A message then waits for a later call.
-- An AI app that is connected shows up in the window only once it has used the board, and it has to be told in its own
-  window to work live. Refdesk cannot wake one that is not waiting. See [ROADMAP.md](ROADMAP.md#working-live-with-an-ai).
-- What an AI is told about waiting while its helpers run, and about answering only on the board, is new and not yet tried
-  with a real one.
+- An AI app that is connected shows up in the window only once it has used the board. Refdesk cannot wake it: the person
+  tells it in its own app to do the comments.
+- A comment that is written while several AIs work is told to none of them, as nobody knows which one is meant.
 - On Windows, saving to a USB stick with exFAT or FAT needs the board's file closed for a moment, and Refdesk does that
   (`Package::publish`). It is tested with a stand-in, never on such a stick.
 - In a folder shared by several users, only the one whose lock file it is can edit a board.

@@ -1,4 +1,4 @@
-//! Which AIs are at the board and what they do and say, for the person to see.
+//! Which AIs are at the board and what they do, for the person to see.
 //! Only the window shows it; without one it is kept and never read.
 
 use crate::theme;
@@ -10,9 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The most AIs remembered, unless more are open, and messages and as many changes.
+/// The most AIs remembered, unless more are open, and changes.
 const AIS: usize = 32;
-const MESSAGES: usize = 100;
+const CHANGES: usize = 100;
 /// How much of the name that an AI gives itself is shown, in letters.
 const NAME: usize = 28;
 /// The same of the folder it works in, and what stands before that. The app always
@@ -21,12 +21,8 @@ const FOLDER: usize = 20;
 pub const IN: char = '·';
 /// How long after a call an AI still counts as working: it thinks in between.
 pub const WORKING: Duration = Duration::from_secs(15);
-/// The same once its wait was answered with a message. Its app may have given up
-/// on that wait, and then nobody works.
-pub const STARTING: Duration = Duration::from_secs(60);
-/// The same once it has come for a message, until it waits for the next one. It
-/// may also have been stopped in its own app, which nobody tells us.
-pub const THINKING: Duration = Duration::from_secs(600);
+/// The same to tell which of several AIs a comment is about. It may think for long.
+const LATELY: Duration = Duration::from_secs(120);
 
 /// Who that is, as a person would say it.
 pub fn who(agent: &str) -> &str {
@@ -48,8 +44,6 @@ pub fn whom(agent: &str) -> &str {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Doing {
-    /// It gets the person's next message.
-    Listening,
     Working,
     /// Its app is open, but it is not at the board.
     Here,
@@ -66,13 +60,9 @@ struct Ai {
     called: String,
     /// Which of the colors for AIs is its own while its app is open.
     color: Option<usize>,
-    /// The person has written to it.
-    written: bool,
-    /// Its calls that are not done, by number, and since when it waits in them.
-    calls: Vec<(u64, Option<Instant>)>,
+    /// Its calls that are not done, by number.
+    calls: Vec<u64>,
     last: Instant,
-    /// How long after its last call it still counts as working.
-    works: Duration,
     /// How many connections say that its app is open.
     links: usize,
     /// They have all ended.
@@ -80,25 +70,12 @@ struct Ai {
 }
 
 impl Ai {
-    /// Since when it waits for the person.
-    fn waits(&self) -> Option<Instant> {
-        self.calls.iter().filter_map(|c| c.1).max()
-    }
-
-    /// What it does, without since when.
-    fn kind(&self) -> u8 {
-        match self.doing() {
-            Doing::Listening => 0,
-            Doing::Working => 1,
-            Doing::Here => 2,
-            Doing::Nothing => 3,
-        }
+    /// Whether it calls, or has within this time.
+    fn called_within(&self, time: Duration) -> bool {
+        !self.calls.is_empty() || self.last.elapsed() < time
     }
     fn doing(&self) -> Doing {
-        let ago = self.last.elapsed();
-        if self.waits().is_some() {
-            Doing::Listening
-        } else if !self.calls.is_empty() || ago < self.works {
+        if self.called_within(WORKING) {
             Doing::Working
         } else if self.links > 0 {
             Doing::Here
@@ -121,37 +98,18 @@ pub struct Seen {
     pub name: String,
     pub called: String,
     pub doing: Doing,
-    /// Its app is known to be open.
-    pub open: bool,
     pub color: Option<usize>,
-    /// The person talks to it or has written to it, so it comes first.
-    pub first: bool,
 }
 
-/// What an AI said to the person, or they to it, or what an AI did.
+/// What an AI did to the items of the board.
 #[derive(Clone)]
-pub struct Said {
-    /// The AI, or `None` for the person.
-    pub by: Option<String>,
-    /// Which one that is, to answer it.
-    pub id: Option<String>,
-    pub text: String,
-    pub kind: Kind,
-    /// For a message of the person, by which its fate is asked.
-    pub number: Option<u64>,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub enum Kind {
-    Words,
-    /// Which change of the board it was, unless it is one that has no undo.
-    Change(Option<u64>),
-}
-
-impl Said {
-    pub fn is_change(&self) -> bool {
-        self.kind != Kind::Words
-    }
+pub struct Done {
+    /// What the AI was called then.
+    pub by: String,
+    pub id: String,
+    pub what: String,
+    /// Which change of the board it was, to take it back.
+    pub step: Option<u64>,
 }
 
 /// Something an AI just did that the person may not have noticed.
@@ -173,31 +131,20 @@ pub enum News {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
     pub text: String,
-    /// What the AI is called that gets a message sent now, and what it does.
-    pub name: Option<String>,
     pub doing: Doing,
-    /// The same AI, if its app is known to be open.
-    pub to: Option<String>,
+    /// That of the AI, if the words are about one.
     pub color: Option<usize>,
-    /// The words are about several AIs and not about that one.
-    pub several: bool,
 }
 
 #[derive(Default)]
 struct State {
     /// The latest to call comes last.
     ais: Vec<Ai>,
-    said: Vec<Said>,
-    total: usize,
-    /// How many of the last of `said` the person has not put away.
-    unread: usize,
+    done: Vec<Done>,
     news: Vec<News>,
     off: bool,
     /// Goes up with every call.
     calls: u64,
-    /// The one AI that the person talks to, until its app is closed. Nobody
-    /// inherits that.
-    focus: Option<String>,
     /// Which AI wrote this part of a comment, and what it was called then. The
     /// board itself only has the name that it gives itself.
     wrote: HashMap<(u64, usize), (String, String)>,
@@ -231,11 +178,6 @@ impl State {
         called
     }
 
-    /// The AI that the person talks to.
-    fn focused(&self) -> Option<&Ai> {
-        self.find(self.focus.as_ref()?).filter(|a| a.is_open())
-    }
-
     /// Where this AI is among them, also if it only comes now.
     fn place_of(&mut self, agent: &Agent) -> usize {
         if let Some(n) = self.ais.iter().position(|a| a.id == agent.id) {
@@ -255,10 +197,8 @@ impl State {
             folder: agent.folder.clone(),
             called,
             color: None,
-            written: false,
             calls: Vec::new(),
             last: Instant::now(),
-            works: WORKING,
             links: 0,
             left: false,
         });
@@ -269,24 +209,6 @@ impl State {
     fn free_color(&self) -> Option<usize> {
         let count = |color| self.ais.iter().filter(|a| a.color == Some(color)).count();
         (0..theme::AIS).min_by_key(|&color| count(color))
-    }
-
-    fn keep(&mut self, by: Option<&Agent>, text: &str, kind: Kind) {
-        let said = Said {
-            by: by.map(|agent| self.called(agent)),
-            id: by.map(|agent| agent.id.clone()),
-            text: text.into(),
-            kind,
-            number: None,
-        };
-        // Many changes must not push out what was said.
-        let all = self.said.iter().enumerate();
-        let same = all.filter(|s| s.1.is_change() == said.is_change());
-        let same: Vec<usize> = same.map(|s| s.0).collect();
-        if same.len() >= MESSAGES {
-            self.said.remove(same[0]);
-        }
-        self.said.push(said);
     }
 
     fn called(&self, agent: &Agent) -> String {
@@ -305,12 +227,11 @@ impl Company {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// An AI calls, or starts to wait for the person. Until the visit is dropped.
-    pub fn enter(&self, agent: &Agent, waits: bool) -> Visit<'_> {
+    /// An AI calls, until the visit is dropped.
+    pub fn enter(&self, agent: &Agent) -> Visit<'_> {
         let mut state = self.state();
-        let now = Instant::now();
         let last = state.ais.last().is_some_and(|a| a.id == agent.id);
-        let before = state.find(&agent.id).map(|a| (last, a.kind()));
+        let before = state.find(&agent.id).map(|a| (last, a.doing()));
         let n = state.place_of(agent);
         let mut ai = state.ais.remove(n);
         // Kept while it is here, whoever else comes and goes.
@@ -320,14 +241,11 @@ impl Company {
         }
         ai.name.clone_from(&agent.name);
         ai.folder.clone_from(&agent.folder);
-        ai.last = now;
-        if waits {
-            ai.works = WORKING;
-        }
+        ai.last = Instant::now();
         state.calls += 1;
         let number = state.calls;
-        ai.calls.push((number, waits.then_some(now)));
-        let news = before != Some((true, ai.kind()));
+        ai.calls.push(number);
+        let news = before != Some((true, ai.doing()));
         state.ais.push(ai);
         Visit {
             company: self,
@@ -345,9 +263,7 @@ impl Company {
             name: a.name.clone(),
             called: a.called.clone(),
             doing: a.doing(),
-            open: a.is_open(),
             color: a.color,
-            first: a.written || state.focus.as_ref() == Some(&a.id),
         });
         ais.collect()
     }
@@ -367,26 +283,6 @@ impl Company {
         self.state().called(agent)
     }
 
-    /// From now on the person talks to this AI, until its app is closed.
-    pub fn focus(&self, id: &str) {
-        let mut state = self.state();
-        if state.find(id).is_some_and(Ai::is_open) {
-            state.focus = Some(id.into());
-        }
-    }
-
-    /// The person has written to this AI.
-    pub fn write_to(&self, id: &str) {
-        if let Some(ai) = self.state().ais.iter_mut().find(|a| a.id == id) {
-            ai.written = true;
-        }
-    }
-
-    /// The AI that the person talks to.
-    pub fn focused(&self) -> Option<String> {
-        self.state().focused().map(|a| a.id.clone())
-    }
-
     /// This AI has written part `n` of a comment.
     pub fn commented(&self, by: &Agent, comment: u64, n: usize) {
         let mut state = self.state();
@@ -402,46 +298,58 @@ impl Company {
         Some((called.clone(), id.clone()))
     }
 
-    /// Whom an answer under this comment is for: the AI that wrote there last, or
-    /// if that is closed the one that the person talks to.
+    /// Which AI should hear at once of what the person writes under this comment: the
+    /// one that wrote there last, or if that is closed the one for a new comment.
     pub fn answers(&self, comment: &Comment) -> Option<String> {
         let last = comment.thread.iter().rposition(|m| !m.by.is_empty());
         let author = last.and_then(|n| self.author(comment.id, n));
         let open = author.filter(|(_, id)| self.is_here(id));
-        open.map(|(_, id)| id).or_else(|| self.focused())
+        open.map(|(_, id)| id).or_else(|| self.at_work())
     }
 
-    /// Whom a message of the person is for: the AI they talk to, else the one that
-    /// started waiting last, else one that works, else one that is there.
+    /// Which AI should hear at once of a new comment: the only one that is open, or
+    /// the only one of several that works. Else nobody knows which one it is about,
+    /// and the person tells one in its app.
+    pub fn at_work(&self) -> Option<String> {
+        let state = self.state();
+        let open: Vec<&Ai> = state.ais.iter().filter(|a| a.is_open()).collect();
+        let mut work = open.iter().filter(|a| a.called_within(LATELY));
+        match (&open[..], work.next(), work.next()) {
+            ([one], ..) => Some(one.id.clone()),
+            (_, Some(one), None) => Some(one.id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Those that work, or else those that are there.
     pub fn summary(&self) -> Summary {
         let state = self.state();
-        let chosen = state.focused();
-        let listening = state.ais.iter().filter(|a| a.waits().is_some());
-        let count = listening.clone().count();
-        let latest = listening.max_by_key(|a| a.waits());
-        let working = state.ais.iter().rev().find(|a| a.doing() == Doing::Working);
-        let here = state.ais.iter().rev().filter(|a| a.is_open());
-        let ai = chosen.or(latest).or(working).or(here.clone().next());
-        let doing = ai.map(Ai::doing);
-        let (does, alike) = match doing {
-            Some(Doing::Listening) => ("listening", count),
-            Some(Doing::Working) => ("working", 1),
-            _ => ("connected", here.count()),
+        let all = |doing| -> Vec<&Ai> {
+            let all = state.ais.iter().filter(|a| a.doing() == doing);
+            all.collect()
         };
-        let several = chosen.is_none() && alike > 1;
-        let text = match ai {
-            Some(_) if several => format!("{alike} AIs are {does}"),
-            Some(ai) => format!("{} is {does}", who(&ai.called)),
-            // Not "connected": an app is known here only once it has used the board.
-            None => "No AI at the board".into(),
+        let (working, here) = (all(Doing::Working), all(Doing::Here));
+        let (doing, does, ais) = match working.is_empty() {
+            false => (Doing::Working, "working", working),
+            true => (Doing::Here, "connected", here),
         };
-        Summary {
-            text,
-            name: ai.map(|a| a.called.clone()),
-            doing: doing.unwrap_or(Doing::Nothing),
-            to: ai.filter(|a| a.is_open()).map(|a| a.id.clone()),
-            color: ai.and_then(|a| a.color),
-            several,
+        match &ais[..] {
+            [] => Summary {
+                // Not "connected": an app is known here only once it has used the board.
+                text: "No AI at the board".into(),
+                doing: Doing::Nothing,
+                color: None,
+            },
+            [ai] => Summary {
+                text: format!("{} is {does}", who(&ai.called)),
+                doing,
+                color: ai.color,
+            },
+            several => Summary {
+                text: format!("{} AIs are {does}", several.len()),
+                doing,
+                color: None,
+            },
         }
     }
 
@@ -453,7 +361,7 @@ impl Company {
             .ais
             .iter()
             .filter(|a| a.calls.is_empty())
-            .map(|a| a.works.saturating_sub(a.last.elapsed()));
+            .map(|a| WORKING.saturating_sub(a.last.elapsed()));
         left.filter(|d| !d.is_zero()).min()
     }
 
@@ -462,7 +370,7 @@ impl Company {
     pub fn here(&self, agent: &Agent, there: bool) -> bool {
         let id = &agent.id;
         let mut state = self.state();
-        let before = state.find(id).map(|a| (a.kind(), a.is_open()));
+        let before = state.find(id).map(|a| (a.doing(), a.is_open()));
         // This can come before its first call. Kept out, it is a stranger.
         if before.is_none() && (!there || state.off) {
             return false;
@@ -481,16 +389,9 @@ impl Company {
         ai.left = !ai.is_open();
         if ai.links == 0 && !there {
             // Nothing more comes from it.
-            ai.works = WORKING;
             ai.last = Instant::now().checked_sub(WORKING).unwrap_or(ai.last);
         }
-        let now = (ai.kind(), ai.is_open());
-        if !now.1 {
-            // If it comes back it is one like any other.
-            ai.written = false;
-            state.focus.take_if(|focus| focus == id);
-        }
-        before != Some(now)
+        before != Some((ai.doing(), ai.is_open()))
     }
 
     pub fn is_here(&self, id: &str) -> bool {
@@ -502,77 +403,31 @@ impl Company {
         self.state().find(id).is_some_and(|a| a.left)
     }
 
-    /// Whether the app of any AI is known to be open.
-    pub fn is_anyone_here(&self) -> bool {
-        self.state().ais.iter().any(Ai::is_open)
-    }
-
-    /// The AI that a message of the person is for: the one that the box for it
-    /// names, if its app is known to be open.
-    #[cfg(test)]
-    pub fn addressee(&self) -> Option<String> {
-        self.summary().to
-    }
-
-    /// From now on an AI counts as working for so long after each call.
-    pub fn works(&self, id: &str, time: Duration) {
-        if let Some(ai) = self.state().ais.iter_mut().find(|a| a.id == id) {
-            ai.works = time;
-        }
-    }
-
-    pub fn say(&self, by: &Agent, text: &str) {
-        let mut state = self.state();
-        state.keep(Some(by), text, Kind::Words);
-        state.total += 1;
-        state.unread = (state.unread + 1).min(MESSAGES);
-    }
-
-    /// An AI changed something, which stands between what was said and calls for
-    /// nothing. `step` is the change in the history of the board.
+    /// An AI changed something. `step` is the change in the history of the board.
     pub fn did(&self, by: &Agent, what: &str, step: Option<u64>) {
-        let kind = Kind::Change(step);
-        self.state().keep(Some(by), what, kind);
+        let mut state = self.state();
+        if state.done.len() >= CHANGES {
+            state.done.remove(0);
+        }
+        let by = Done {
+            by: state.called(by),
+            id: by.id.clone(),
+            what: what.into(),
+            step,
+        };
+        state.done.push(by);
     }
 
     /// Who made this change of the board, and what it was.
     pub fn change(&self, step: u64) -> Option<String> {
         let state = self.state();
-        let kind = Kind::Change(Some(step));
-        let done = state.said.iter().find(|s| s.kind == kind)?;
-        Some(sentence(done))
+        let done = state.done.iter().find(|d| d.step == Some(step))?;
+        Some(done.sentence())
     }
 
-    /// The person said something. It has a number if it is a message to an AI.
-    pub fn hear(&self, text: &str, number: Option<u64>) {
-        let mut state = self.state();
-        state.keep(None, text, Kind::Words);
-        if let Some(said) = state.said.last_mut() {
-            said.number = number;
-        }
-    }
-
-    /// Everything said and done, in order.
-    pub fn said(&self) -> Vec<Said> {
-        self.state().said.clone()
-    }
-
-    /// How many messages there have been, to tell a new one.
-    pub fn messages(&self) -> usize {
-        self.state().total
-    }
-
-    /// The latest message that was not put away, and how many came before it.
-    pub fn unread(&self) -> Option<(Said, usize)> {
-        let state = self.state();
-        let before = state.unread.checked_sub(1)?;
-        let mut said = state.said.iter().rev().filter(|s| !s.is_change());
-        let last = said.find(|s| s.by.is_some())?;
-        Some((last.clone(), before))
-    }
-
-    pub fn put_away(&self) {
-        self.state().unread = 0;
+    /// What the AIs changed, in order.
+    pub fn done(&self) -> Vec<Done> {
+        self.state().done.clone()
     }
 
     pub fn tell(&self, news: News) {
@@ -590,7 +445,6 @@ impl Company {
         state.off = !on;
         if !on {
             state.ais.clear();
-            state.focus = None;
         }
     }
 
@@ -598,12 +452,11 @@ impl Company {
         self.state().off
     }
 
-    /// What was said and done was about the board before.
+    /// What was done was about the board before.
     pub fn forget(&self) {
         let mut state = self.state();
-        state.said.clear();
+        state.done.clear();
         state.wrote.clear();
-        state.unread = 0;
         state.news.clear();
     }
 }
@@ -621,7 +474,7 @@ impl Visit<'_> {
     pub fn leave(self) -> bool {
         let kind = || {
             let state = self.company.state();
-            state.ais.iter().find(|a| a.id == self.id).map(Ai::kind)
+            state.ais.iter().find(|a| a.id == self.id).map(Ai::doing)
         };
         let before = kind();
         self.end();
@@ -634,7 +487,7 @@ impl Visit<'_> {
         let Some(ai) = state.ais.iter_mut().find(|a| a.id == self.id) else {
             return;
         };
-        ai.calls.retain(|c| c.0 != self.number);
+        ai.calls.retain(|c| *c != self.number);
         ai.last = Instant::now();
     }
 }
@@ -646,10 +499,11 @@ impl Drop for Visit<'_> {
     }
 }
 
-/// What an AI did, with its name.
-pub fn sentence(done: &Said) -> String {
-    let by = who(done.by.as_deref().unwrap_or_default());
-    format!("{by} {}", done.text)
+impl Done {
+    /// The same with the name of the AI.
+    pub fn sentence(&self) -> String {
+        format!("{} {}", who(&self.by), self.what)
+    }
 }
 
 /// What a call did to the items, in words. `None` if nothing.
@@ -729,125 +583,116 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_summary_names_who_gets_a_message() {
-        let c = Company::default();
-        assert_eq!(c.summary().text, "No AI at the board");
-        let first = c.enter(&agent("One"), true);
-        assert_eq!(c.summary().text, "One is listening");
-        let second = c.enter(&agent("Two"), true);
-        // One calls something else meanwhile, which makes it no later a listener.
-        drop(c.enter(&agent("One"), false));
-        assert_eq!(c.summary().text, "2 AIs are listening");
-        assert_eq!(c.summary().name.as_deref(), Some("Two"));
-        assert!(c.summary().several && c.summary().doing == Doing::Listening);
-        drop(second);
-        assert_eq!(c.summary().name.as_deref(), Some("One"));
-        drop(first);
-        let summary = c.summary();
-        assert!(summary.doing == Doing::Working && !summary.several);
-        assert!(c.settles().is_some());
+    fn long_ago(c: &Company, time: Duration) {
         for ai in &mut c.state().ais {
-            ai.last = Instant::now().checked_sub(WORKING * 2).unwrap();
+            ai.last = Instant::now().checked_sub(time).unwrap();
         }
-        assert_eq!(c.summary().text, "No AI at the board");
+    }
+
+    #[test]
+    fn the_summary_is_about_those_that_work_or_else_those_that_are_there() {
+        let c = Company::default();
+        let is = |text: &str, doing| {
+            let summary = c.summary();
+            assert_eq!((&*summary.text, summary.doing), (text, doing));
+        };
+        is("No AI at the board", Doing::Nothing);
+        let first = c.enter(&agent("One"));
+        is("One is working", Doing::Working);
+        drop(c.enter(&agent("Two")));
+        is("2 AIs are working", Doing::Working);
+        assert_eq!(c.summary().color, None);
+        long_ago(&c, WORKING);
+        is("One is working", Doing::Working);
+        assert_eq!(c.settles(), None, "it does not go by itself");
+        drop(first);
+        assert!(c.settles().is_some());
+        long_ago(&c, WORKING);
+        is("No AI at the board", Doing::Nothing);
         assert_eq!(c.settles(), None);
+        c.here(&agent("One"), true);
+        is("One is connected", Doing::Here);
+        assert_eq!(c.summary().color, c.color("One"));
+        c.here(&agent("Two"), true);
+        is("2 AIs are connected", Doing::Here);
+        // Another tab of it was closed, and then its app.
+        c.here(&agent("One"), true);
+        assert!(!c.here(&agent("One"), false));
+        assert!(c.here(&agent("One"), false));
+        is("Two is connected", Doing::Here);
+        // One that is closed just after a call is gone at once.
+        drop(c.enter(&agent("Two")));
+        assert!(c.here(&agent("Two"), false));
+        is("No AI at the board", Doing::Nothing);
     }
 
     /// Also when the few words at the bottom of the window stay the same.
     #[test]
     fn a_visit_says_whether_the_window_has_something_new_to_show() {
         let c = Company::default();
-        let listening = c.enter(&agent("One"), true);
-        assert!(listening.news);
-        assert_eq!(c.settles(), None, "it does not go from working to nothing");
-        let before = c.summary();
-        let second = c.enter(&agent("Two"), false);
-        assert!(second.news, "another AI is there");
-        assert_eq!(c.summary().text, before.text);
-        assert!(!second.leave(), "still working");
-        let again = c.enter(&agent("Two"), false);
-        assert!(!again.news && !again.leave());
-        assert!(listening.leave(), "no longer listening");
+        let first = c.enter(&agent("One"));
+        assert!(first.news && !first.leave(), "still working");
+        assert!(!c.enter(&agent("One")).news);
+        assert!(c.enter(&agent("Two")).news, "another AI is there");
     }
 
     #[test]
-    fn an_ai_that_thinks_or_rests_is_still_there() {
+    fn a_comment_is_told_at_once_only_where_it_is_clear_which_ai_it_is_about() {
         let c = Company::default();
-        let past = |time: Duration| {
-            for ai in &mut c.state().ais {
-                ai.last = Instant::now().checked_sub(time).unwrap();
-            }
+        let comes = |id: &str| {
+            drop(c.enter(&agent(id)));
+            c.here(&agent(id), true);
         };
-        drop(c.enter(&agent("Pi"), true));
-        assert!(c.here(&agent("Pi"), true), "it can be written to");
-        c.works("Pi", THINKING);
-        past(Duration::from_secs(120));
-        assert_eq!(c.summary().text, "Pi is working");
-        assert!(c.settles().is_some());
-        // It draws, and thinks on.
-        drop(c.enter(&agent("Pi"), false));
-        past(Duration::from_secs(120));
-        assert_eq!(c.summary().text, "Pi is working");
-        // It waits for the next message, and is stopped.
-        drop(c.enter(&agent("Pi"), true));
-        past(Duration::from_secs(60));
-        assert_eq!(c.summary().text, "Pi is connected");
-        assert_eq!(c.summary().name.as_deref(), Some("Pi"));
-        assert_eq!(c.settles(), None);
-        // Another tab of it was closed, and then its app.
-        assert!(!c.here(&agent("Pi"), true));
-        assert!(!c.here(&agent("Pi"), false));
-        assert!(c.here(&agent("Pi"), false));
-        assert_eq!(c.summary().text, "No AI at the board");
-
-        // One that is closed while it thinks is gone at once.
-        drop(c.enter(&agent("Pi"), true));
-        c.here(&agent("Pi"), true);
-        c.works("Pi", THINKING);
-        assert!(c.here(&agent("Pi"), false));
-        assert_eq!(c.summary().text, "No AI at the board");
+        assert_eq!(c.at_work(), None);
+        comes("One");
+        long_ago(&c, 10 * LATELY);
+        assert_eq!(c.at_work().as_deref(), Some("One"), "the only one");
+        comes("Two");
+        assert_eq!(
+            c.at_work().as_deref(),
+            Some("Two"),
+            "the only one that works"
+        );
+        // It thinks for longer than it is shown as working.
+        long_ago(&c, 2 * WORKING);
+        assert_eq!(c.at_work(), None, "both do");
+        long_ago(&c, LATELY);
+        assert_eq!(c.at_work(), None, "neither does");
+        // An answer goes to whoever wrote there, as long as that is open.
+        let said = |by: &str| refdesk_core::document::Message {
+            by: by.into(),
+            text: "a".into(),
+            time: 0.,
+            extra: Default::default(),
+        };
+        let comment = Comment {
+            id: 7,
+            at: [0., 0.],
+            on: None,
+            uv: None,
+            done: false,
+            thread: vec![said(""), said("One"), said("")],
+            extra: Default::default(),
+        };
+        assert_eq!(c.answers(&comment), None, "nobody knows which that was");
+        c.commented(&agent("One"), 7, 1);
+        assert_eq!(c.answers(&comment).as_deref(), Some("One"));
+        c.here(&agent("One"), false);
+        assert_eq!(c.answers(&comment).as_deref(), Some("Two"));
     }
 
     #[test]
-    fn messages_stay_until_they_are_put_away() {
+    fn only_the_latest_changes_are_kept() {
         let c = Company::default();
-        assert!(c.unread().is_none());
-        c.say(&agent("One"), "first");
-        c.say(&agent("Two"), "second");
-        let (latest, before) = c.unread().unwrap();
-        assert_eq!((latest.by.as_deref(), before), (Some("Two"), 1));
-        c.put_away();
-        assert!(c.unread().is_none());
-        assert_eq!(c.said().len(), 2);
-        for n in 0..2 * MESSAGES {
-            c.say(&agent("One"), &n.to_string());
-        }
-        assert_eq!(c.unread().unwrap().1, MESSAGES - 1);
-    }
-
-    #[test]
-    fn changes_do_not_push_out_what_was_said_nor_call_for_the_person() {
-        let c = Company::default();
-        c.say(&agent("One"), "look");
-        for n in 0..2 * MESSAGES as u64 {
+        for n in 0..2 * CHANGES as u64 {
             c.did(&agent("One"), "added 1 item", Some(n));
         }
-        c.hear("fine", None);
-        let said = c.said();
-        assert_eq!(said.len(), MESSAGES + 2);
-        assert_eq!(
-            (&*said[0].text, &*said[MESSAGES + 1].text),
-            ("look", "fine")
-        );
-        assert!(said[1].kind == Kind::Change(Some(MESSAGES as u64)));
-        assert_eq!(c.messages(), 1);
-        let (latest, before) = c.unread().unwrap();
-        assert_eq!((&*latest.text, before), ("look", 0));
+        let done = c.done();
+        assert_eq!((done.len(), done[0].step), (CHANGES, Some(CHANGES as u64)));
         assert_eq!(c.change(0), None);
         assert_eq!(c.change(150).unwrap(), "One added 1 item");
         c.forget();
-        assert!(c.said().is_empty());
+        assert!(c.done().is_empty());
     }
 
     #[test]
@@ -874,18 +719,18 @@ mod tests {
     }
 
     #[test]
-    fn a_crowd_does_not_push_out_one_that_is_open_or_waits() {
+    fn a_crowd_does_not_push_out_one_that_is_open_or_calls() {
         let c = Company::default();
-        drop(c.enter(&agent("open"), false));
+        drop(c.enter(&agent("open")));
         c.here(&agent("open"), true);
-        let waits = c.enter(&agent("waits"), true);
+        let calls = c.enter(&agent("calls"));
         for n in 0..2 * AIS {
-            drop(c.enter(&agent(&n.to_string()), false));
+            drop(c.enter(&agent(&n.to_string())));
         }
         assert!(c.is_here("open"));
-        assert_eq!(c.summary().text, "waits is listening");
+        assert!(c.name("calls").is_some());
         assert!(c.ais().len() <= AIS);
-        drop(waits);
+        drop(calls);
     }
 
     fn of(id: &str, name: &str, folder: Option<&str>) -> Agent {
@@ -902,7 +747,7 @@ mod tests {
         let comes = |id: &str, name: &str, folder: Option<&str>| {
             let agent = of(id, name, folder);
             assert_eq!(c.called(&agent), {
-                drop(c.enter(&agent, false));
+                drop(c.enter(&agent));
                 c.name(id).unwrap()
             });
             if !c.is_here(id) {
@@ -920,7 +765,7 @@ mod tests {
         assert_eq!(comes("z", "Codex", Some("game")), "Codex · game");
         // Also while it is silent for long.
         for ai in &mut c.state().ais {
-            ai.last = Instant::now().checked_sub(THINKING).unwrap();
+            ai.last = Instant::now().checked_sub(LATELY).unwrap();
         }
         c.here(&agent("a"), false);
         assert_eq!(comes("b", "Pi", None), "Pi 2");
@@ -939,7 +784,7 @@ mod tests {
             c.here(&agent(id), true);
             c.color(id).unwrap()
         };
-        drop(c.enter(&agent("a"), false));
+        drop(c.enter(&agent("a")));
         assert_eq!(c.color("a"), None, "nobody knows whether it is open");
         let mut colors: Vec<usize> = ["a", "b", "c", "d", "e", "f"].map(comes).into();
         let b = colors[1];
@@ -978,29 +823,8 @@ mod tests {
             ),
             ("h", "Pi", Some(" · "), "Pi"),
         ] {
-            drop(c.enter(&of(id, name, folder), false));
+            drop(c.enter(&of(id, name, folder)));
             assert_eq!(c.name(id).unwrap(), called);
         }
-    }
-
-    #[test]
-    fn the_person_s_choice_holds_while_that_app_is_open() {
-        let c = Company::default();
-        for id in ["One", "Two", "Three"] {
-            drop(c.enter(&agent(id), false));
-            c.here(&agent(id), true);
-        }
-        let to = || c.addressee().unwrap();
-        assert_eq!(to(), "Three");
-        c.focus("One");
-        let waits = c.enter(&agent("Two"), true);
-        assert_eq!((to(), &*c.summary().text), ("One".into(), "One is working"));
-        c.here(&agent("One"), false);
-        assert_eq!((to(), c.focused()), ("Two".into(), None));
-        let summary = c.summary();
-        assert!(!summary.several && summary.color == c.color("Two"));
-        c.here(&agent("One"), true);
-        assert_eq!(to(), "Two");
-        drop(waits);
     }
 }

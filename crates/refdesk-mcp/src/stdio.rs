@@ -1,27 +1,17 @@
 //! MCP over standard input and output, one message per line: either on a board in this process, or passed on to
 //! the window.
 
-use crate::{
-    Agent, Host, MOST, Reply, Stop, beat, client, lock, new_key, protocol, server::Calls, tools,
-};
+use crate::{Agent, Host, MOST, Stop, beat, client, lock, new_key, protocol, server::Calls, tools};
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Read, Write},
     path::Path,
     sync::{Mutex, mpsc},
     thread,
-    time::{Duration, Instant},
 };
 
-/// Codex ends every call after 300 s, whatever progress it is told of, and takes that for a failure. An answer that
-/// nothing was asked is none.
-const CODEX_WAIT: u64 = 280;
-
-/// A board_watch this old when another call comes was not sent together with it.
-pub(crate) const SETTLED: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 10_000 });
-
 /// Serves a board in this process until `input` ends. Calls already made are finished and answered first, so the
-/// caller can save and leave when this returns. A waiting board_watch is stopped.
+/// caller can save and leave when this returns.
 pub fn serve(host: &dyn Host, input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
     let calls = Calls::default();
     lines(
@@ -54,7 +44,7 @@ pub fn forward(
         true,
         &|agent, tool, args, stop| {
             // Only an app that uses Refdesk is at the board, not every one that could. Told now, as this call may wait
-            // for long, and the person can only write to one that is there.
+            // for the person.
             presence.tell(socket, agent);
             let request = client::request(agent, tool, args, stop.is_told());
             let done = client::exchange(socket, &request, client::patience(tool), stop);
@@ -81,10 +71,6 @@ struct Job {
 struct Running {
     id: Value,
     stop: Stop,
-    /// When it began, if it only waits.
-    waits: Option<Instant>,
-    /// Ended because another call came, so it is still owed an answer.
-    replaced: bool,
 }
 
 struct Session<'a, W> {
@@ -95,8 +81,8 @@ struct Session<'a, W> {
 }
 
 impl<W: Write + Send> Session<'_, W> {
-    fn answer(&self, message: Value, agent: &Agent, stop: &Stop, told: bool) -> Option<Value> {
-        protocol::handle(message, self.instructions, told, |tool, args| {
+    fn answer(&self, message: Value, agent: &Agent, stop: &Stop) -> Option<Value> {
+        protocol::handle(message, self.instructions, |tool, args| {
             (self.run)(agent, tool, args, stop)
         })
     }
@@ -133,7 +119,7 @@ impl<W: Write + Send> Session<'_, W> {
                     live && self.put(&mut output, &protocol::progress(&token, count, job.words))
                 })
             });
-            let reply = self.answer(message, &job.agent, &job.stop, true);
+            let reply = self.answer(message, &job.agent, &job.stop);
             drop(done);
             reply
         })
@@ -144,7 +130,7 @@ impl<W: Write + Send> Session<'_, W> {
             Value::Array(many) => {
                 let all: Vec<Value> = many
                     .into_iter()
-                    .filter_map(|m| self.answer(m, &job.agent, &job.stop, false))
+                    .filter_map(|m| self.answer(m, &job.agent, &job.stop))
                     .collect();
                 (!all.is_empty()).then_some(Value::Array(all))
             }
@@ -153,7 +139,7 @@ impl<W: Write + Send> Session<'_, W> {
                     job.stop.tell();
                     self.answer_telling(message, token, &job)
                 }
-                None => self.answer(message, &job.agent, &job.stop, false),
+                None => self.answer(message, &job.agent, &job.stop),
             },
         };
         // A cancelled call was taken off the list, and gets no answer.
@@ -161,18 +147,9 @@ impl<W: Write + Send> Session<'_, W> {
         let Some(at) = running.iter().position(|r| r.stop.is(&job.stop)) else {
             return;
         };
-        let replaced = running.swap_remove(at).replaced;
+        running.swap_remove(at);
         drop(running);
-        if let Some(mut reply) = reply {
-            // Ending it broke the connection to the window, which is no fault to report.
-            if replaced && reply["result"]["isError"] == true {
-                let mut stopped =
-                    protocol::result(Ok(Reply::json(&json!({"asked": false, "stopped": true}))));
-                reply["result"]["content"] = stopped["content"].take();
-                if let Some(result) = reply["result"].as_object_mut() {
-                    result.remove("isError");
-                }
-            }
+        if let Some(reply) = reply {
             self.write(&reply);
         }
     }
@@ -231,7 +208,7 @@ fn lines<W: Write + Send>(
             if line.trim_ascii().is_empty() {
                 continue;
             }
-            let Ok(mut message) = serde_json::from_slice::<Value>(&line) else {
+            let Ok(message) = serde_json::from_slice::<Value>(&line) else {
                 session.write(&protocol::error(
                     Value::Null,
                     -32700,
@@ -259,52 +236,31 @@ fn lines<W: Write + Send>(
             }
             let call = message["method"] == "tools/call";
             if !(call || message.as_array().is_some_and(|many| !many.is_empty())) {
-                if let Some(reply) = session.answer(message, &agent, &Stop::default(), false) {
+                if let Some(reply) = session.answer(message, &agent, &Stop::default()) {
                     session.write(&reply);
                 }
                 continue;
             }
-            let waits = call && message["params"]["name"] == "board_watch";
-            if waits && agent.name.starts_with("Codex") {
-                protocol::wait_at_most(&mut message, CODEX_WAIT);
-            }
             let id = message.get("id").cloned().unwrap_or(json!(null));
             let stop = Stop::default();
-            let mut running = lock(&session.running);
-            // An app may give up on a wait without saying so, and that wait would take the next message. A new call
-            // long after shows it has moved on; what the person says then is kept for whoever asks.
-            for old in running.iter_mut() {
-                if call && old.waits.is_some_and(|since| since.elapsed() >= SETTLED) {
-                    old.replaced = true;
-                    old.stop.set();
-                }
-            }
-            running.push(Running {
+            lock(&session.running).push(Running {
                 id,
                 stop: stop.clone(),
-                waits: waits.then(Instant::now),
-                replaced: false,
             });
-            drop(running);
             let job = Job {
                 message,
                 agent: agent.clone(),
                 stop,
                 words,
             };
-            let aside = waits || person && call && protocol::names_files(&job.message);
+            let aside = person && call && protocol::names_files(&job.message);
             if aside {
                 scope.spawn(move || session.finish(job));
             } else if queue.send(job).is_err() {
                 break Ok(());
             }
         };
-        for r in lock(&session.running).iter() {
-            match r.waits {
-                Some(_) => r.stop.set(),
-                None => r.stop.leave(),
-            }
-        }
+        lock(&session.running).iter().for_each(|r| r.stop.leave());
         drop(queue);
         read
     })

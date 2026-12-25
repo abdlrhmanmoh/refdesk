@@ -1,7 +1,7 @@
 //! What the person chose for this computer, in `settings.json` in the data
 //! folder. Boards never carry it.
 
-use crate::theme::{Chat, Look, Side};
+use crate::theme::{Look, Pane, Side};
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 use std::{
@@ -52,31 +52,31 @@ pub fn look(home: &Path) -> Look {
     let size = all.get("size").and_then(Value::as_u64);
     let look = Look::default().named(name.unwrap_or_default());
     Look {
-        chat: chat(all.get("chat").unwrap_or(&Value::Null)),
+        pane: pane(all.get("pane").unwrap_or(&Value::Null)),
         ..look.sized(size.unwrap_or_default())
     }
 }
 
-fn chat(kept: &Value) -> Chat {
-    let usual = Chat::default();
+fn pane(kept: &Value) -> Pane {
+    let usual = Pane::default();
     let side = Side::ALL.into_iter().find(|s| kept["side"] == s.name());
     let points = |name: &str| u32::try_from(kept[name].as_u64()?).ok();
     let within = |name, range: std::ops::RangeInclusive<u32>, usual| {
         points(name).filter(|n| range.contains(n)).unwrap_or(usual)
     };
-    Chat {
+    Pane {
         side: side.unwrap_or(usual.side),
         open: kept["open"] == true,
-        width: within("width", Chat::WIDTH, usual.width),
-        height: within("height", Chat::HEIGHT, usual.height),
+        width: within("width", Pane::WIDTH, usual.width),
+        height: within("height", Pane::HEIGHT, usual.height),
     }
 }
 
 pub fn set_look(home: &Path, look: Look) -> Result<()> {
     let (colors, size) = (look.name().into(), look.size.into());
-    let chat = json!({"side": look.chat.side.name(), "open": look.chat.open,
-        "width": look.chat.width, "height": look.chat.height});
-    write(home, &[("colors", colors), ("size", size), ("chat", chat)])
+    let pane = json!({"side": look.pane.side.name(), "open": look.pane.open,
+        "width": look.pane.width, "height": look.pane.height});
+    write(home, &[("colors", colors), ("size", size), ("pane", pane)])
 }
 
 fn write(home: &Path, settings: &[(&str, Value)]) -> Result<()> {
@@ -137,17 +137,17 @@ mod tests {
         let mine = Look::default().named("Rosé Pine").sized(125);
         set_look(home, mine).unwrap();
         assert!(look(home) == mine && ai(home) == Some(true));
-        let chat = Chat {
+        let pane = Pane {
             side: Side::Bottom,
             open: true,
             width: 400,
             height: 300,
         };
-        set_look(home, Look { chat, ..mine }).unwrap();
-        assert_eq!(look(home).chat, chat);
-        let odd = r#"{"chat": {"side": "Top", "open": 1, "width": 9000, "height": -3}}"#;
+        set_look(home, Look { pane, ..mine }).unwrap();
+        assert_eq!(look(home).pane, pane);
+        let odd = r#"{"pane": {"side": "Top", "open": 1, "width": 9000, "height": -3}}"#;
         fs::write(home.join("settings.json"), odd).unwrap();
-        assert_eq!(look(home).chat, Chat::default());
+        assert_eq!(look(home).pane, Pane::default());
         for (text, name, size) in [
             (r#"{"colors": "Nord"}"#, "Nord", 100),
             (r#"{"colors": 3, "size": 150}"#, Look::SYSTEM, 150),

@@ -142,12 +142,10 @@ impl BoardApp {
 
     /// End everything that has to do with an AI being here.
     pub(super) fn close_door(&mut self) {
-        // Nobody waits any more, so that the server ends at once.
         self.company.switch(false);
         self.desk.dismiss();
         self.gate.forget();
         self.company.forget();
-        self.ask = Default::default();
         self.asking = Asking::default();
         self.server = None;
         self.company.switch(self.ai);

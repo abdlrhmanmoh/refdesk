@@ -33,6 +33,8 @@ pub enum Tool {
     Ellipse,
     Eraser,
     Note,
+    /// Point at a spot, to say something about it.
+    Comment,
     Picker,
     Crop,
 }
@@ -45,6 +47,7 @@ impl Tool {
             Tool::Pen | Tool::Arrow | Tool::Rect | Tool::Ellipse => Box::new(draw::Draw::default()),
             Tool::Eraser => Box::new(erase::Eraser::default()),
             Tool::Note => Box::new(note::Note::default()),
+            Tool::Comment => Box::new(pick::Place),
             Tool::Picker => Box::new(pick::Picker),
             // Without a picture it ends at once: see `ToolState::crop`.
             Tool::Crop => Box::new(crop::Crop::default()),
@@ -106,6 +109,9 @@ pub enum Effect {
     /// Find the color of the originals at this board point. See
     /// [`crate::BoardWidget::take_sample`].
     Sample(Pt),
+    /// The person wants to say something about this board point. See
+    /// [`crate::BoardWidget::take_place`].
+    Place(Pt),
     /// Open the address of a link. See [`crate::BoardWidget::take_link`].
     Open(Arc<str>),
     /// Crop this picture.

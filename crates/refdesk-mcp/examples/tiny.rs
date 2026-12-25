@@ -11,22 +11,14 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 struct Tiny;
 
 impl Host for Tiny {
-    fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
+    fn call(&self, agent: &Agent, tool: &str, args: Value, _: &Stop) -> Result<Reply, String> {
         match tool {
-            "board_watch" => {
-                let until =
-                    Instant::now() + Duration::from_secs(args["seconds"].as_u64().unwrap_or(1));
-                while Instant::now() < until && !stop.is_set() {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Ok(Reply::text("Nothing new yet."))
-            }
             "board_view" => Ok(Reply::text("{}").picture("image/png", vec![137, 80, 78, 71])),
             "board_history" => Err("Nothing to undo".into()),
             _ => Ok(Reply::json(

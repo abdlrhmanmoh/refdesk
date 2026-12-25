@@ -16,14 +16,16 @@ use refdesk_engine::{board::Board, platform};
 use refdesk_ui::{Command, Tool};
 use std::time::Duration;
 
-/// The inks of the GTK editor.
-const TOOLS: [(Tool, &str, &str); 9] = [
+/// What an AI reads, so it is only there with them.
+const COMMENT: Tool = Tool::Comment;
+const TOOLS: [(Tool, &str, &str); 10] = [
     (Tool::Select, "Select", "V"),
     (Tool::Hand, "Hand", "H"),
     (Tool::Pen, "Pen", "P"),
     (Tool::Arrow, "Arrow", "A"),
     (Tool::Rect, "Rectangle", "R"),
     (Tool::Note, "Note", "N"),
+    (COMMENT, "Comment", "/"),
     (Tool::Eraser, "Eraser", "E"),
     (Tool::Picker, "Color picker", "I"),
     (Tool::Crop, "Crop", "C"),
@@ -136,8 +138,9 @@ struct Above {
 }
 
 impl Above {
-    /// `name`, `add` and `history` are how wide these are.
-    fn new(width: f32, name: f32, add: f32, history: f32) -> Self {
+    /// `all` is how many tools there are, and `name`, `add` and `history` how wide
+    /// these are.
+    fn new(width: f32, all: usize, name: f32, add: f32, history: f32) -> Self {
         // Leaves out as little as it takes for `middle` to fit between.
         let around = |middle: f32| {
             let mut above = Self {
@@ -174,7 +177,6 @@ impl Above {
             }
             (above, false)
         };
-        let all = TOOLS.len();
         let (mut above, fits) = around(width_of_buttons(all, BUTTON) + 2. * APART);
         if fits {
             return above;
@@ -252,7 +254,10 @@ impl BoardApp {
                 false => 0.,
             };
             let history = LINE + width_of_buttons(2, BUTTON) + 2. * GAP + undo_ai;
-            let above = Above::new(width, name, add, history);
+            let ai = self.ai();
+            let tools = TOOLS.into_iter().filter(|t| ai || t.0 != COMMENT);
+            let tools: Vec<_> = tools.collect();
+            let above = Above::new(width, tools.len(), name, add, history);
 
             let size = egui::vec2(width, BUTTON);
             let (row, _) = ui.allocate_exact_size(size, egui::Sense::empty());
@@ -263,14 +268,14 @@ impl BoardApp {
                 self.history_buttons(left, &mut press);
             }
             if above.rows == 0 {
-                let middle = width_of_buttons(TOOLS.len(), above.tool);
+                let middle = width_of_buttons(tools.len(), above.tool);
                 // The true middle of the window, or as near to it as there is room.
                 let from = (row.center().x - middle / 2.)
                     .min(row.right() - above.right - NEAR - middle)
                     .max(row.left() + above.left + NEAR);
-                self.tools(&mut within(ui, row, from), &TOOLS, above.tool, &mut press);
+                self.tools(&mut within(ui, row, from), &tools, above.tool, &mut press);
             } else {
-                for tools in TOOLS.chunks(TOOLS.len().div_ceil(above.rows)) {
+                for tools in tools.chunks(tools.len().div_ceil(above.rows)) {
                     let (row, _) = ui.allocate_exact_size(size, egui::Sense::empty());
                     let from = row.center().x - width_of_buttons(tools.len(), above.tool) / 2.;
                     self.tools(&mut within(ui, row, from), tools, above.tool, &mut press);
@@ -557,7 +562,6 @@ impl BoardApp {
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
-            self.messages(ui);
             let width = ui.available_width();
             let size = egui::vec2(width, BUTTON);
             let row = |ui: &mut Ui| ui.allocate_exact_size(size, egui::Sense::empty()).0;
@@ -738,6 +742,7 @@ impl BoardApp {
             Tool::Crop => return "Drag the edges · Enter to crop · Esc to cancel".into(),
             Tool::Eraser => return "Rub out lines · Arrows and rectangles go whole".into(),
             Tool::Picker => return "Click to pick the original color".into(),
+            Tool::Comment => return "Click what it is about · Esc to cancel".into(),
             _ => {}
         }
         let board = lock(&self.board);
@@ -800,9 +805,8 @@ impl BoardApp {
                     ui.heading(name);
                     ui.add_space(8.);
                     let ai = [
-                        ("Write to the AI, here", "/"),
-                        ("Open or close the chat with it", "J"),
-                        ("Pin a comment", "Right-click"),
+                        ("Pin a comment, here", "/"),
+                        ("Show or hide the comments", "J"),
                     ];
                     let ai = ai.into_iter().filter(|_| self.ai());
                     let keys = SHORTCUTS.iter().copied().chain(ai);
@@ -890,15 +894,15 @@ impl BoardApp {
             choice.response.labelled_by(label.id);
             ui.end_row();
             if self.ai() {
-                let label = ui.label("AI chat");
-                let side = self.look.chat.side;
-                let choice = egui::ComboBox::from_id_salt("chat")
+                let label = ui.label("Comments");
+                let side = self.look.pane.side;
+                let choice = egui::ComboBox::from_id_salt("pane")
                     .selected_text(side.name())
                     .width(wide)
                     .truncate();
                 let choice = choice.show_ui(ui, |ui| {
                     for side in theme::Side::ALL {
-                        let chosen = &mut self.look.chat.side;
+                        let chosen = &mut self.look.pane.side;
                         if ui.selectable_value(chosen, side, side.name()).clicked() {
                             // The pane has been drawn already.
                             ui.ctx().request_repaint();
@@ -1134,7 +1138,7 @@ mod tests {
             }
         }
         // Aside, and no further than it takes.
-        let (_dir, h) = named("Hands holding a teacup", 790.);
+        let (_dir, h) = named("Hands holding a teacup", 830.);
         assert!(middle(&h) > 1.);
         let gap = h.get_by_label("Select").rect().left() - h.get_by_label("Redo").rect().right();
         assert!((NEAR..=APART).contains(&gap), "{gap}");
@@ -1177,8 +1181,8 @@ mod tests {
         h.key_press(Key::Escape);
         h.run();
         assert!(!shows(&h, "Tidy selection into rows"));
-        // Typed into the message it is a question mark.
-        super::super::tests::write_to_ai(&mut h);
+        // Typed into a comment it is a question mark.
+        super::super::tests::begin_comment(&mut h);
         h.key_press_modifiers(Modifiers::SHIFT, Key::Questionmark);
         h.run();
         assert!(!shows(&h, "Tidy selection into rows"));

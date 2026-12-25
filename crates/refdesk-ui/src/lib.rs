@@ -141,6 +141,8 @@ pub struct BoardWidget {
     editor: Option<NoteEditor>,
     /// Where a color was asked for, until the shell takes it.
     sample: Option<refdesk_core::Pt>,
+    /// Where the person wants to say something, until the shell takes it.
+    place: Option<refdesk_core::Pt>,
     /// An address to open, until the shell takes it.
     open: Option<Arc<str>>,
     /// The link under the pointer.
@@ -188,6 +190,7 @@ impl BoardWidget {
             navigation: Navigation::default(),
             editor: None,
             sample: None,
+            place: None,
             open: None,
             link: None,
         }
@@ -219,6 +222,12 @@ impl BoardWidget {
     /// [`BoardWidget::picked`].
     pub fn take_sample(&mut self) -> Option<refdesk_core::Pt> {
         self.sample.take()
+    }
+
+    /// The board point that the tool for comments was clicked on, once. It is put
+    /// down after each.
+    pub fn take_place(&mut self) -> Option<refdesk_core::Pt> {
+        self.place.take()
     }
 
     /// The picked color becomes the drawing color, and the drawing tool used
@@ -486,6 +495,10 @@ impl BoardWidget {
                 Effect::Tool(tool) => self.tools.set_tool(tool),
                 Effect::Crop(id) => self.tools.crop(Some(id)),
                 Effect::Sample(at) => self.sample = Some(at),
+                Effect::Place(at) => {
+                    self.place = Some(at);
+                    self.tools.set_tool(Tool::Select);
+                }
                 Effect::Open(address) => self.open = Some(address),
             }
         }

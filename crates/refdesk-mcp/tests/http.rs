@@ -222,16 +222,9 @@ fn only_so_many_connections_at_once() {
 }
 
 #[test]
-fn watching_and_changing_at_once_one_change_at_a_time() {
+fn an_agent_does_one_thing_at_a_time() {
     let w = Window::open();
     let claude = "user-agent: claude-code/1.0\r\n";
-    thread::scope(|s| {
-        let watch = s.spawn(|| w.post(claude, &tool(1, "board_watch", json!({}))).2);
-        until(|| *w.host.watching.lock().unwrap() == 1);
-        // The same agent changes the board while it watches.
-        assert_eq!(w.post(claude, &tool(2, "board_edit", json!({}))).0, 200);
-        assert_eq!(text(&watch.join().unwrap()), "changed to 1");
-    });
     thread::scope(|s| {
         for id in 0..6 {
             let w = &w;
@@ -240,7 +233,7 @@ fn watching_and_changing_at_once_one_change_at_a_time() {
     });
     assert!(!*w.host.overlapped.lock().unwrap());
     let log = w.host.log.lock().unwrap();
-    assert_eq!(log.len(), 8);
+    assert_eq!(log.len(), 6);
     assert_eq!(
         (log[0].0.id.as_str(), log[0].0.name.as_str()),
         ("Claude Code", "Claude Code")
@@ -265,8 +258,8 @@ fn old_clients_keep_a_session_and_can_cancel() {
     assert_ne!(one, two);
     let headers = format!("mcp-session-id: {one}\r\n");
     thread::scope(|s| {
-        let watch = s.spawn(|| w.post(&headers, &tool(7, "board_watch", json!({}))).2);
-        until(|| *w.host.watching.lock().unwrap() == 1);
+        let slow = s.spawn(|| w.post(&headers, &sleeper(7)).0);
+        until(|| *w.host.sleeping.lock().unwrap() == 1);
         let cancel = |id: u64| json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}});
         // Another session, or another request, does not reach it.
         assert_eq!(
@@ -277,7 +270,8 @@ fn old_clients_keep_a_session_and_can_cancel() {
         thread::sleep(Duration::from_millis(50));
         assert_eq!(*w.host.stopped.lock().unwrap(), 0);
         assert_eq!(w.post(&headers, &cancel(7)).0, 202);
-        assert_eq!(text(&watch.join().unwrap()), "stopped");
+        assert_eq!(slow.join().unwrap(), 200);
+        assert_eq!(*w.host.stopped.lock().unwrap(), 1);
     });
     let agent = w.host.log.lock().unwrap()[0].0.clone();
     assert_eq!(
@@ -294,7 +288,7 @@ fn old_clients_keep_a_session_and_can_cancel() {
 #[test]
 fn a_client_that_goes_away_stops_its_call() {
     let w = Window::open();
-    for (n, name) in ["board_watch", "board_edit"].into_iter().enumerate() {
+    for (n, name) in ["board_read", "board_edit"].into_iter().enumerate() {
         let message = tool(1, name, json!({"sleep": 30_000})).to_string();
         let mut stream = w.connect();
         stream
@@ -309,7 +303,7 @@ fn a_client_that_goes_away_stops_its_call() {
 #[test]
 fn a_failing_board_does_not_take_the_server_with_it() {
     let w = Window::open();
-    let (status, _, body) = w.post("", &tool(1, "board_say", json!({"text": "panic"})));
+    let (status, _, body) = w.post("", &tool(1, "board_focus", json!({"view": "panic"})));
     assert_eq!((status, &body["result"]["isError"]), (200, &json!(true)));
     let (_, _, body) = w.post("", &tool(2, "board_history", json!({})));
     assert_eq!(text(&body), "nothing to do");
@@ -331,11 +325,11 @@ fn a_failing_board_does_not_take_the_server_with_it() {
 fn closing_stops_calls_and_frees_the_port() {
     let w = Window::open();
     let mut stream = w.connect();
-    let message = tool(1, "board_watch", json!({})).to_string();
+    let message = sleeper(1).to_string();
     stream
         .write_all(&w.request("POST", &w.path(), "", &message))
         .unwrap();
-    until(|| *w.host.watching.lock().unwrap() == 1);
+    until(|| *w.host.sleeping.lock().unwrap() == 1);
     let (host, port, key, socket) = (w.host.clone(), w.port, w.key.clone(), w.socket.clone());
     let Window { server, dir, .. } = w;
     drop(server);

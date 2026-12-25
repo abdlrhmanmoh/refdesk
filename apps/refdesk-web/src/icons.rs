@@ -41,6 +41,8 @@ impl Icon {
             Self::Tool(Tool::Rect) => lucide!("square"),
             Self::Tool(Tool::Ellipse) => lucide!("circle"),
             Self::Tool(Tool::Note) => lucide!("sticky-note"),
+            // Not offered here: comments are for AIs, and none comes to a page.
+            Self::Tool(Tool::Comment) => lucide!("message-square"),
             Self::Tool(Tool::Eraser) => lucide!("eraser"),
             Self::Tool(Tool::Picker) => lucide!("pipette"),
             Self::Tool(Tool::Crop) => lucide!("crop"),

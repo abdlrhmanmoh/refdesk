@@ -138,10 +138,11 @@ fn dropping_the_server_removes_the_socket_with_a_client_still_in_line() {
 }
 
 /// Connections that ask for this and are left open.
-fn left_open(w: &Window, tool: &str, count: usize) -> Vec<UnixStream> {
+fn left_open(w: &Window, tool: &str, args: Value, count: usize) -> Vec<UnixStream> {
     let open = |n: usize| {
         let mut stream = UnixStream::connect(&w.socket).unwrap();
-        let ask = json!({"agent": {"id": format!("{tool}{n}"), "name": "x"}, "tool": tool});
+        let ask = json!({"agent": {"id": format!("{tool}{n}"), "name": "x"}, "tool": tool,
+            "args": args});
         writeln!(stream, "{ask}").unwrap();
         stream
     };
@@ -151,7 +152,7 @@ fn left_open(w: &Window, tool: &str, count: usize) -> Vec<UnixStream> {
 #[test]
 fn apps_that_only_say_that_they_are_there_take_no_room_from_calls() {
     let w = Window::open();
-    let here = left_open(&w, "here", 100);
+    let here = left_open(&w, "here", json!({}), 100);
     until(|| w.host.here.lock().unwrap().len() == 100);
     call(&w.socket, "board_read", json!({})).unwrap();
     drop(here);
@@ -161,17 +162,17 @@ fn apps_that_only_say_that_they_are_there_take_no_room_from_calls() {
 #[test]
 fn a_call_that_finds_no_room_hears_that_nothing_was_done() {
     let w = Window::open();
-    let waiting = left_open(&w, "board_watch", 64);
-    until(|| *w.host.watching.lock().unwrap() == 64);
+    let waiting = left_open(&w, "board_read", json!({"sleep": 30_000}), 64);
+    until(|| *w.host.sleeping.lock().unwrap() == 64);
     // Also one that is too large to be sent before the answer comes.
     for text in ["x".into(), "x".repeat(4 << 20)] {
-        let why = call(&w.socket, "board_edit", json!({"say": text})).unwrap_err();
+        let why = call(&w.socket, "board_edit", json!({"text": text})).unwrap_err();
         let why = why.to_string();
         assert!(why.contains("nothing was changed"), "{why}");
         assert!(why.contains("again") && !why.contains("lost"), "{why}");
     }
     drop(waiting);
-    until(|| *w.host.watching.lock().unwrap() == 0);
+    until(|| *w.host.sleeping.lock().unwrap() == 0);
     until(|| call(&w.socket, "board_edit", json!({})).is_ok());
     assert_eq!(*w.host.revision.lock().unwrap(), 1);
 }
@@ -195,47 +196,23 @@ fn damaged_socket_lines_and_clients_that_go_away() {
     let mut stream = UnixStream::connect(&w.socket).unwrap();
     writeln!(
         stream,
-        r#"{{"agent":{{"id":"x","name":"y"}},"tool":"board_watch","args":{{}}}}"#
+        r#"{{"agent":{{"id":"x","name":"y"}},"tool":"board_read","args":{{"sleep":30000}}}}"#
     )
     .unwrap();
-    until(|| *w.host.watching.lock().unwrap() == 1);
+    until(|| *w.host.sleeping.lock().unwrap() == 1);
     drop(stream);
     until(|| *w.host.stopped.lock().unwrap() == 1);
     assert!(call(&w.socket, "board_read", json!({})).is_ok());
 }
 
 #[test]
-fn an_answer_that_nobody_took_is_reported_and_no_other() {
-    let w = Window::open();
-    let lost = || w.host.lost.lock().unwrap().clone();
-    for _ in 0..100 {
-        call(&w.socket, "board_read", json!({})).unwrap();
-    }
-    let mut c = Client::forwarder(w.socket.clone());
-    c.say(&tool(1, "board_watch", json!({})));
-    until(|| *w.host.watching.lock().unwrap() == 1);
-    assert!(lost().is_empty());
-    c.say(&cancel(1));
-    until(|| lost().len() == 1);
-    assert_eq!(lost()[0], w.host.log.lock().unwrap().last().unwrap().0.id);
-    c.close();
-}
-
-#[test]
-fn headless_watches_beside_changes_and_keeps_their_order() {
+fn headless_keeps_the_order_of_changes() {
     let host = Arc::new(Fake::default());
     let mut c = Client::headless(host.clone());
     assert_eq!(
         c.ask(&init("claude-code"))["result"]["serverInfo"]["name"],
         "refdesk"
     );
-    c.say(&tool(1, "board_watch", json!({})));
-    until(|| *host.watching.lock().unwrap() == 1);
-    c.say(&tool(2, "board_edit", json!({})));
-    let mut got = [c.hear(), c.hear()];
-    got.sort_by_key(|r| r["id"].as_u64());
-    assert_eq!(text(&got[0]), "changed to 1");
-    assert_eq!(text(&got[1]), r#"{"ids":[1]}"#);
     // Changes sent all at once happen and are answered in the order sent.
     for id in 10..20 {
         c.say(&tool(id, "board_edit", json!({"sleep": (20 - id) % 3})));
@@ -243,7 +220,7 @@ fn headless_watches_beside_changes_and_keeps_their_order() {
     for id in 10..20 {
         let reply = c.hear();
         assert_eq!(reply["id"], id);
-        assert_eq!(text(&reply), format!(r#"{{"ids":[{}]}}"#, id - 8));
+        assert_eq!(text(&reply), format!(r#"{{"ids":[{}]}}"#, id - 9));
     }
     assert!(c.close().is_empty());
     let log = host.log.lock().unwrap();
@@ -255,8 +232,8 @@ fn headless_watches_beside_changes_and_keeps_their_order() {
 fn headless_cancellation_and_end_of_input() {
     let host = Arc::new(Fake::default());
     let mut c = Client::headless(host.clone());
-    c.say(&tool(1, "board_watch", json!({})));
-    until(|| *host.watching.lock().unwrap() == 1);
+    c.say(&sleeper(1));
+    until(|| *host.sleeping.lock().unwrap() == 1);
     c.say(&cancel(1));
     until(|| *host.stopped.lock().unwrap() == 1);
     assert_eq!(
@@ -271,9 +248,8 @@ fn headless_cancellation_and_end_of_input() {
     c.say(&cancel(4));
     assert_eq!(c.hear()["id"], 3);
 
-    // What was asked is still done and answered; only waiting is cut short.
-    c.say(&tool(5, "board_watch", json!({})));
-    until(|| *host.watching.lock().unwrap() == 1);
+    // What was asked is still done and answered.
+    c.say(&tool(5, "board_read", json!({"sleep": 50})));
     c.say(&tool(6, "board_history", json!({})));
     c.say(&tool(7, "board_read", json!({"sleep": 50})));
     let mut ids: Vec<u64> = c
@@ -326,10 +302,10 @@ fn forwarding_connects_while_the_window_is_closed() {
         hello["result"]["instructions"]
             .as_str()
             .unwrap()
-            .contains("board_watch")
+            .contains("board_read")
     );
     let list = c.ask(&rpc(1, "tools/list", json!({})));
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
     assert_eq!(c.ask(&rpc(2, "ping", json!({})))["result"], json!({}));
     let meta = json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}});
     let found = c.ask(&rpc(3, "server/discover", meta.clone()));
@@ -351,28 +327,16 @@ fn forwarding_reaches_the_window_and_finds_it_again() {
     let mut b = Client::forwarder(socket.clone());
     a.ask(&init("openai-mcp"));
     b.ask(&init("cursor-vscode"));
-    a.say(&tool(1, "board_watch", json!({})));
-    until(|| *w.host.watching.lock().unwrap() == 1);
+    a.say(&sleeper(1));
+    until(|| *w.host.sleeping.lock().unwrap() == 1);
     assert_eq!(
         text(&b.ask(&tool(2, "board_edit", json!({})))),
         r#"{"ids":[1]}"#
     );
-    assert_eq!(text(&a.hear()), "changed to 1");
-    // The same agent too: a call passes while its watch waits.
-    a.say(&tool(3, "board_watch", json!({})));
-    until(|| *w.host.watching.lock().unwrap() == 1);
-    a.say(&tool(4, "board_say", json!({})));
-    assert_eq!(a.hear()["id"], 4);
-    a.say(&cancel(3));
+    a.say(&cancel(1));
     until(|| *w.host.stopped.lock().unwrap() == 1);
-    a.say(&tool(5, "board_watch", json!({})));
-    until(|| *w.host.watching.lock().unwrap() == 1);
-    assert_eq!(
-        a.close()[0]["id"],
-        5,
-        "leaving stops the watch in the window"
-    );
-    until(|| *w.host.stopped.lock().unwrap() == 2);
+    a.say(&tool(5, "board_read", json!({"sleep": 50})));
+    assert_eq!(a.close()[0]["id"], 5, "it is still done and answered");
     {
         let log = w.host.log.lock().unwrap();
         assert_eq!(
@@ -459,8 +423,8 @@ fn an_app_is_there_during_its_first_call_and_says_in_which_folder() {
         forward(&socket, &|| None, folder, input, output).unwrap()
     });
     c.ask(&init("pi"));
-    c.say(&tool(1, "board_watch", json!({})));
-    until(|| *w.host.watching.lock().unwrap() == 1);
+    c.say(&tool(1, "board_read", json!({"sleep": 300})));
+    until(|| *w.host.sleeping.lock().unwrap() == 1);
     until(|| w.host.here.lock().unwrap().len() == 1);
     let agent = w.host.log.lock().unwrap()[0].0.clone();
     assert_eq!(

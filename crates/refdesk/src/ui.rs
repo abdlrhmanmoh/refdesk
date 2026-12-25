@@ -34,7 +34,6 @@ use std::{
 
 mod actions;
 mod assistants;
-mod chat;
 mod clipboard;
 mod comments;
 mod connect;
@@ -64,6 +63,7 @@ mod navigator;
 #[cfg(test)]
 mod notes;
 mod pages;
+mod pane;
 mod pin;
 mod props;
 mod question;
@@ -79,7 +79,6 @@ pub use files::{last_board, remember, startup};
 pub use props::INKS;
 
 use actions::Action;
-use assistants::Ask;
 use clipboard::Clipboard;
 use comments::Comments;
 use connect::Connect;
@@ -164,8 +163,9 @@ pub struct BoardApp {
     /// What the AIs may read, and what they ask to.
     gate: Arc<Gate>,
     asking: Asking,
-    ask: Ask,
     comments: Comments,
+    /// The side of the pane with them, and the room it takes from the board.
+    pane_room: Option<(theme::Side, f32)>,
     connect: Connect,
     widget: BoardWidget,
     assets: Arc<dyn Assets>,
@@ -439,8 +439,8 @@ impl BoardApp {
             desk,
             gate,
             asking: Asking::default(),
-            ask: Ask::default(),
             comments: Comments::default(),
+            pane_room: None,
             connect: Connect::default(),
             widget: BoardWidget::new(),
             assets,
@@ -1163,9 +1163,6 @@ impl BoardApp {
             || self.help.is_some()
             || self.slideshow.asking()
             || self.asks_pages()
-            || self.ask.is_open()
-            // Escape has taken the keys from the field already, and is not the board's.
-            || self.ask.typing
             || self.leaving()
             || ctx.text_edit_focused();
         let menu = self.menu.at.is_some() || egui::Popup::is_any_open(ctx);
@@ -1291,7 +1288,7 @@ impl eframe::App for BoardApp {
         if !typing && !self.widget.busy() {
             self.help_key(ui.ctx());
             if self.ai() {
-                self.ask_key(ui.ctx());
+                self.comment_keys(ui.ctx());
             }
         }
         for command in commands(ui.ctx(), typing) {
@@ -1321,10 +1318,13 @@ impl eframe::App for BoardApp {
             typing || self.hidden || self.widget.tools.tool() == Tool::Crop,
             self.widget.busy(),
         );
+        let place = self.widget.take_place();
         if self.ai() {
+            if let Some(at) = place {
+                self.comment_at(at);
+            }
             self.comments(ui.ctx());
         }
-        self.ask_box(ui.ctx());
         self.navigator_dialog(ui.ctx());
         self.versions_dialog(ui.ctx());
         self.help_dialog(ui.ctx());
@@ -1335,7 +1335,7 @@ impl eframe::App for BoardApp {
         self.toast.ui(ui.ctx(), self.widget.rect());
         self.leaving_dialog(ui.ctx());
         self.keep_draft();
-        // What the person did this frame; a comment of theirs calls an AI.
+        // What the person did this frame.
         let mut board = lock(&self.board);
         if let Some(left) = board.take_notice() {
             self.error = Some(left);

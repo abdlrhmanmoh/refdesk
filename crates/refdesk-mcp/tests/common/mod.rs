@@ -23,37 +23,12 @@ pub struct Fake {
     busy: Mutex<HashSet<String>>,
     /// Set if one agent ever had two calls inside at once.
     pub overlapped: Mutex<bool>,
-    pub watching: Mutex<usize>,
+    /// Calls that are asleep, as their arguments ask for.
+    pub sleeping: Mutex<usize>,
     /// Calls that ended because their stop turned true.
     pub stopped: Mutex<usize>,
     /// Whose app came, and whose went.
     pub here: Mutex<Vec<(String, bool)>>,
-    /// Whose answer did not arrive.
-    pub lost: Mutex<Vec<String>>,
-}
-
-impl Fake {
-    fn watch(&self, args: &Value, stop: &Stop) -> Reply {
-        let from = *self.revision.lock().unwrap();
-        let until = Instant::now() + Duration::from_secs(args["seconds"].as_u64().unwrap_or(25));
-        *self.watching.lock().unwrap() += 1;
-        let said = loop {
-            let now = *self.revision.lock().unwrap();
-            if now != from {
-                break format!("changed to {now}");
-            }
-            if stop.is_set() {
-                *self.stopped.lock().unwrap() += 1;
-                break "stopped".into();
-            }
-            if Instant::now() > until {
-                break "nothing".into();
-            }
-            thread::sleep(Duration::from_millis(2));
-        };
-        *self.watching.lock().unwrap() -= 1;
-        Reply::text(said)
-    }
 }
 
 impl Host for Fake {
@@ -61,25 +36,20 @@ impl Host for Fake {
         self.here.lock().unwrap().push((agent.id.clone(), there));
     }
 
-    fn lost(&self, agent: &Agent, _: &Stop) {
-        self.lost.lock().unwrap().push(agent.id.clone());
-    }
-
     fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
         self.log
             .lock()
             .unwrap()
             .push((agent.clone(), tool.into(), args.clone()));
-        if tool == "board_watch" {
-            return Ok(self.watch(&args, stop));
-        }
         if !self.busy.lock().unwrap().insert(agent.id.clone()) {
             *self.overlapped.lock().unwrap() = true;
         }
         let until = Instant::now() + Duration::from_millis(args["sleep"].as_u64().unwrap_or(0));
+        *self.sleeping.lock().unwrap() += 1;
         while Instant::now() < until && !stop.is_set() {
             thread::sleep(Duration::from_millis(2));
         }
+        *self.sleeping.lock().unwrap() -= 1;
         if stop.is_set() {
             *self.stopped.lock().unwrap() += 1;
         }
@@ -93,7 +63,7 @@ impl Host for Fake {
             "board_view" => Ok(Reply::json(&json!({"region": [0, 0, 10, 10]}))
                 .picture("image/png", PICTURE.to_vec())
                 .and("also this")),
-            "board_say" if args["text"] == "panic" => panic!("a bug in the board"),
+            "board_focus" if args["view"] == "panic" => panic!("a bug in the board"),
             "board_history" => Err("nothing to do".into()),
             _ => Ok(Reply::text(format!("did {tool}"))),
         }
@@ -208,4 +178,9 @@ pub fn text(reply: &Value) -> &str {
     reply["result"]["content"][0]["text"]
         .as_str()
         .unwrap_or_else(|| panic!("no text in {reply}"))
+}
+
+/// A call that takes until it is stopped.
+pub fn sleeper(id: u64) -> Value {
+    tool(id, "board_read", json!({"sleep": 30_000}))
 }

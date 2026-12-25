@@ -47,7 +47,6 @@ pub(super) struct Menu {
 
 /// What an entry asks for.
 enum Pick {
-    Ask,
     Comment,
     Command(Command),
     Action(Action),
@@ -129,7 +128,7 @@ impl BoardApp {
                 }
             });
         }
-        let (comments, can_ask) = (self.ai(), self.can_ask());
+        let comments = self.ai();
         let locked = self.menu.locked;
         let mut pick = None;
         let mut open = true;
@@ -148,17 +147,8 @@ impl BoardApp {
                 ui.set_min_width(width_for(ui.ctx(), 200.));
                 legible_keys(ui);
                 scrolled(ui, MENU_ROOM, |ui| {
-                    if can_ask {
-                        let about = match any {
-                            true => "Ask AI about this…",
-                            false => "Ask AI here…",
-                        };
-                        if entry(ui, about, "/") {
-                            pick = Some(Pick::Ask);
-                        }
-                    }
                     if comments {
-                        if entry(ui, "Comment…", "") {
+                        if entry(ui, "Comment…", "/") {
                             pick = Some(Pick::Comment);
                         }
                         ui.separator();
@@ -187,8 +177,7 @@ impl BoardApp {
         }
         match pick {
             None => return,
-            Some(Pick::Ask) => self.ask_at(at, self.menu.here),
-            Some(Pick::Comment) => self.comment_here(),
+            Some(Pick::Comment) => self.comment_here(self.menu.here),
             Some(Pick::Command(command)) => self.command(command),
             Some(Pick::Action(action)) => self.act(action),
         }
@@ -196,18 +185,33 @@ impl BoardApp {
         ctx.request_repaint();
     }
 
-    /// Begin a comment where the menu was opened, or from the Edit button on the
-    /// first item that is selected.
-    fn comment_here(&mut self) {
+    /// Begin a comment where the menu was opened, or without a place on the first
+    /// item that is selected.
+    pub(super) fn comment_here(&mut self, here: Option<Pt>) {
         let board = lock(&self.board);
         let first = board.selection.first().and_then(|id| board.get(*id));
-        let (on, at) = match (self.menu.here, first) {
+        let (on, at) = match (here, first) {
             (Some(here), _) => (self.menu.on, here),
             (None, Some(item)) => (Some(item.id), item.center()),
             (None, None) => (None, board.doc.view.center),
         };
         drop(board);
         self.new_comment(on, at);
+    }
+
+    /// Begin a comment at this point of the board, on the item that is there.
+    pub(super) fn comment_at(&mut self, at: Pt) {
+        let on = self.item_at(at).map(|(id, _)| id);
+        self.new_comment(on, at);
+    }
+
+    /// The uppermost item at this point of the board, and whether it is locked.
+    fn item_at(&self, at: Pt) -> Option<(u64, bool)> {
+        let board = lock(&self.board);
+        let near = 5. / self.widget.area().zoom(board.doc.view);
+        let mut items = board.doc.items.iter().rev();
+        let under = items.find(|i| !i.hidden && i.hit(at, near));
+        under.map(|i| (i.id, i.locked))
     }
 
     /// Open the menu where the right click landed, taking the item under it
@@ -217,18 +221,14 @@ impl BoardApp {
         self.menu.show_at(at);
         let world = self.board_point(at);
         self.menu.here = Some(world);
-        let mut board = lock(&self.board);
-        let near = 5. / self.widget.area().zoom(board.doc.view);
-        let mut items = board.doc.items.iter().rev();
-        let under = items.find(|i| !i.hidden && i.hit(world, near));
-        if let Some((id, locked)) = under.map(|i| (i.id, i.locked)) {
+        if let Some((id, locked)) = self.item_at(world) {
             self.menu.on = Some(id);
             self.menu.locked = locked.then_some(id);
+            let mut board = lock(&self.board);
             if !board.selection.contains(&id) {
                 board.select(&[id], false);
             }
         }
-        drop(board);
         self.widget.tools.set_tool(Tool::Select);
     }
 }
@@ -498,7 +498,7 @@ pub(super) mod tests {
         let mut w = Window::with(|items| items[1].locked = true);
         w.select(&[3]);
         w.right_click(ON[0]);
-        assert_eq!(w.entries(), ["Comment…", "Unlock"]);
+        assert_eq!(w.entries(), ["Comment… /", "Unlock"]);
         assert!(w.selection().is_empty());
         w.pick("Unlock");
         assert!(!w.item(2).locked);
@@ -747,15 +747,20 @@ pub(super) mod tests {
         ];
         let turn = ["Rotate T", "Mirror M", "Flip upside down Shift M"];
         let gray = "Grayscale Alt G";
-        let picture = [&["Comment…", "Crop C"][..], &turn, &[gray, "Lock L"], &end];
+        let picture = [
+            &["Comment… /", "Crop C"][..],
+            &turn,
+            &[gray, "Lock L"],
+            &end,
+        ];
         assert_eq!(w.entries(), picture.concat());
         w.right_click(ON[1]);
-        let note = [&["Comment…", "Lock L"][..], &end];
+        let note = [&["Comment… /", "Lock L"][..], &end];
         assert_eq!(w.entries(), note.concat());
         w.select(&[2, 3]);
         w.pick("Edit");
         let both = [
-            &["Comment…", "Tidy into rows Ctrl P", "Arrange"][..],
+            &["Comment… /", "Tidy into rows Ctrl P", "Arrange"][..],
             &turn,
             &[gray, "Lock L", "Group Ctrl G"],
             &end,
@@ -767,7 +772,7 @@ pub(super) mod tests {
         assert_eq!(
             w.entries(),
             [
-                "Comment…",
+                "Comment… /",
                 "Add images… Ctrl O",
                 "Select all Ctrl A",
                 "See everything F"
@@ -833,25 +838,5 @@ pub(super) mod tests {
         w.key(Modifiers::NONE, Key::Enter);
         assert_eq!(w.board(|b| b.doc.revision), before + 1);
         assert!(w.entries().is_empty());
-    }
-
-    #[test]
-    fn only_a_right_click_means_a_place_when_asking_an_ai() {
-        let mut w = Window::new();
-        let agent = refdesk_mcp::Agent {
-            id: "cli".into(),
-            name: "Terminal".into(),
-            folder: None,
-        };
-        drop(w.h.state().company.enter(&agent, false));
-        w.select(&[2]);
-        w.pick("Edit");
-        w.pick("Ask AI about this… /");
-        let here = |w: &Window| w.h.query_by_label_contains("“Here” is the dot.").is_some();
-        assert!(w.h.state().ask.is_open() && !here(&w));
-        w.key(Modifiers::NONE, Key::Escape);
-        w.right_click(ON[0]);
-        w.pick("Ask AI about this… /");
-        assert!(here(&w));
     }
 }

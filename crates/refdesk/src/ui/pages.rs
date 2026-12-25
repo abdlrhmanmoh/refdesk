@@ -149,7 +149,6 @@ impl BoardApp {
             && !self.leaving()
             && !self.widget.busy()
             && !self.widget.editing()
-            && !self.ask.is_open()
             && !self.slideshow.asking()
             && self.navigator.is_none()
             && self.help.is_none()

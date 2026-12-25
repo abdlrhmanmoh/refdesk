@@ -283,7 +283,6 @@ fn an_edit_over_the_live_socket_asks_for_a_repaint() {
     assert!(!repaints("board_focus", json!({"id": 1})), "no change");
     let region = json!({"region": [0, 0, 50, 50]});
     assert!(repaints("board_focus", region), "camera");
-    assert!(repaints("board_say", json!({"text": "done"})), "message");
     assert!(repaints("board_history", json!({"direction": "undo"})));
 }
 
@@ -300,30 +299,24 @@ fn choosing_the_open_board_again_keeps_it_and_its_undo() {
     assert!(lock(&h.state().board).can_undo());
 }
 
-/// Open the box for a message to an AI, one of which has been there.
-pub(super) fn write_to_ai(h: &mut Harness<BoardApp>) {
-    let agent = refdesk_mcp::Agent {
-        id: "cli".into(),
-        name: "Terminal".into(),
-        folder: None,
-    };
-    drop(h.state().company.enter(&agent, false));
+/// Begin a comment where the pointer is.
+pub(super) fn begin_comment(h: &mut Harness<BoardApp>) {
     h.key_press(egui::Key::Slash);
     h.run();
-    assert!(h.ctx.memory(|m| m.has_focus(assistants::field())));
+    assert!(h.ctx.memory(|m| m.has_focus(comments::field())));
 }
 
 #[test]
-fn typing_a_message_does_nothing_to_the_board() {
+fn typing_a_comment_does_nothing_to_the_board() {
     let (mut board, dir) = board();
     board.selection = vec![1];
     let view = board.doc.view;
     let revision = board.doc.revision;
     let mut h = app(board, &dir.path().join("live.sock"));
-    write_to_ai(&mut h);
-    h.get_by_role(Role::MultilineTextInput).type_text("fit");
+    begin_comment(&mut h);
+    h.event(egui::Event::Text("fit".into()));
     h.run();
-    assert_eq!(h.state().ask.text, "fit");
+    assert!(h.query_all_by_value("fit").next().is_some());
     for key in [
         egui::Key::Delete,
         egui::Key::Backspace,
@@ -364,7 +357,7 @@ fn typing_a_message_does_nothing_to_the_board() {
     assert_eq!(lock(&h.state().board).doc.items.len(), 2);
 
     // So does a click on the board, without Enter or Escape.
-    write_to_ai(&mut h);
+    begin_comment(&mut h);
     // The second note, left of and above the board's middle at half zoom.
     let at = pos2(380., 275.);
     h.hover_at(at);
@@ -378,41 +371,11 @@ fn typing_a_message_does_nothing_to_the_board() {
         });
     }
     h.run();
-    assert!(!h.ctx.memory(|m| m.has_focus(assistants::field())));
+    assert!(!h.ctx.memory(|m| m.has_focus(comments::field())));
     assert_eq!(lock(&h.state().board).selection.len(), 1, "an item is hit");
     h.key_press(egui::Key::Delete);
     h.run();
     assert_eq!(lock(&h.state().board).doc.items.len(), 1);
-}
-
-#[test]
-fn enter_and_the_button_send_the_message() {
-    let (board, dir) = board();
-    let socket = dir.path().join("live.sock");
-    let mut h = app(board, &socket);
-    // Waits on a thread of its own, or returns at once with what was kept.
-    let watch = || {
-        let reply = refdesk_mcp::call(&socket, "board_watch", json!({"seconds": 1})).unwrap();
-        serde_json::from_str::<serde_json::Value>(&reply.text[0]).unwrap()
-    };
-    write_to_ai(&mut h);
-    h.get_by_role(Role::MultilineTextInput)
-        .type_text("warmer, please");
-    h.run();
-    h.key_press(egui::Key::Enter);
-    h.run();
-    assert_eq!(h.state().ask.text, "");
-    assert!(h.query_by_label_contains("Your message waits").is_some());
-    assert_eq!(watch()["message"], "warmer, please");
-    h.run();
-    assert!(h.query_by_label_contains("Your message waits").is_none());
-    assert_eq!(watch(), json!({"asked": false}));
-
-    write_to_ai(&mut h);
-    h.get_by_label("Look at what I did").click();
-    h.run();
-    let got = watch();
-    assert_eq!((&got["asked"], &got["message"]), (&json!(true), &json!("")));
 }
 
 #[test]
@@ -453,6 +416,7 @@ fn undo_ai_takes_back_the_ai_s_change_and_ctrl_z_only_the_person_s() {
     let (board, dir) = board();
     let socket = dir.path().join("live.sock");
     let mut h = app(board, &socket);
+    h.set_size(vec2(1280., 760.));
     let count = |h: &Harness<BoardApp>| lock(&h.state().board).doc.items.len();
     let op = json!({"op": "note", "x": 0, "y": 400, "text": "from an AI"});
     refdesk_mcp::call(&socket, "board_edit", json!({"ops": [op]})).unwrap();

@@ -278,7 +278,7 @@ impl Colors {
 /// How large the controls can be, in percent of what the system asks for.
 pub const SIZES: [u32; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
 
-/// Where in the window the conversation with the AIs is.
+/// Where in the window the pane with the comments is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Left,
@@ -299,9 +299,9 @@ impl Side {
     }
 }
 
-/// The pane with that conversation.
+/// The pane with the comments and what the AIs changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Chat {
+pub struct Pane {
     pub side: Side,
     pub open: bool,
     /// In points: at a side, and at the bottom.
@@ -309,12 +309,12 @@ pub struct Chat {
     pub height: u32,
 }
 
-impl Chat {
+impl Pane {
     pub const WIDTH: std::ops::RangeInclusive<u32> = 260..=600;
     pub const HEIGHT: std::ops::RangeInclusive<u32> = 170..=600;
 }
 
-impl Default for Chat {
+impl Default for Pane {
     fn default() -> Self {
         Self {
             side: Side::Right,
@@ -332,7 +332,7 @@ pub struct Look {
     pub colors: Option<&'static Colors>,
     /// One of `SIZES`.
     pub size: u32,
-    pub chat: Chat,
+    pub pane: Pane,
 }
 
 impl Default for Look {
@@ -340,14 +340,14 @@ impl Default for Look {
         Self {
             colors: None,
             size: 100,
-            chat: Chat::default(),
+            pane: Pane::default(),
         }
     }
 }
 
 impl PartialEq for Look {
     fn eq(&self, other: &Self) -> bool {
-        (self.name(), self.size, self.chat) == (other.name(), other.size, other.chat)
+        (self.name(), self.size, self.pane) == (other.name(), other.size, other.pane)
     }
 }
 

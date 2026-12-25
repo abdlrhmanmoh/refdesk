@@ -54,8 +54,8 @@ These are what the code should do. One exception is left: the board named at sta
 appears.
 
 - **The person and the AI are equal partners.** Both work on the same live board, through the same engine operations,
-  limits and undo, and each can see what the other did. The person decides when the AI is called, and an idle AI costs
-  nothing.
+  limits and undo, and each can see what the other did. The person decides when an AI works, by telling it in its own app,
+  and an idle AI costs nothing.
 - **Undo is separate.** Ctrl+Z takes back the person's own last change and never the AI's; an AI can only take back its
   own. What the other has changed since is left alone and reported. "Undo AI" is the person's.
 - **Few words.** Say what a thing does, once. Do not explain what everyone who uses a computer knows, and do not reassure.
@@ -65,10 +65,11 @@ appears.
   window may speak of AI while it is off, and nothing may need one.
 - **Refdesk is a board, not an AI app.** No built-in chat, sign-in, API keys or agent, and nothing that only works with
   one AI client. It speaks standard MCP, so people can use whatever they already use. It is a tool that any harness can
-  work with, and none itself. What it does never depends on the name of an app: an exception needs a proven limit of that
-  app and stands in one place (`CODEX_WAIT` in `refdesk-mcp/src/stdio.rs`).
+  work with, and none itself. People talk with an AI in its own app; on the board they point at things,
+  with comments. What it does never depends on the name of an app: an exception needs a proven limit of that app and
+  stands in one place.
 - **An AI is a connection.** Nothing says that two connections are the same AI, so nothing is passed on from one to the
-  next, and what was said to one never goes to another by itself. The person decides that.
+  next, and what one is told while it works never goes to another by itself. The person decides that.
 - **The document is a shared snapshot.** `Document.items` is an `Arc<Vec<Item>>`. The writer, renderers and MCP workers
   take a clone and never block the window. Compare with `Arc::ptr_eq` before doing per-item work.
 - **The window thread never decodes, encodes, loads a model or touches the disk.** Workers do, with bounded queues and

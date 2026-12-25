@@ -323,7 +323,7 @@ pub fn serve(shared: &Shared, mut stream: TcpStream, port: u16, path: &str) -> i
     let known = session.and_then(|id| sessions.name(id).map(|name| (id, name)));
     let stop = Stop::default();
     let _watcher = Watcher::new(&stream, &stop, |_| {})?;
-    let one = |message: Value, told: bool| -> Option<Value> {
+    let one = |message: Value| -> Option<Value> {
         let name = protocol::name_of(&message)
             .or_else(|| {
                 known
@@ -358,7 +358,7 @@ pub fn serve(shared: &Shared, mut stream: TcpStream, port: u16, path: &str) -> i
                 lock(&sessions.running).push((session.to_owned(), request, stop.clone()));
             }
         }
-        protocol::handle(message, tools::instructions(false), told, |tool, args| {
+        protocol::handle(message, tools::instructions(false), |tool, args| {
             shared.calls.run(&*shared.host, &agent, tool, args, &stop)
         })
     };
@@ -367,11 +367,7 @@ pub fn serve(shared: &Shared, mut stream: TcpStream, port: u16, path: &str) -> i
     // Apps from early 2025 may send several messages at once.
     let message = match message {
         Value::Array(many) => {
-            let all: Vec<Value> = many
-                .into_iter()
-                .take(BATCH)
-                .filter_map(|m| one(m, false))
-                .collect();
+            let all: Vec<Value> = many.into_iter().take(BATCH).filter_map(&one).collect();
             done();
             return if all.is_empty() {
                 answer(&mut stream, 202, None, "")
@@ -406,12 +402,12 @@ pub fn serve(shared: &Shared, mut stream: TcpStream, port: u16, path: &str) -> i
     if let Some(token) = protocol::waits(&message).filter(|_| takes_events) {
         let token = token.clone();
         stop.tell();
-        let sent = telling(&mut stream, &token, &stop, || one(message, true));
+        let sent = telling(&mut stream, &token, &stop, || one(message));
         done();
         return sent;
     }
     let greeting = protocol::name_of(&message);
-    let reply = one(message, false);
+    let reply = one(message);
     done();
     let Some(reply) = reply else {
         return answer(&mut stream, 202, None, "");

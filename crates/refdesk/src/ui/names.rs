@@ -94,12 +94,18 @@ fn the_bars_and_the_board_have_names() {
 }
 
 #[test]
-fn the_box_for_a_message_has_names() {
+fn a_comment_and_the_pane_have_names() {
     let mut w = Window::new();
-    super::tests::write_to_ai(&mut w.h);
-    w.check("message");
-    assert!(w.has(Role::Dialog, "Message to the AI"));
-    assert!(w.has(Role::MultilineTextInput, "Message to the AI"));
+    super::tests::begin_comment(&mut w.h);
+    w.check("a new comment");
+    assert!(w.has(Role::TextInput, "Comment"));
+    w.h.event(Event::Text("Warmer".into()));
+    w.h.run();
+    w.click("Send");
+    w.h.state_mut().toggle_pane();
+    w.h.run();
+    w.check("the pane");
+    assert!(w.has(Role::Button, "Show You: Warmer"));
 }
 
 #[test]

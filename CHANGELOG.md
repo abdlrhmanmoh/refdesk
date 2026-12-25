@@ -2,14 +2,15 @@
 
 Every build that is given to someone has a number of its own. It is under **About Refdesk** in the board menu.
 
-## Not released yet
+## 0.4.8 - 2026-12-25
 
-- The chat with an AI is a pane beside the board, no longer a box over it. **Settings… → AI chat** puts it at the left, the right or the bottom. **J** opens and closes it.
-- Each of your messages says whether it waits, was sent or was read. Pointing at a change marks it on the board.
+- **Comments instead of a chat.** You talk with your AI in its own app, and point at things on the board: pin comments, then tell it “do my comments on the board”. The message box, the chat and working “live” are gone.
+- A **Comment** button in the toolbar, and **/** pins one where the pointer is.
+- **J** shows a pane with all comments and what AIs changed, each with **Undo**. Pointing at a change marks it on the board. **Settings… → Comments** puts the pane at the left, the right or the bottom.
+- A comment stays on the board after an AI answered it, until you mark it as done. Before, the AI closed it and the answer was gone with it. Those that are done are listed in the pane, with **Open again**.
+- An AI that is at work hears of a new comment with its next step.
 - An AI no longer stops to ask before it adds a file from another folder. To be asked as before, tick **Ask me about files outside the board's folder** under **AI assistants**.
-- A comment stays on the board after an AI answered it, until you mark it as done. Before, the AI closed it and the answer was gone with it. Those that are done are listed in the chat, with **Open again**.
-- AIs are told to look after their helpers while they wait for you, and to answer on the board only.
-- “No AI connected” is now “No AI at the board”, with the words to tell one that is connected.
+- Restart or reload your AI app after the update, or it still looks for the old tools.
 
 ## 0.4.7 - 2026-12-25
 

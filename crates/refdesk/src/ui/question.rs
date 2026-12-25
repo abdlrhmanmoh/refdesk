@@ -188,7 +188,7 @@ impl BoardApp {
             return;
         }
         let (text, files) = (go_on(&late), late.question.files.clone());
-        self.company.hear(&allowed(&late), None);
+        self.toast.show(allowed(&late));
         let id = late.agent;
         self.desk.allow(&lock(&self.board), text, files, id.clone());
         // It may have been closed just now, and nobody else is to have this.
@@ -582,16 +582,14 @@ mod tests {
         d.ready("Pi");
         d.click(FILE);
         assert!(!d.shows("wants to add"));
-        assert!(d.shows("Your message waits for Pi."));
-        let said = d.h.state().company.said();
-        assert_eq!(said[0].text, "Allowed Pi to read a.png");
-        assert!(said[0].by.is_none());
+        assert!(d.shows("Allowed Pi to read a.png"));
+        assert!(d.h.state().desk.waits());
         let read = d.call("Pi", "board_read", json!({}), &Stop::default());
         let read = d.end(read).unwrap();
         let read: Value = serde_json::from_str(&read.text[0]).unwrap();
         let shown = platform::shown(&d.picture("a.png"));
         let text = format!("You may read “{shown}” now. Please try again.");
-        assert_eq!(read["message"], text);
+        assert_eq!(read["person_wrote"], text);
         let call = d.add("Pi", &d.picture("a.png"));
         d.end(call).unwrap();
         assert_eq!(d.items(), 4);
@@ -601,7 +599,7 @@ mod tests {
         d.h.state().host.here(&agent, false);
         d.ready("Pi");
         d.click(FOLDER);
-        assert!(!d.shows("wants to add") && !d.shows("waits for"));
+        assert!(!d.shows("wants to add") && !d.h.state().desk.waits());
         let call = d.add("Pi", &d.picture("b.png"));
         d.end(call).unwrap();
         assert_eq!(d.items(), 5);
@@ -642,8 +640,7 @@ mod tests {
         miss(&mut d, "x", "b.png");
         d.ready("x");
         d.click(NO);
-        assert!(!d.shows("wants to add") && !d.shows("waits for"));
-        assert!(d.h.state().company.said().iter().all(|s| s.is_change()));
+        assert!(!d.shows("wants to add") && !d.h.state().desk.waits());
 
         // Switched off, it goes like any other.
         miss(&mut d, "z", "b.png");
