@@ -347,6 +347,7 @@ impl Canvas {
             store: &mut self.store,
             live: &self.live,
             scratch: &mut self.scratch,
+            sharp: self.scene.sharp,
         };
         self.scene.set_items(items, &mut encoder);
         let used = self.scene.sources().collect();
@@ -517,6 +518,7 @@ impl Canvas {
             store: &mut self.store,
             live: &self.live,
             scratch: &mut self.scratch,
+            sharp: self.scene.sharp,
         };
         let moved = frame.moved;
         self.rescan |= self.scene.restore(
@@ -538,6 +540,7 @@ impl Canvas {
             store: &mut self.store,
             live: &self.live,
             scratch: &mut self.scratch,
+            sharp: self.scene.sharp,
         };
         for (&id, item) in frame.moved.into_iter().flatten() {
             // The replacement stands for the item with this id, whatever its own says.

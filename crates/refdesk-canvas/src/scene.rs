@@ -15,6 +15,14 @@ use std::{
 };
 
 const CHUNK: usize = 512;
+/// A chunk with as many points as this takes no more items. A line may have as
+/// many again, and each can become nine instances of 64 bytes, while a buffer
+/// holds at most 256 MB: with more the window would end.
+const POINTS: usize = 100_000;
+/// With more points than this on a board its lines are drawn without rounding
+/// their bends, which would take gigabytes. The largest board.json has fewer, as
+/// Refdesk writes them.
+const ROUNDED: usize = 4_000_000;
 
 /// A picture the caller supplies for one item.
 pub(crate) struct LiveTexture {
@@ -65,6 +73,7 @@ pub(crate) struct Encoder<'a> {
     pub store: &'a mut Store,
     pub live: &'a HashMap<u64, LiveTexture>,
     pub scratch: &'a mut Vec<Pt>,
+    pub sharp: bool,
 }
 
 fn key(of: impl Hash) -> Key {
@@ -143,7 +152,7 @@ impl Encoder<'_> {
         let start = out.len();
         let media = self.source(item);
         let tex = self.tex(item, media);
-        encode(item, tex, self.scratch, out);
+        encode(item, tex, self.sharp, self.scratch, out);
         let len = out.len() - start;
         Entry {
             id: item.id,
@@ -159,15 +168,28 @@ impl Encoder<'_> {
 /// Item ranges, split after ids that hash to a border.
 fn partition(items: &[Item]) -> Vec<Range<usize>> {
     let mut out = vec![];
-    let mut start = 0;
+    let (mut start, mut points) = (0, 0);
     for (n, item) in items.iter().enumerate() {
+        if let Shape::Stroke { points: line, .. } = &item.shape {
+            points += line.len();
+        }
         let mixed = item.id.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56;
-        if mixed == 0 || n + 1 - start == CHUNK || n + 1 == items.len() {
+        let full = n + 1 - start == CHUNK || points >= POINTS;
+        if mixed == 0 || full || n + 1 == items.len() {
             out.push(start..n + 1);
-            start = n + 1;
+            (start, points) = (n + 1, 0);
         }
     }
     out
+}
+
+/// Whether the board has more than [`ROUNDED`] points.
+fn crowded(items: &[Item]) -> bool {
+    let points = items.iter().map(|i| match &i.shape {
+        Shape::Stroke { points, .. } => points.len(),
+        _ => 0,
+    });
+    points.sum::<usize>() > ROUNDED
 }
 
 fn union(entries: &[Entry]) -> Rect {
@@ -203,6 +225,8 @@ pub(crate) struct Scene {
     index: HashMap<u64, (u32, u32)>,
     /// Ids whose instances show a temporary replacement.
     patched: HashSet<u64>,
+    /// There are too many points to round the bends of lines.
+    pub sharp: bool,
     scratch: Vec<Instance>,
 }
 
@@ -225,6 +249,10 @@ impl Scene {
         }
         self.restore(|_| false, encoder);
         let before = std::mem::replace(&mut self.items, items.clone());
+        let sharp = crowded(items);
+        let same_look = sharp == self.sharp;
+        self.sharp = sharp;
+        encoder.sharp = sharp;
         let mut old: HashMap<u64, Chunk> = std::mem::take(&mut self.chunks)
             .into_iter()
             .map(|c| (c.entries[0].id, c))
@@ -240,7 +268,8 @@ impl Scene {
             moved |= !same_ids || self.index.get(&new[0].id) != Some(&(n as u32, 0));
             // Unchanged items keep their bytes; most edits touch one of them.
             let unchanged = |k: usize| {
-                chunk.entries.get(k).is_some_and(|e| e.id == new[k].id)
+                same_look
+                    && chunk.entries.get(k).is_some_and(|e| e.id == new[k].id)
                     && before.get(was + k) == Some(&new[k])
             };
             if !(same_ids && (0..new.len()).all(unchanged)) {
@@ -425,5 +454,35 @@ mod tests {
         };
         let (a, b) = (firsts(&items), firsts(&fewer));
         assert_eq!(a[a.len() - 5..], b[b.len() - 5..]);
+    }
+    /// A buffer that is too large ends the program.
+    #[test]
+    fn long_lines_do_not_share_a_chunk() {
+        // Gentle bends, each of which is drawn as a curve.
+        let bent = |n: usize| [n as f64 * 9., f64::from(n as u32 % 4 / 2) * 4.];
+        let line = |id, count| {
+            let shape = Shape::Stroke {
+                points: (0..count).map(bent).collect(),
+                pressure: vec![],
+            };
+            Item::path(id, shape, "#ffffff", 1.)
+        };
+        let items: Vec<Item> = (1..=30).map(|id| line(id, 100_000)).collect();
+        assert_eq!(partition(&items).len(), 30);
+        let mut out = vec![];
+        let tex = crate::instance::Tex::Pending;
+        encode(&items[0], tex, false, &mut vec![], &mut out);
+        assert!(out.len() > 300_000);
+        // Without its bends where there are very many.
+        out.clear();
+        encode(&items[0], tex, true, &mut vec![], &mut out);
+        assert_eq!(out.len(), 99_999);
+        assert!(!crowded(&items));
+        let many: Vec<Item> = items.iter().chain(&items[..11]).cloned().collect();
+        assert!(crowded(&many));
+        // The most there can be: just not full, and then the longest line.
+        assert!(9 * (POINTS + 100_000) * size_of::<Instance>() / 4 * 5 < 256 << 20);
+        let items: Vec<Item> = (1..=300).map(|id| line(id, 1000)).collect();
+        assert!(partition(&items).len() >= 3);
     }
 }

@@ -1,9 +1,16 @@
 //! Damaged and hostile files: an error or less content, never a panic, a hang
-//! or unbounded memory.
+//! or unbounded memory. More seeds with `REFDESK_FUZZ`, see `hostile_input`.
 
+#[path = "../../refdesk-core/tests/hostile_input/mod.rs"]
+mod hostile_input;
+
+use hostile_input::{Counting, Random, alone, damage};
 use refdesk_pur::{Board, Entry, Image, MAX_ITEMS, Note, is_pur, note_item, read, to_item};
 use rusqlite::{Connection, MAIN_DB};
 use std::{sync::Arc, time::Instant};
+
+#[global_allocator]
+static MEMORY: Counting = Counting;
 
 const V1: &[u8] = include_bytes!("fixtures/v1.pur");
 const V2: &[u8] = include_bytes!("fixtures/v2.pur");
@@ -24,6 +31,7 @@ fn items(board: &Board, pixels: [u32; 2]) {
 
 #[test]
 fn other_files_are_not_boards() {
+    let _alone = alone();
     for bytes in [
         &b""[..],
         b"\0\0\0",
@@ -43,6 +51,7 @@ fn other_files_are_not_boards() {
 
 #[test]
 fn every_truncation_is_survived() {
+    let _alone = alone();
     for (file, step) in [(V1, 1), (MADE1, 1), (V2, 13), (MADE2, 13)] {
         for end in (0..file.len()).step_by(step) {
             if let Ok(board) = read(&file[..end]) {
@@ -56,6 +65,7 @@ fn every_truncation_is_survived() {
 
 #[test]
 fn any_transform_gives_a_valid_item() {
+    let _alone = alone();
     let values = [
         0.,
         -0.,
@@ -126,6 +136,7 @@ fn text_item(at: usize, kids: u32) -> Vec<u8> {
 
 #[test]
 fn version_1_counts_are_bounded() {
+    let _alone = alone();
     let many_references = version1(&vec![0; 8 << 20]);
     let error = read(&many_references).err().unwrap().to_string();
     assert!(error.contains("too many"), "{error}");
@@ -145,6 +156,7 @@ fn version_1_counts_are_bounded() {
 
 #[test]
 fn links_that_look_like_item_headers_are_still_links() {
+    let _alone = alone();
     let mut body = b"\x89PNG\r\n\x1a\n\0\0\0\0IEND\xae\x42\x60\x82".to_vec();
     for link in 0..64u32 {
         body.extend(link.to_be_bytes());
@@ -157,6 +169,7 @@ fn links_that_look_like_item_headers_are_still_links() {
 
 #[test]
 fn many_signatures_are_searched_once() {
+    let _alone = alone();
     // Half a million pictures that are only a signature and an end, which a
     // search starting over for each would take minutes to get through.
     let mut body = Vec::new();
@@ -230,6 +243,7 @@ fn damaged(sql: &str) {
 
 #[test]
 fn odd_values_are_skipped_or_read() {
+    let _alone = alone();
     let board = read(&version2(&format!(
         "{SCHEMA}
         INSERT INTO items (id, parent, transform, sort_order, z, name) VALUES
@@ -248,6 +262,7 @@ fn odd_values_are_skipped_or_read() {
 
 #[test]
 fn a_schema_cannot_run_code() {
+    let _alone = alone();
     // Views and virtual tables standing in for tables are not read.
     damaged(
         "CREATE VIEW items AS WITH RECURSIVE n(id) AS (SELECT 1 UNION ALL SELECT id + 1 FROM n) SELECT * FROM n;",
@@ -272,6 +287,7 @@ fn a_schema_cannot_run_code() {
 
 #[test]
 fn rows_are_bounded() {
+    let _alone = alone();
     let file = version2(&format!(
         "{SCHEMA}
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i <= {MAX_ITEMS})
@@ -281,104 +297,105 @@ fn rows_are_bounded() {
     assert!(error.contains("too many"), "{error}");
 }
 
-/// Xorshift, so that a failure can be repeated.
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 % n.max(1) as u64) as usize
-    }
+/// SQLite is no Rust and has an allocator of its own, which counts by itself.
+fn sqlite_peak(reset: bool) -> usize {
+    // SAFETY: a plain question, and no connection changes how it is counted.
+    let bytes = unsafe { rusqlite::ffi::sqlite3_memory_highwater(reset.into()) };
+    (bytes >> 20) as usize
 }
 
-fn overwrite(file: &mut [u8], random: &mut Random) {
-    let len = file.len();
-    // Half of the changes go to the start of the file, where version 2 keeps
-    // its own header and version 1 its first picture.
-    let at = if random.below(4) == 0 {
-        random.below(200.min(len))
-    } else {
-        random.below(len)
+#[test]
+fn damaged_boards() {
+    let test = alone();
+    let files = [V1, V2, MADE1, MADE2];
+    let damage = |file: &&[u8], random: &mut Random| hostile_input::damage(file, &[], random);
+    sqlite_peak(true);
+    test.survive("PureRef boards", 64, &files, 2000, damage, |_, file| {
+        let Ok(board) = read(file) else {
+            return false;
+        };
+        items(&board, [1 + file[file.len() / 2] as u32 * 90, 48]);
+        true
+    });
+    assert!(sqlite_peak(true) < 16);
+}
+
+/// The database of a version 2 board, as it is before PureRef takes it apart.
+fn database(file: &[u8]) -> Vec<u8> {
+    let word = |at: usize| u32::from_be_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+    let mut at = 4 + word(0) + 4 + 8;
+    for _ in 0..3 {
+        at += 4 + word(at);
+    }
+    let size = file.len() - at;
+    [&file[size..], &file[at..size]].concat()
+}
+
+/// Damage inside the database, behind a header that is right.
+#[test]
+fn damaged_databases() {
+    let test = alone();
+    let files = [V2, MADE2].map(database);
+    assert_eq!(read(&around(&files[0])).unwrap().entries.len(), {
+        read(V2).unwrap().entries.len()
+    });
+    let damage = |file: &Vec<u8>, random: &mut Random| {
+        let mut out = damage(file, &[16, 28, 100], random);
+        // SQLite takes nothing shorter.
+        out.resize(out.len().max(512), 0);
+        around(&out)
     };
-    let value: u64 = [
-        0,
-        1,
-        0x7f,
-        0xff,
-        0xffff,
-        0x7fff_ffff,
-        0xffff_ffff,
-        u64::MAX,
-        len as u64,
-        len as u64 - 1,
-        0x7ff0_0000_0000_0000,
-        0x7fef_ffff_ffff_ffff,
-        random.below(100_000) as u64,
-    ][random.below(13)];
-    match random.below(5) {
-        0 => file[at] ^= 1 << random.below(8),
-        1 => file[at] = random.below(256) as u8,
-        n => {
-            let width = [2, 4, 8][n - 2];
-            let end = (at + width).min(len);
-            file[at..end].copy_from_slice(&value.to_be_bytes()[8 - width..][..end - at]);
-        }
-    }
+    sqlite_peak(true);
+    test.survive("databases", 64, &files, 1500, damage, |_, file| {
+        let board = read(file);
+        board.is_ok_and(|board| {
+            items(&board, [64, 48]);
+            true
+        })
+    });
+    assert!(sqlite_peak(true) < 16);
 }
 
-fn mutate(seed: &[u8], random: &mut Random) -> Vec<u8> {
-    let mut file = seed.to_vec();
-    for _ in 0..1 + random.below(6) {
-        if file.len() < 16 {
-            break;
-        }
-        match random.below(12) {
-            0 => file.truncate(random.below(file.len())),
-            1 => {
-                let at = random.below(file.len());
-                let end = (at + 1 + random.below(64)).min(file.len());
-                file.drain(at..end);
-            }
-            2 => {
-                let from = random.below(file.len());
-                let part = file[from..(from + 1 + random.below(300)).min(file.len())].to_vec();
-                let at = random.below(file.len());
-                file.splice(at..at, part);
-            }
-            _ => overwrite(&mut file, random),
-        }
-    }
-    file
-}
-
-fn fuzz(rounds: usize) {
-    let seeds = [V1, V2, MADE1, MADE2];
-    let mut random = Random(0x9e37_79b9_7f4a_7c15);
-    let (mut opened, mut slowest) = ([0; 4], std::time::Duration::ZERO);
-    for round in 0..rounds {
-        let which = round % seeds.len();
-        let file = mutate(seeds[which], &mut random);
-        let start = Instant::now();
-        if let Ok(board) = read(&file) {
-            items(&board, [1 + random.below(5000) as u32, 48]);
-            opened[which] += 1;
-        }
-        slowest = slowest.max(start.elapsed());
-    }
-    println!("{rounds} inputs, opened {opened:?} of each seed, slowest {slowest:?}");
-    // Enough must get through for the deeper code to have been reached.
-    assert!(opened.iter().all(|&n| n > rounds / 100), "{opened:?}");
-}
-
+/// Picture items that end where the next one begins, while the name of each goes
+/// on to the end of the file. To read them all is to read it once for each.
 #[test]
-fn mutated_boards_are_survived() {
-    fuzz(4_000);
+fn version_1_items_do_not_share_their_bytes() {
+    let test = alone();
+    const LONG: usize = 50;
+    let count = 60_000;
+    let tail = 224 + count * LONG;
+    let mut body = Vec::new();
+    for n in 0..count {
+        let start = 224 + n * LONG;
+        body.extend(((start + LONG) as u64).to_be_bytes());
+        body.extend(34u32.to_be_bytes());
+        body.extend(
+            "GraphicsImageItem"
+                .encode_utf16()
+                .flat_map(u16::to_be_bytes),
+        );
+        body.extend(((tail - start - LONG) as u32).to_be_bytes());
+    }
+    body.extend([0; 400]);
+    let file = version1(&body);
+    let read = test.bounded("shared bytes", 64, || read(&file));
+    assert!(read.is_err());
 }
 
+/// One small picture that is on the board as often as anything can be.
 #[test]
-#[ignore = "long; run with --release -- --ignored"]
-fn many_mutated_boards_are_survived() {
-    fuzz(400_000);
+fn one_picture_used_very_often() {
+    let test = alone();
+    let file = version2(&format!(
+        "{SCHEMA}
+        INSERT INTO images VALUES ('a.png', zeroblob(1000000), 1);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {MAX_ITEMS})
+        INSERT INTO items (id, parent, name) SELECT i, i + 1, 'x' FROM n;
+        INSERT INTO items_images (id, image) SELECT id, 1 FROM items WHERE id % 2 = 0;
+        INSERT INTO items_notes (id, text) SELECT id, 'x' FROM items WHERE id % 2;"
+    ));
+    let board = test
+        .bounded("one picture", 128, || read(&file))
+        .unwrap_or_else(|e| panic!("{e:#}"));
+    assert_eq!(board.entries.len(), MAX_ITEMS);
 }

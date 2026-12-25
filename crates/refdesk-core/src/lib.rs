@@ -9,6 +9,7 @@ pub mod document;
 mod edit;
 mod extra;
 mod files;
+mod json;
 pub mod look;
 pub mod selection;
 
@@ -19,3 +20,4 @@ pub use board::*;
 pub use edit::*;
 pub use extra::Extra;
 pub use files::*;
+pub use json::json_fits;

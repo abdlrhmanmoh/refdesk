@@ -3,6 +3,7 @@
 use super::MEDIA_LIMIT;
 use anyhow::{Context, Result, anyhow, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use refdesk_core::json_fits;
 use serde_json::{Value, json};
 
 /// Reads a file the model refers to, by its relative address.
@@ -53,6 +54,9 @@ fn padding(len: usize) -> usize {
 
 /// Addresses of the other files a `.gltf` document needs.
 pub(crate) fn side_files(gltf: &[u8]) -> Vec<String> {
+    if !json_fits(gltf) {
+        return Vec::new();
+    }
     let Ok(doc) = serde_json::from_slice::<Value>(gltf) else {
         return Vec::new();
     };
@@ -67,6 +71,7 @@ pub(crate) fn side_files(gltf: &[u8]) -> Vec<String> {
 }
 
 pub(super) fn pack(gltf: &[u8], side: &Side) -> Result<Vec<u8>> {
+    ensure!(json_fits(gltf), "This glTF model is too large");
     let mut doc: Value = serde_json::from_slice(gltf).context("This glTF model is damaged")?;
     ensure!(doc.is_object(), "This glTF model is damaged");
     let mut bin = Vec::new();

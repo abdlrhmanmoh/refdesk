@@ -13,6 +13,10 @@ use tiny_skia::{Pixmap, PixmapMut};
 /// Finished bitmaps held at the same moment.
 const BATCH_BUDGET: usize = 256 << 20;
 
+/// No window goes nearer than half of this, but a damaged file can say anything,
+/// and what is larger still cannot be drawn.
+const CLOSEST: f64 = 64.;
+
 #[derive(Clone, Copy)]
 pub struct Scene<'a> {
     /// Back to front. Hidden items are skipped.
@@ -72,6 +76,7 @@ fn compose(items: &[&Item], page: &Page, assets: &dyn Assets, purpose: Purpose) 
         zoom > 0. && zoom.is_finite() && center.into_iter().all(f64::is_finite),
         "invalid view"
     );
+    let zoom = zoom.min(CLOSEST);
     let mut canvas = Pixmap::new(w, h).context("This picture is too large")?;
     if let Some(color) = page.background {
         canvas.fill(draw::background(color));
@@ -83,7 +88,7 @@ fn compose(items: &[&Item], page: &Page, assets: &dyn Assets, purpose: Purpose) 
             f64::from(h) / 2. - center[1] * zoom,
         ],
     };
-    let [left, top, width, height] = page.view.region([w.into(), h.into()]);
+    let [left, top, width, height] = View { center, zoom }.region([w.into(), h.into()]);
     let visible: Vec<&Item> = items
         .iter()
         .copied()

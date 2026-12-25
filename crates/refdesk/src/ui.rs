@@ -46,6 +46,8 @@ mod eyedropper;
 mod files;
 #[cfg(test)]
 mod flows;
+#[cfg(test)]
+mod hostile;
 mod icons;
 mod jobs;
 mod links;
