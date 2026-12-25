@@ -27,7 +27,7 @@ const EVERY: Duration = Duration::from_secs(1);
 const LONGEST: u64 = 256 << 10;
 
 enum Work {
-    Write(PathBuf, Draft),
+    Write(PathBuf, Box<Draft>),
     Remove(PathBuf),
     Read(PathBuf, mpsc::Sender<Option<Draft>>),
 }
@@ -62,7 +62,7 @@ impl Drop for Worker {
 }
 
 fn work(rx: &mpsc::Receiver<Work>, wake: &Wake) {
-    let mut waiting: Option<(PathBuf, Draft)> = None;
+    let mut waiting: Option<(PathBuf, Box<Draft>)> = None;
     let mut earliest = Instant::now();
     loop {
         let next = match &waiting {
@@ -178,7 +178,7 @@ impl Drafts {
             && let Some(file) = &self.file
         {
             let (file, text) = (file.clone(), text.to_owned());
-            self.ask(Work::Write(file, draft));
+            self.ask(Work::Write(file, Box::new(draft)));
             self.kept = Some(text);
         }
     }
@@ -632,10 +632,10 @@ mod tests {
             };
             Work::Write(
                 file.clone(),
-                Draft {
+                Box::new(Draft {
                     note: Item::new(0, shape, [0., 0., 9., 9.], "#ffffff", 1.),
                     before: String::new(),
-                },
+                }),
             )
         };
         let worker = Worker::start(Wake::new(|| ())).unwrap();

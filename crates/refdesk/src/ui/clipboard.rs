@@ -389,10 +389,8 @@ impl BoardApp {
                         self.paste_found(move || look());
                     }
                 }
-                egui::Event::PasteImage(picture) => {
-                    if !self.paste_own(None) {
-                        self.paste_found(move || Found::Picture(Arc::unwrap_or_clone(picture)));
-                    }
+                egui::Event::PasteImage(picture) if !self.paste_own(None) => {
+                    self.paste_found(move || Found::Picture(Arc::unwrap_or_clone(picture)));
                 }
                 _ => {}
             }
