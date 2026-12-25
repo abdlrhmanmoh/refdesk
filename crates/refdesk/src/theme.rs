@@ -278,6 +278,53 @@ impl Colors {
 /// How large the controls can be, in percent of what the system asks for.
 pub const SIZES: [u32; 8] = [80, 90, 100, 110, 125, 150, 175, 200];
 
+/// Where in the window the conversation with the AIs is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Bottom,
+}
+
+impl Side {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Right, Self::Bottom];
+
+    /// As it is shown and kept.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Bottom => "Bottom",
+        }
+    }
+}
+
+/// The pane with that conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chat {
+    pub side: Side,
+    pub open: bool,
+    /// In points: at a side, and at the bottom.
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Chat {
+    pub const WIDTH: std::ops::RangeInclusive<u32> = 260..=600;
+    pub const HEIGHT: std::ops::RangeInclusive<u32> = 170..=600;
+}
+
+impl Default for Chat {
+    fn default() -> Self {
+        Self {
+            side: Side::Right,
+            open: false,
+            width: 340,
+            height: 250,
+        }
+    }
+}
+
 /// How the person wants the window to look.
 #[derive(Clone, Copy)]
 pub struct Look {
@@ -285,6 +332,7 @@ pub struct Look {
     pub colors: Option<&'static Colors>,
     /// One of `SIZES`.
     pub size: u32,
+    pub chat: Chat,
 }
 
 impl Default for Look {
@@ -292,13 +340,14 @@ impl Default for Look {
         Self {
             colors: None,
             size: 100,
+            chat: Chat::default(),
         }
     }
 }
 
 impl PartialEq for Look {
     fn eq(&self, other: &Self) -> bool {
-        (self.name(), self.size) == (other.name(), other.size)
+        (self.name(), self.size, self.chat) == (other.name(), other.size, other.chat)
     }
 }
 

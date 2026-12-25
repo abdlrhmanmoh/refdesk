@@ -137,6 +137,8 @@ pub struct Said {
     pub id: Option<String>,
     pub text: String,
     pub kind: Kind,
+    /// For a message of the person, by which its fate is asked.
+    pub number: Option<u64>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -275,6 +277,7 @@ impl State {
             id: by.map(|agent| agent.id.clone()),
             text: text.into(),
             kind,
+            number: None,
         };
         // Many changes must not push out what was said.
         let all = self.said.iter().enumerate();
@@ -429,8 +432,8 @@ impl Company {
         let text = match ai {
             Some(_) if several => format!("{alike} AIs are {does}"),
             Some(ai) => format!("{} is {does}", who(&ai.called)),
-            None if state.ais.is_empty() => "Connect an AI".into(),
-            None => "No AI connected".into(),
+            // Not "connected": an app is known here only once it has used the board.
+            None => "No AI at the board".into(),
         };
         Summary {
             text,
@@ -540,9 +543,13 @@ impl Company {
         Some(sentence(done))
     }
 
-    /// The person said something.
-    pub fn hear(&self, text: &str) {
-        self.state().keep(None, text, Kind::Words);
+    /// The person said something. It has a number if it is a message to an AI.
+    pub fn hear(&self, text: &str, number: Option<u64>) {
+        let mut state = self.state();
+        state.keep(None, text, Kind::Words);
+        if let Some(said) = state.said.last_mut() {
+            said.number = number;
+        }
     }
 
     /// Everything said and done, in order.
@@ -725,7 +732,7 @@ mod tests {
     #[test]
     fn the_summary_names_who_gets_a_message() {
         let c = Company::default();
-        assert_eq!(c.summary().text, "Connect an AI");
+        assert_eq!(c.summary().text, "No AI at the board");
         let first = c.enter(&agent("One"), true);
         assert_eq!(c.summary().text, "One is listening");
         let second = c.enter(&agent("Two"), true);
@@ -743,7 +750,7 @@ mod tests {
         for ai in &mut c.state().ais {
             ai.last = Instant::now().checked_sub(WORKING * 2).unwrap();
         }
-        assert_eq!(c.summary().text, "No AI connected");
+        assert_eq!(c.summary().text, "No AI at the board");
         assert_eq!(c.settles(), None);
     }
 
@@ -792,14 +799,14 @@ mod tests {
         assert!(!c.here(&agent("Pi"), true));
         assert!(!c.here(&agent("Pi"), false));
         assert!(c.here(&agent("Pi"), false));
-        assert_eq!(c.summary().text, "No AI connected");
+        assert_eq!(c.summary().text, "No AI at the board");
 
         // One that is closed while it thinks is gone at once.
         drop(c.enter(&agent("Pi"), true));
         c.here(&agent("Pi"), true);
         c.works("Pi", THINKING);
         assert!(c.here(&agent("Pi"), false));
-        assert_eq!(c.summary().text, "No AI connected");
+        assert_eq!(c.summary().text, "No AI at the board");
     }
 
     #[test]
@@ -826,7 +833,7 @@ mod tests {
         for n in 0..2 * MESSAGES as u64 {
             c.did(&agent("One"), "added 1 item", Some(n));
         }
-        c.hear("fine");
+        c.hear("fine", None);
         let said = c.said();
         assert_eq!(said.len(), MESSAGES + 2);
         assert_eq!(

@@ -1,9 +1,9 @@
 //! What the person chose for this computer, in `settings.json` in the data
 //! folder. Boards never carry it.
 
-use crate::theme::Look;
+use crate::theme::{Chat, Look, Side};
 use anyhow::{Context, Result};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::{
     fs,
     io::Write,
@@ -35,18 +35,48 @@ pub fn set_ai(home: &Path, on: bool) -> Result<()> {
     write(home, &[("ai", on.into())])
 }
 
+/// Whether the person wants to be asked before an AI has Refdesk read a file outside
+/// the board's folder.
+pub fn asks_files(home: &Path) -> bool {
+    read(home).get("ask_files") == Some(&Value::Bool(true))
+}
+
+pub fn set_asks_files(home: &Path, asks: bool) -> Result<()> {
+    write(home, &[("ask_files", asks.into())])
+}
+
 /// How the window looks.
 pub fn look(home: &Path) -> Look {
     let all = read(home);
     let name = all.get("colors").and_then(Value::as_str);
     let size = all.get("size").and_then(Value::as_u64);
     let look = Look::default().named(name.unwrap_or_default());
-    look.sized(size.unwrap_or_default())
+    Look {
+        chat: chat(all.get("chat").unwrap_or(&Value::Null)),
+        ..look.sized(size.unwrap_or_default())
+    }
+}
+
+fn chat(kept: &Value) -> Chat {
+    let usual = Chat::default();
+    let side = Side::ALL.into_iter().find(|s| kept["side"] == s.name());
+    let points = |name: &str| u32::try_from(kept[name].as_u64()?).ok();
+    let within = |name, range: std::ops::RangeInclusive<u32>, usual| {
+        points(name).filter(|n| range.contains(n)).unwrap_or(usual)
+    };
+    Chat {
+        side: side.unwrap_or(usual.side),
+        open: kept["open"] == true,
+        width: within("width", Chat::WIDTH, usual.width),
+        height: within("height", Chat::HEIGHT, usual.height),
+    }
 }
 
 pub fn set_look(home: &Path, look: Look) -> Result<()> {
     let (colors, size) = (look.name().into(), look.size.into());
-    write(home, &[("colors", colors), ("size", size)])
+    let chat = json!({"side": look.chat.side.name(), "open": look.chat.open,
+        "width": look.chat.width, "height": look.chat.height});
+    write(home, &[("colors", colors), ("size", size), ("chat", chat)])
 }
 
 fn write(home: &Path, settings: &[(&str, Value)]) -> Result<()> {
@@ -93,6 +123,9 @@ mod tests {
         set_ai(&home, false).unwrap();
         assert_eq!(ai(&home), Some(false));
         assert_eq!(read(&home)["gpu"], Value::Bool(false), "kept");
+        assert!(!asks_files(&home));
+        set_asks_files(&home, true).unwrap();
+        assert!(asks_files(&home) && ai(&home) == Some(false));
     }
 
     #[test]
@@ -104,6 +137,17 @@ mod tests {
         let mine = Look::default().named("Rosé Pine").sized(125);
         set_look(home, mine).unwrap();
         assert!(look(home) == mine && ai(home) == Some(true));
+        let chat = Chat {
+            side: Side::Bottom,
+            open: true,
+            width: 400,
+            height: 300,
+        };
+        set_look(home, Look { chat, ..mine }).unwrap();
+        assert_eq!(look(home).chat, chat);
+        let odd = r#"{"chat": {"side": "Top", "open": 1, "width": 9000, "height": -3}}"#;
+        fs::write(home.join("settings.json"), odd).unwrap();
+        assert_eq!(look(home).chat, Chat::default());
         for (text, name, size) in [
             (r#"{"colors": "Nord"}"#, "Nord", 100),
             (r#"{"colors": 3, "size": 150}"#, Look::SYSTEM, 150),

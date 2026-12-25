@@ -188,7 +188,7 @@ impl BoardApp {
             return;
         }
         let (text, files) = (go_on(&late), late.question.files.clone());
-        self.company.hear(&allowed(&late));
+        self.company.hear(&allowed(&late), None);
         let id = late.agent;
         self.desk.allow(&lock(&self.board), text, files, id.clone());
         // It may have been closed just now, and nobody else is to have this.
@@ -278,8 +278,10 @@ mod tests {
                 let picture = image::RgbaImage::new(8, 6);
                 picture.save(pics.path().join(name)).unwrap();
             }
+            let h = app(board, &dir.path().join("live.sock"));
+            h.state().gate.set_asks(true);
             Self {
-                h: app(board, &dir.path().join("live.sock")),
+                h,
                 dir,
                 pics,
                 sent: Vec::new(),

@@ -86,7 +86,8 @@ fn a_choice_is_seen_at_once_kept_and_followed_by_the_other_windows() {
     let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
     assert_eq!(
         kept,
-        json!({"ai": false, "colors": "Catppuccin Latte", "size": 100})
+        json!({"ai": false, "colors": "Catppuccin Latte", "size": 100,
+            "chat": {"side": "Right", "open": false, "width": 340, "height": 250}})
     );
     let (_c, c) = window_of(home.path());
     assert_eq!(colors(&c.ctx).name, "Catppuccin Latte");

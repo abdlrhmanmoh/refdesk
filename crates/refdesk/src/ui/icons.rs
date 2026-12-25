@@ -36,6 +36,7 @@ pub(super) enum Icon {
     Paper,
     /// Below something that opens a menu.
     Open,
+    Close,
 }
 
 impl Icon {
@@ -70,6 +71,7 @@ impl Icon {
             Self::Menu => lucide!("menu"),
             Self::Paper => lucide!("paint-bucket"),
             Self::Open => lucide!("chevron-down"),
+            Self::Close => lucide!("x"),
         }
     }
 
@@ -249,6 +251,19 @@ impl Widget for IconButton {
     }
 }
 
+/// A small cross that takes something away, called `name`.
+pub(super) fn cross(ui: &mut Ui, name: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(22., 22.), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let visuals = ui.style().interact(&response);
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 5., visuals.weak_bg_fill);
+    }
+    let ink = visuals.fg_stroke.color;
+    Icon::Close.paint(ui.painter(), rect.center(), 16., ink);
+    response.on_hover_text(name)
+}
+
 /// The width of an ink to choose.
 pub(super) const SWATCH: f32 = 26.;
 
@@ -272,7 +287,7 @@ pub(super) fn swatch(ui: &mut Ui, color: &str, name: &str, chosen: bool) -> Resp
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 24] = [
+    const ALL: [Icon; 25] = [
         Icon::Tool(Tool::Select),
         Icon::Tool(Tool::Hand),
         Icon::Tool(Tool::Pen),
@@ -297,6 +312,7 @@ mod tests {
         Icon::Help,
         Icon::Menu,
         Icon::Open,
+        Icon::Close,
     ];
 
     #[test]

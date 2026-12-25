@@ -210,7 +210,7 @@ refdesk board_history '{"direction":"undo"}'
 
 - `board_read` returns items back to front with their IDs and bounds, the selection (`selected` is set only when there is exactly one), camera, revision, open comments and saved `views` and `groups`. `limit` defaults to 200, at most 500; 0 gives the summary alone. A freehand line has `point_count` in place of `points`; read it by `ids` for the points. Fields a [newer version](FORMAT.md#damaged-and-newer-boards) wrote are likewise only named, in `newer_fields`, and shown in full by `ids`; no tool can write them. Items of kinds this build does not know are left out of the list and of `total` and counted in `from_newer_refdesk`. With `ids`, `limit` is ignored.
 - `board_view` returns a PNG and the `[x,y,width,height]` region it covers; the CLI writes only the PNG. Pass `id` (one picture), `ids`, `all` or `region`, or nothing for the current view.
-- `board_edit` accepts 1–512 operations: `image`, `video`, `model`, `note`, `stroke`, `arrow`, `rect`, `ellipse`, `transform`, `update`, `crop`, `arrange`, `rotate`, `mirror`, `front`, `back`, `delete`, `group`, `ungroup`, `comment`, `reply`, `done`. A batch is one undo step, except that comments are not part of undo.
+- `board_edit` accepts 1–512 operations: `image`, `video`, `model`, `note`, `stroke`, `arrow`, `rect`, `ellipse`, `transform`, `update`, `crop`, `arrange`, `rotate`, `mirror`, `front`, `back`, `delete`, `group`, `ungroup`, `comment`, `reply`. A batch is one undo step, except that comments are not part of undo.
 - `board_focus` takes at most one of `id`, `view` (exact name), `group` (path, including subgroups) or `region`; with none it fits the board. Only a group is also selected: otherwise the selection is the person's. Alt+Left takes them back to where they were. Avoid moving the camera unless asked.
 - `board_history` undoes or redoes the calling AI's own changes only. See [Undo](#undo).
 - Pass the `revision` from `board_read` to reject stale edits.
@@ -229,7 +229,7 @@ Coordinates grow right and down.
 
 While a message or comment of the person waits, the answers of all other calls have it as `person_wrote`. It stays there until the AI takes it with `board_read` or `board_watch`, because many apps run several calls in a program and drop answers. A message is for the AI that the box names, a new comment for the one that the person talks to, and an answer under a comment for the AI that wrote there last, as long as its app holds the connection that says it is open; anything else is for the first such AI that was told of it this way.
 
-A `board_add_image` or `board_edit` that names a file in the board's own folder (for a packed board, the folder the file is in, with its subfolders) just works, and so does a picture sent as `data` or `svg`. For any other path the window asks the person, once per folder: allow the folder, only these files, or no. The dialog **AI assistants…** in the board menu lists what is allowed and takes it back. This includes `refdesk board_*` from a shell. What they allow is kept in memory until the window closes or opens another board.
+A `board_add_image` or `board_edit` that names a file in the board's own folder (for a packed board, the folder the file is in, with its subfolders) just works, and so does a picture sent as `data` or `svg`. So does any other file on this computer, unless the person wants to be asked: **Ask me about files outside the board's folder** in the dialog **AI assistants…**, kept as `"ask_files": true` in `settings.json`. A file on a Windows share is always asked about. AI apps have rules of their own for what their AI may read; but one that keeps its AI in a sandbox does not know that Refdesk can read for it, and that is what the switch is for. When Refdesk asks, it asks once per folder: allow the folder, only these files, or no. The dialog **AI assistants…** in the board menu lists what is allowed and takes it back. This includes `refdesk board_*` from a shell. What they allow is kept in memory until the window closes or opens another board.
 
 - `..` and links are resolved first, and the question shows where the file really is. The file that was decided on is the one that is opened, also if a link is put in its place meanwhile.
 - The files a `.gltf` model is made of are asked about too, once the model itself may be read.
@@ -251,6 +251,8 @@ When others have changed the board since, an undo or redo restores what is still
 - What is put back lies near the items it was above, not always in the exact order, if a later change went first or stays.
 
 Comments and the board colour are not part of undo.
+
+Only the person closes a comment (**Mark as done**), as a closed one is out of sight. An AI replies and leaves it open; the operation `done` of earlier versions is refused with those words. Closed ones are listed under the open ones in the pane, to be opened again.
 
 ### Waking the AI
 

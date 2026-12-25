@@ -1,10 +1,15 @@
-//! Which files an AI may have Refdesk read. Refdesk opens a file with the
-//! person's rights, while the AI app only ever approved the tool and not the
-//! path, so every path that comes from an AI passes here.
+//! Which files an AI may have Refdesk read. Every path that comes from an AI passes
+//! here.
 //!
-//! Free are the files in the board's own folder. For any other the person is
-//! asked in the window, once per folder; without a window there are only the
-//! folders given with `--allow`. What the person allows lasts as long as the
+//! In the window all files of this computer are free: the AI apps have rules of
+//! their own for what their AI may read, and one that works alone for hours must not
+//! wait for a second yes. An app that keeps its AI from files could be got around this
+//! way, so the person can have Refdesk ask. On a share it always asks, as to look
+//! there is to sign in to whatever server the AI names.
+//!
+//! When it asks, free are the files in the board's own folder. For any other the
+//! person is asked in the window, once per folder; without a window there are only
+//! the folders given with `--allow`. What the person allows lasts as long as the
 //! board is open in the window and is never written down. A question that nobody
 //! answered in time stays, and can still be answered when its AI has gone on.
 //!
@@ -43,6 +48,8 @@ pub struct Allowed {
     /// With all that is below them. Resolved, like all paths here.
     folders: Vec<PathBuf>,
     files: Vec<PathBuf>,
+    /// All that is on this computer.
+    computer: bool,
     /// Whether there is a person who could allow more.
     person: bool,
 }
@@ -59,7 +66,9 @@ impl Allowed {
     }
 
     fn covers(&self, real: &Path) -> bool {
-        self.folders.iter().any(|f| real.starts_with(f)) || self.files.iter().any(|f| f == real)
+        self.computer && !platform::is_remote(real)
+            || self.folders.iter().any(|f| real.starts_with(f))
+            || self.files.iter().any(|f| f == real)
     }
 
     fn may(&self, path: &Path) -> bool {
@@ -194,6 +203,8 @@ impl Waiting {
 }
 
 struct State {
+    /// The person wants to be asked about files outside the board's folder.
+    asks: bool,
     folders: Vec<PathBuf>,
     files: Vec<PathBuf>,
     /// The latest no to each AI and folder.
@@ -218,6 +229,7 @@ impl Gate {
     pub fn new(wake: Arc<Wake>) -> Self {
         Self {
             state: Mutex::new(State {
+                asks: false,
                 folders: Vec::new(),
                 files: Vec::new(),
                 refused: Vec::new(),
@@ -243,8 +255,18 @@ impl Gate {
         Allowed {
             folders,
             files: state.files.clone(),
+            computer: !state.asks,
             person: true,
         }
+    }
+
+    pub fn asks(&self) -> bool {
+        self.state().asks
+    }
+
+    /// Whether to ask about files outside the board's folder from now on.
+    pub fn set_asks(&self, asks: bool) {
+        self.state().asks = asks;
     }
 
     /// Read it with the board locked and give it to [`admit`](Self::admit), so
@@ -447,6 +469,7 @@ impl Gate {
         let now = Allowed {
             folders: folders.clone(),
             files: files.clone(),
+            computer: false,
             person: true,
         };
         for other in waiting.iter_mut().filter(|w| w.outcome.is_none()) {
@@ -557,7 +580,11 @@ mod tests {
             }
             let board = Board::open(root.join("board")).unwrap();
             Self {
-                gate: Gate::new(Wake::new(|| ())),
+                gate: {
+                    let gate = Gate::new(Wake::new(|| ()));
+                    gate.set_asks(true);
+                    gate
+                },
                 storage: board.storage.clone(),
                 root,
                 _dir: dir,
@@ -623,6 +650,36 @@ mod tests {
             let file = file.map_err(|e| format!("{e:#}"))?;
             Ok(std::io::read_to_string(file).unwrap())
         }
+    }
+
+    /// The AI apps have rules of their own for that.
+    #[test]
+    fn files_of_this_computer_are_free_unless_the_person_wants_to_be_asked() {
+        let d = Desk::new();
+        let path = d.root.join("pics/a.png");
+        assert!(d.gate.allowed(&d.storage).open(&path).is_err());
+        d.gate.set_asks(false);
+        let admit = |paths: &[PathBuf]| {
+            let round = d.gate.round();
+            d.gate
+                .admit(&ai("1"), &d.storage, paths, round, &Stop::default())
+        };
+        admit(std::slice::from_ref(&path)).unwrap();
+        assert!(d.gate.question().is_none());
+        d.gate.allowed(&d.storage).open(&path).unwrap();
+        // What is not a path or not a file is still none.
+        assert!(admit(&["a.png".into()]).is_err());
+        let folder = d.gate.allowed(&d.storage).open(&d.root.join("pics"));
+        assert!(folder.is_err());
+        // To look at a share is to sign in to its server.
+        #[cfg(windows)]
+        assert!(
+            !d.gate
+                .allowed(&d.storage)
+                .may(Path::new(r"\\server\share\a.png"))
+        );
+        d.gate.set_asks(true);
+        assert!(d.gate.allowed(&d.storage).open(&path).is_err());
     }
 
     #[test]

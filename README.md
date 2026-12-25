@@ -55,7 +55,7 @@ Off by default. Switched on, an AI app on your computer (Claude, Codex, Cursor, 
 1. In the board menu at the top left: **Settings… → Allow AI assistants**.
 2. **Connect an AI…**, and pick your app.
 
-Press **/** or right-click to write to it. **Undo AI** takes back its last change, and the conversation has an **Undo** for each. Refdesk asks before an AI reads files outside the board's folder. Whatever an AI sees goes to the company that runs it.
+Press **/** or right-click to write to it. **Undo AI** takes back its last change, and the chat (**J**) has an **Undo** for each. An AI can add any picture, PDF or 3D model on your computer; to be asked first, tick **Ask me about files outside the board's folder** under **AI assistants**. Whatever an AI sees goes to the company that runs it.
 
 [Connect an AI by hand](docs/AI.md)
 

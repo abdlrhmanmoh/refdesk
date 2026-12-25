@@ -2,6 +2,15 @@
 
 Every build that is given to someone has a number of its own. It is under **About Refdesk** in the board menu.
 
+## Not released yet
+
+- The chat with an AI is a pane beside the board, no longer a box over it. **Settings… → AI chat** puts it at the left, the right or the bottom. **J** opens and closes it.
+- Each of your messages says whether it waits, was sent or was read. Pointing at a change marks it on the board.
+- An AI no longer stops to ask before it adds a file from another folder. To be asked as before, tick **Ask me about files outside the board's folder** under **AI assistants**.
+- A comment stays on the board after an AI answered it, until you mark it as done. Before, the AI closed it and the answer was gone with it. Those that are done are listed in the chat, with **Open again**.
+- AIs are told to look after their helpers while they wait for you, and to answer on the board only.
+- “No AI connected” is now “No AI at the board”, with the words to tell one that is connected.
+
 ## 0.4.7 - 2026-12-25
 
 - Several AIs at one board: each is named after its app and folder, such as **Pi · website**, and has a color of its own. Choose who gets your message.

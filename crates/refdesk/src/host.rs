@@ -616,6 +616,17 @@ pub struct Mail {
     pub sent: Vec<String>,
 }
 
+/// Where each message of the person is. One that is in none of these was dropped, or
+/// nobody knows.
+#[derive(Debug, Default, PartialEq)]
+pub struct Fates {
+    /// No AI has had it yet.
+    pub waiting: Vec<u64>,
+    /// Handed to an AI that has not shown that it arrived.
+    pub sent: Vec<u64>,
+    pub read: Vec<u64>,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Waiting {
     pub to: Option<String>,
@@ -725,6 +736,8 @@ struct State {
     tickets: u64,
     /// The AI that has just shown that a message of the person arrived.
     took: Option<String>,
+    /// The latest messages that arrived.
+    read: VecDeque<u64>,
     /// Those that were handed something, until each has been asked about, and
     /// whether it had waited for that.
     given: HashMap<String, bool>,
@@ -762,6 +775,7 @@ impl Desk {
             waiting: Vec::new(),
             tickets: 0,
             took: None,
+            read: VecDeque::new(),
             given: HashMap::new(),
         }))
     }
@@ -780,11 +794,30 @@ impl Desk {
     /// The person asks for an AI. An empty text means: look at what I did.
     /// `to` is the AI it is for, if the window knows that its app is open: see
     /// [`Waking::closed`].
-    pub fn ask(&self, board: &Board, text: &str, at: Option<Pt>, to: Option<String>) {
+    /// The number of the message, for its [`Fates`].
+    pub fn ask(&self, board: &Board, text: &str, at: Option<Pt>, to: Option<String>) -> u64 {
         let mut state = lock(&self.0);
         state.notice(board, None);
         let text = text.trim().to_owned();
-        state.say(Said::Text { text, at }, to);
+        state.say(Said::Text { text, at }, to)
+    }
+
+    /// What became of the messages of the person, by their numbers.
+    pub fn fates(&self) -> Fates {
+        let state = lock(&self.0);
+        let texts = |messages: &[Message]| -> Vec<u64> {
+            let texts = messages.iter().filter(|m| m.is_text());
+            texts.map(|m| m.id).collect()
+        };
+        let mut waiting = texts(&state.pending);
+        for waiter in &state.waiting {
+            waiting.extend(texts(&waiter.messages));
+        }
+        Fates {
+            waiting,
+            sent: state.held.iter().flat_map(|h| texts(&h.messages)).collect(),
+            read: state.read.iter().copied().collect(),
+        }
     }
 
     /// Whether so many messages wait that the person cannot write another.
@@ -816,6 +849,12 @@ impl Desk {
         let arrived: Vec<Held> = state.held.extract_if(.., arrived).collect();
         if arrived.iter().any(|h| state.is_open(&h.messages)) {
             state.took = Some(id.to_owned());
+        }
+        let texts = arrived.iter().flat_map(|h| &h.messages);
+        let texts: Vec<u64> = texts.filter(|m| m.is_text()).map(|m| m.id).collect();
+        state.read.extend(texts);
+        while state.read.len() > READ {
+            state.read.pop_front();
         }
         state.clock += 1;
         let began = state.clock;
@@ -1090,7 +1129,7 @@ impl State {
     }
 
     /// Have an AI hear this.
-    fn say(&mut self, said: Said, to: Option<String>) {
+    fn say(&mut self, said: Said, to: Option<String>) -> u64 {
         let id = self.next_id();
         self.pending.push(Message {
             id,
@@ -1099,6 +1138,7 @@ impl State {
             closed: None,
         });
         self.dispatch();
+        id
     }
 
     /// Do this to the messages wherever they are.
@@ -1565,6 +1605,8 @@ fn dispatch(
 
 /// The longest message to the person, in bytes.
 const SAID: usize = 1000;
+/// Of so many messages it is kept that they arrived: as many as a conversation has.
+const READ: usize = 100;
 const TOO_LONG: &str = "what you say must be 1-1000 characters";
 
 fn check_said(text: &str) -> Result<()> {
@@ -2404,12 +2446,9 @@ mod tests {
         // Solved meanwhile, it is not said again.
         let pin = std::cell::Cell::new(0);
         waited(&w, "a", &Stop::default(), || pin.set(comment("Colder")));
-        let done = json!({"ops": [{"op": "done", "comment": pin.get()}]});
-        assert!(
-            w.call("a", "board_edit", done)
-                .get("new_comments")
-                .is_none()
-        );
+        w.person(|b| b.set_done(pin.get(), true).unwrap());
+        let next = w.call("a", "board_edit", note_op(0.));
+        assert!(next.get("new_comments").is_none());
         assert_eq!(w.quiet("a"), json!({"asked": false}));
     }
 
@@ -2961,6 +3000,7 @@ mod tests {
     #[test]
     fn what_a_model_takes_along_has_to_be_allowed_as_well() {
         let w = Window::open();
+        w.host.gate.set_asks(true);
         let elsewhere = tempfile::tempdir().unwrap();
         std::fs::write(elsewhere.path().join("secret"), [0; 12]).unwrap();
         let at = |name: &str| w._dir.path().join(name);
@@ -2992,6 +3032,7 @@ mod tests {
     #[test]
     fn nobody_is_asked_for_what_cannot_work() {
         let w = Window::open();
+        w.host.gate.set_asks(true);
         let elsewhere = tempfile::tempdir().unwrap();
         let agent = Agent {
             id: "a".into(),

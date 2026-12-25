@@ -387,6 +387,7 @@ impl BoardApp {
         let home = data_dir();
         let ai = settings::ai(&home) == Some(true);
         let mut app = Self::build(board, home.join("ipc").join("live.sock"), ai);
+        app.gate.set_asks(settings::asks_files(&home));
         app.look = settings::look(&home);
         app.kept = app.look;
         app.note_boards_in(home);
@@ -1162,7 +1163,9 @@ impl BoardApp {
             || self.help.is_some()
             || self.slideshow.asking()
             || self.asks_pages()
-            || self.ask.is_open() && !self.ask.is_chat()
+            || self.ask.is_open()
+            // Escape has taken the keys from the field already, and is not the board's.
+            || self.ask.typing
             || self.leaving()
             || ctx.text_edit_focused();
         let menu = self.menu.at.is_some() || egui::Popup::is_any_open(ctx);
@@ -1282,6 +1285,7 @@ impl eframe::App for BoardApp {
         if !self.hidden {
             self.status_bar(ui);
         }
+        self.pane(ui);
 
         let typing = keys == KeyOwner::Text;
         if !typing && !self.widget.busy() {

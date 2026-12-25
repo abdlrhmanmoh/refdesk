@@ -166,7 +166,7 @@ fn one_tool_list_serves_old_gtk_and_web_clients() {
         assert!(op.get(field).is_some(), "ops lack {field}");
     }
     let kinds = op["op"]["enum"].as_array().unwrap();
-    assert_eq!(kinds.len(), 20);
+    assert_eq!(kinds.len(), 19);
     for kind in [
         "image",
         "crop",
@@ -174,7 +174,7 @@ fn one_tool_list_serves_old_gtk_and_web_clients() {
         "update",
         "transform",
         "rect",
-        "done",
+        "reply",
     ] {
         assert!(kinds.contains(&json!(kind)), "{kind}");
     }

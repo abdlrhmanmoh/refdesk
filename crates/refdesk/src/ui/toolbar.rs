@@ -801,6 +801,7 @@ impl BoardApp {
                     ui.add_space(8.);
                     let ai = [
                         ("Write to the AI, here", "/"),
+                        ("Open or close the chat with it", "J"),
                         ("Pin a comment", "Right-click"),
                     ];
                     let ai = ai.into_iter().filter(|_| self.ai());
@@ -888,10 +889,29 @@ impl BoardApp {
             });
             choice.response.labelled_by(label.id);
             ui.end_row();
+            if self.ai() {
+                let label = ui.label("AI chat");
+                let side = self.look.chat.side;
+                let choice = egui::ComboBox::from_id_salt("chat")
+                    .selected_text(side.name())
+                    .width(wide)
+                    .truncate();
+                let choice = choice.show_ui(ui, |ui| {
+                    for side in theme::Side::ALL {
+                        let chosen = &mut self.look.chat.side;
+                        if ui.selectable_value(chosen, side, side.name()).clicked() {
+                            // The pane has been drawn already.
+                            ui.ctx().request_repaint();
+                        }
+                    }
+                });
+                choice.response.labelled_by(label.id);
+                ui.end_row();
+            }
         });
         ui.add_space(8.);
         self.ai_switch(ui);
-        ui.weak("AI apps on this computer can then see and edit your board.");
+        ui.weak("AI apps on this computer can then see and edit your board, and add files to it.");
         if self.ai() && ui.button("Connect an AI…").clicked() {
             self.help = Some(Help::Assistants);
         }

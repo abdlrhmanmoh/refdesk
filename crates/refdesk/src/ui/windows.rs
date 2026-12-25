@@ -93,6 +93,7 @@ impl BoardApp {
                             self.look = settings::look(home);
                             self.kept = self.look;
                         }
+                        self.gate.set_asks(settings::asks_files(home));
                         let on = settings::ai(home) == Some(true);
                         self.switch_ai(on);
                         if !on && self.help == Some(Help::Assistants) {

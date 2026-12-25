@@ -357,28 +357,59 @@ impl BoardApp {
     /// The open comments in the dialog about the AIs, each to go to.
     pub(super) fn list_comments(&mut self, ui: &mut Ui) {
         let all = lock(&self.board).doc.comments.clone();
-        let open: Vec<&Comment> = all.iter().filter(|c| !c.done).collect();
-        if open.is_empty() {
-            return;
-        }
-        assistants::title(ui, "Comments");
+        let (done, open): (Vec<&Comment>, Vec<&Comment>) = all.iter().partition(|c| c.done);
         let mut show = None;
-        for comment in open.iter().rev().take(LISTED) {
-            let text = self.brief(comment);
-            ui.horizontal_wrapped(|ui| {
-                let button = ui.small_button("Show");
-                if button.accessible_name(format!("Show {text}")).clicked() {
-                    show = Some(comment.id);
+        self.list_open(ui, &open, &mut show);
+        if !done.is_empty() {
+            let title = format!("{} done", done.len());
+            let list = egui::CollapsingHeader::new(title).id_salt("done_comments");
+            list.show(ui, |ui| {
+                for comment in done.iter().rev().take(LISTED) {
+                    let text = self.brief(comment);
+                    ui.horizontal_wrapped(|ui| {
+                        let button = ui.small_button("Open again");
+                        let button = button.accessible_name(format!("Open again {text}"));
+                        if button.clicked() {
+                            if let Err(e) = lock(&self.board).set_done(comment.id, false) {
+                                self.error = Some(format!("{e:#}"));
+                            }
+                            show = Some(comment.id);
+                        }
+                        ui.label(&text);
+                    });
                 }
-                ui.label(&text);
             });
-        }
-        if open.len() > LISTED {
-            ui.weak(format!("and {} more on the board", open.len() - LISTED));
         }
         if let Some(id) = show {
             self.show_comment(id);
         }
+    }
+
+    fn list_open(&self, ui: &mut Ui, open: &[&Comment], show: &mut Option<u64>) {
+        if open.is_empty() {
+            return;
+        }
+        let title = match open.len() {
+            1 => "1 open comment".into(),
+            n => format!("{n} open comments"),
+        };
+        // The number changes, and it stays as it is.
+        let list = egui::CollapsingHeader::new(title).id_salt("open_comments");
+        list.show(ui, |ui| {
+            for comment in open.iter().rev().take(LISTED) {
+                let text = self.brief(comment);
+                ui.horizontal_wrapped(|ui| {
+                    let button = ui.small_button("Show");
+                    if button.accessible_name(format!("Show {text}")).clicked() {
+                        *show = Some(comment.id);
+                    }
+                    ui.label(&text);
+                });
+            }
+            if open.len() > LISTED {
+                ui.weak(format!("and {} more on the board", open.len() - LISTED));
+            }
+        });
     }
 
     fn show_comment(&mut self, id: u64) {
@@ -556,9 +587,47 @@ mod tests {
         w.comment(json!({"op": "comment", "x": 90000, "y": 0, "text": "Over here"}));
         assert!(!w.shows("Comment, "));
         w.click("A command in a terminal is working");
+        w.click("1 open comment");
         w.click("Show A command in a terminal: Over here");
         assert!(w.shows("Mark as done") && w.h.state().help.is_none());
         assert_eq!(lock(&w.h.state().board).doc.view.center, [90000., 0.]);
+    }
+
+    /// Or nobody would read what it answered.
+    #[test]
+    fn only_the_person_closes_a_comment_and_can_open_it_again() {
+        let mut w = Window::new();
+        w.comment(json!({"op": "comment", "id": 1, "text": "Deeper grip?"}));
+        let id = lock(&w.h.state().board).doc.comments[0].id;
+        lock(&w.h.state().board)
+            .reply(id, "Yes", By::PERSON)
+            .unwrap();
+        let host = w.h.state().host.clone();
+        let agent = Agent {
+            id: "cli".into(),
+            name: "Terminal".into(),
+            folder: None,
+        };
+        let edit = |op: Value| {
+            let ops = json!({"ops": [op]});
+            host.call(&agent, "board_edit", ops, &Stop::default())
+        };
+        let why = edit(json!({"op": "done", "comment": id})).unwrap_err();
+        assert!(why.contains("reply"), "{why}");
+        edit(json!({"op": "reply", "comment": id, "text": "It is deeper now"})).unwrap();
+        w.h.run();
+        w.click(PIN);
+        assert!(w.shows("It is deeper now"));
+        w.click("Close comment");
+
+        lock(&w.h.state().board).set_done(id, true).unwrap();
+        w.h.run();
+        assert!(!w.shows("Comment, "));
+        w.click("A command in a terminal is working");
+        w.click("1 done");
+        w.click("Open again A command in a terminal: Deeper grip?");
+        assert!(w.shows("It is deeper now") && w.shows("Mark as done"));
+        assert!(!lock(&w.h.state().board).doc.comments[0].done);
     }
 
     #[test]

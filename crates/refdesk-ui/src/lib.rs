@@ -133,6 +133,8 @@ pub struct BoardWidget {
     button: egui::PointerButton,
     /// Where the board was drawn last.
     area: Area,
+    /// See [`hold_still`](Self::hold_still).
+    still: bool,
     marks: Vec<Mark>,
     navigation: Navigation,
     /// The note being typed.
@@ -177,6 +179,7 @@ impl BoardWidget {
             id: None,
             solo: None,
             button: egui::PointerButton::Primary,
+            still: false,
             area: Area {
                 rect: egui::Rect::ZERO,
                 scale: 1.,
@@ -575,11 +578,19 @@ impl BoardWidget {
         }
     }
 
+    /// Something beside the board comes, goes or gets another size in this frame, and
+    /// what is on the board stays where it is on the screen. Without this the middle
+    /// of the view stays in the middle, as when the window gets another size.
+    pub fn hold_still(&mut self) {
+        self.still = true;
+    }
+
     /// When the size of the controls changes, the board area does too, by the bars
     /// around it. Every picture stays where it is on the screen.
-    fn stay_put(&self, source: &mut dyn BoardSource, now: Area) {
+    fn stay_put(&mut self, source: &mut dyn BoardSource, now: Area) {
         let before = self.area;
-        if before.scale == now.scale || before.rect == egui::Rect::ZERO {
+        let still = std::mem::take(&mut self.still) || before.scale != now.scale;
+        if !still || before.rect == egui::Rect::ZERO {
             return;
         }
         let middle =

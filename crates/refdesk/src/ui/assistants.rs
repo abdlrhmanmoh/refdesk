@@ -2,8 +2,9 @@
 //! for one, and the dialog to connect one, keep them out or take back what they
 //! may read. What was said is in `chat.rs`.
 
+use super::chat::Pane;
 use super::comments::Comments;
-use super::icons::{Icon, dot, lamp};
+use super::icons::{Icon, cross, dot, lamp};
 use super::toolbar::Help;
 use super::{BoardApp, lock, width_for};
 use crate::company::{Company, Doing, IN, News, Seen, plainly, who, whom};
@@ -16,25 +17,26 @@ use egui::{CollapsingHeader, Color32, FontId, PopupCloseBehavior, Pos2, RichText
 use refdesk_core::Pt;
 use refdesk_engine::platform;
 
-/// The message being written to an AI.
+/// The message being written to an AI, in the box at a spot on the board or in the
+/// pane with the conversation.
 #[derive(Default)]
 pub(super) struct Ask {
     /// Kept while the box is closed.
     pub(super) text: String,
     open: Option<Open>,
-    typing: bool,
+    /// The spot that is meant by "here" in the pane.
+    pub(super) here: Option<Pt>,
+    /// The field gets the keys in the next frame.
+    pub(super) fresh: bool,
+    /// The field had them in the last one.
+    pub(super) typing: bool,
+    pub(super) pane: Pane,
 }
 
 impl Ask {
+    /// The box over the board is open, which has all the keys.
     pub(super) fn is_open(&self) -> bool {
         self.open.is_some()
-    }
-    /// Open with all that was said, beside the work on the board.
-    pub(super) fn is_chat(&self) -> bool {
-        self.open.is_some_and(|open| open.chat)
-    }
-    pub(super) fn close(&mut self) {
-        self.open = None;
     }
 }
 
@@ -43,18 +45,19 @@ struct Open {
     /// The corner of the box, in the window.
     at: Pos2,
     here: Option<Pt>,
-    chat: bool,
     /// Opened in this frame.
     fresh: bool,
 }
 
-enum Done {
+pub(super) enum Done {
     /// To this AI, or whichever comes first.
     Send(Option<String>),
     /// Write to this one from now on.
     Pick(String),
     /// To the dialog about the AIs.
     More,
+    /// The pane.
+    Close,
 }
 
 /// What has an AI wait for the person.
@@ -222,12 +225,12 @@ impl BoardApp {
             false => "AI is at your other window",
         };
         let hint = match self.can_ask() {
-            true => "Chat with the AI",
-            false => "AI assistants",
+            true => platform::keys("Chat with the AI   J"),
+            false => "AI assistants".into(),
         };
         let lamp = dot(ui, ink, summary.doing, text, compact).on_hover_text(hint);
         if lamp.clicked() {
-            self.toggle_chat(lamp.rect);
+            self.toggle_pane();
         }
     }
 
@@ -277,33 +280,26 @@ impl BoardApp {
         self.has_door() && !self.company.ais().is_empty()
     }
 
-    /// Open the box for a message with its corner `at` a point of the window.
-    /// `here` is the spot on the board that is meant.
-    pub(super) fn ask_at(&mut self, at: Pos2, here: Option<Pt>, chat: bool) {
-        if !self.can_ask() {
-            self.help = Some(Help::Assistants);
-            return;
-        }
+    /// Open the box for a message with its corner `at` a point of the window, or go
+    /// on in the pane if that is there. `here` is the spot on the board that is meant.
+    pub(super) fn ask_at(&mut self, at: Pos2, here: Option<Pt>) {
         self.connect.copied = None;
-        self.ask.open = Some(Open {
-            at,
-            here,
-            chat,
-            fresh: true,
-        });
+        if self.has_pane() {
+            self.ask.here = here;
+            self.ask.fresh = true;
+        } else if self.can_ask() {
+            let fresh = true;
+            self.ask.open = Some(Open { at, here, fresh });
+        } else {
+            self.help = Some(Help::Assistants);
+        }
     }
 
     /// The box for a message to the AI, where the person asked for it.
     pub(super) fn ask_box(&mut self, ctx: &egui::Context) {
-        let Some(open) = self.ask.open else {
+        let Some(Open { at, here, fresh }) = self.ask.open else {
             return;
         };
-        let Open {
-            at,
-            here,
-            chat,
-            fresh,
-        } = open;
         let board = self.widget.rect();
         if let Some(here) = here {
             // The view can move under the box.
@@ -316,8 +312,6 @@ impl BoardApp {
             false => board,
         };
         let mut done = None;
-        // In the frame before: on Escape egui lets go of the focus at once.
-        let typing = self.ask.typing;
         // The list of AIs is closed by itself first.
         let picking = egui::Popup::is_any_open(ctx);
         let above = here.is_none();
@@ -335,19 +329,13 @@ impl BoardApp {
                 egui::Frame::popup(ui.style())
                     .inner_margin(10.)
                     .show(ui, |ui| {
-                        let wide = if chat { 340_f32 } else { 300. };
-                        ui.set_width(wide.min(board.width() - 40.));
-                        if chat {
-                            self.chat(ui);
-                        }
-                        done = self.ask_form(ui, here.is_some());
+                        ui.set_width(300_f32.min(board.width() - 40.));
+                        done = self.ask_head(ui, false);
+                        done = self.ask_field(ui, here.is_some()).or(done.take());
                     });
             });
         if fresh {
-            ctx.memory_mut(|m| m.request_focus(field()));
-            // The field takes letters from the frame after its next one, and a
-            // window at rest would draw that only for the first letter.
-            ctx.request_repaint();
+            self.type_here(ctx);
             if let Some(open) = &mut self.ask.open {
                 open.fresh = false;
             }
@@ -357,56 +345,57 @@ impl BoardApp {
                 at.flatten()
                     .is_some_and(|p| !shown.response.rect.contains(p))
             });
-            // The conversation stays beside the work on the board, where Escape
-            // means something else.
             // What was typed is still there the next time.
-            if !picking
-                && (outside && !chat
-                    || (typing || !chat) && ctx.input(|i| i.key_pressed(egui::Key::Escape)))
-            {
+            if !picking && (outside || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
                 self.ask.open = None;
                 ctx.request_repaint();
             }
         }
-        self.ask.typing = ctx.memory(|m| m.has_focus(field()));
         match done {
             Some(Done::Pick(id)) => {
                 self.company.focus(&id);
                 // On with the message.
-                self.ask.open = Some(Open {
-                    fresh: true,
-                    ..open
-                });
+                let fresh = true;
+                self.ask.open = Some(Open { at, here, fresh });
                 ctx.request_repaint();
             }
             Some(Done::Send(to)) => {
-                if let Some(id) = &to {
-                    self.company.focus(id);
-                }
-                self.desk
-                    .ask(&lock(&self.board), &self.ask.text, here, to.clone());
-                self.wrote_to(to);
-                self.company.hear(match self.ask.text.trim() {
-                    "" => LOOK,
-                    text => text,
-                });
-                self.ask.text.clear();
-                // A conversation goes on.
-                self.ask.open = chat.then_some(Open {
-                    fresh: true,
-                    ..open
-                });
-                // What the AI said before that has been read.
-                self.company.put_away();
-                ctx.request_repaint();
+                self.send(ctx, here, to);
+                self.ask.open = None;
             }
             Some(Done::More) => {
                 self.ask.open = None;
                 self.help = Some(Help::Assistants);
                 ctx.request_repaint();
             }
-            None => {}
+            Some(Done::Close) | None => {}
         }
+    }
+
+    /// Give the keys to the field for the message.
+    pub(super) fn type_here(&self, ctx: &egui::Context) {
+        ctx.memory_mut(|m| m.request_focus(field()));
+        // The field takes letters from the frame after its next one, and a
+        // window at rest would draw that only for the first letter.
+        ctx.request_repaint();
+    }
+
+    /// Send what was typed to this AI, or to whichever comes first.
+    pub(super) fn send(&mut self, ctx: &egui::Context, here: Option<Pt>, to: Option<String>) {
+        if let Some(id) = &to {
+            self.company.focus(id);
+        }
+        let text = std::mem::take(&mut self.ask.text);
+        let number = self.desk.ask(&lock(&self.board), &text, here, to.clone());
+        self.wrote_to(to);
+        let text = match text.trim() {
+            "" => LOOK,
+            text => text,
+        };
+        self.company.hear(text, Some(number));
+        // What the AI said before that has been read.
+        self.company.put_away();
+        ctx.request_repaint();
     }
 
     /// Something of the person is for this AI now.
@@ -418,7 +407,9 @@ impl BoardApp {
         }
     }
 
-    fn ask_form(&mut self, ui: &mut Ui, here: bool) -> Option<Done> {
+    /// Whom the message is for and what that AI does. `pane` is for the one that can
+    /// be closed.
+    pub(super) fn ask_head(&mut self, ui: &mut Ui, pane: bool) -> Option<Done> {
         let mut done = None;
         let summary = self.company.summary();
         let doing = summary.doing;
@@ -433,8 +424,9 @@ impl BoardApp {
         ui.horizontal(|ui| {
             lamp(ui, ink, doing);
             ui.scope(|ui| {
-                // A long name leaves the button at the end where it is.
-                ui.set_max_width((ui.available_width() - 32.).max(0.));
+                // A long name leaves the buttons at the end where they are.
+                let end = if pane { 62. } else { 32. };
+                ui.set_max_width((ui.available_width() - end).max(0.));
                 match &open.ais[..] {
                     [_, _, ..] => picked = pick_ai(ui, &to, &open, now),
                     _ => drop(ui.add(egui::Label::new(RichText::new(&to).strong()).wrap())),
@@ -442,6 +434,9 @@ impl BoardApp {
             });
             let end = egui::Layout::right_to_left(egui::Align::Center);
             ui.with_layout(end, |ui| {
+                if pane && cross(ui, "Close the chat").clicked() {
+                    done = Some(Done::Close);
+                }
                 let more = ui.small_button("…").accessible_name("AI assistants");
                 if more.on_hover_text("AI assistants").clicked() {
                     done = Some(Done::More);
@@ -454,18 +449,36 @@ impl BoardApp {
         match doing {
             Doing::Working => drop(ui.weak("Working. It reads this after its next step.")),
             Doing::Here => self.say_live(ui, "Not listening. Tell it in its app:"),
+            Doing::Listening if pane => drop(ui.weak("Listening.")),
+            Doing::Nothing if summary.name.is_none() => {
+                self.say_live(ui, "No AI at the board. If yours is connected, tell it:");
+            }
             Doing::Listening | Doing::Nothing => {}
         }
+        done
+    }
+
+    /// The field for the message and what it means, and the button that sends it.
+    pub(super) fn ask_field(&mut self, ui: &mut Ui, here: bool) -> Option<Done> {
+        let mut done = None;
         // Enter sends, so a new line takes Shift.
         let shift_enter = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
-        let text = egui::TextEdit::multiline(&mut self.ask.text)
-            .id(field())
-            .hint_text("What should it do?")
-            .return_key(shift_enter)
-            .char_limit(1000)
-            .desired_rows(2)
-            .desired_width(f32::INFINITY);
-        let text = ui.add(text).accessible_name("Message to the AI");
+        // It grows with the words, up to so many lines.
+        let lines = 6. * ui.text_style_height(&egui::TextStyle::Body) + 8.;
+        let text = egui::ScrollArea::vertical()
+            .id_salt("message")
+            .max_height(lines)
+            .show(ui, |ui| {
+                let text = egui::TextEdit::multiline(&mut self.ask.text)
+                    .id(field())
+                    .hint_text("What should it do?")
+                    .return_key(shift_enter)
+                    .char_limit(1000)
+                    .desired_rows(2)
+                    .desired_width(f32::INFINITY);
+                ui.add(text).accessible_name("Message to the AI")
+            });
+        let text = text.inner;
         let entered =
             text.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
         let chosen = lock(&self.board).selection.len();
@@ -477,8 +490,18 @@ impl BoardApp {
         let spot = if here { "“Here” is the dot." } else { "" };
         let means = [this, spot].join(" ");
         if !means.trim().is_empty() {
-            ui.weak(means.trim());
+            ui.horizontal(|ui| {
+                ui.scope(|ui| {
+                    ui.set_max_width((ui.available_width() - 28.).max(0.));
+                    ui.add(egui::Label::new(RichText::new(means.trim()).weak()).wrap());
+                });
+                // The box at the spot goes with it.
+                if here && self.ask.here.is_some() && cross(ui, "Forget the dot").clicked() {
+                    self.ask.here = None;
+                }
+            });
         }
+        let to = self.company.summary().to;
         ui.horizontal_wrapped(|ui| {
             // An empty message is a question of its own.
             let send = match self.ask.text.trim() {
@@ -489,7 +512,7 @@ impl BoardApp {
             let send = ui.add_enabled(!full, egui::Button::new(send));
             if send.clicked() || entered && !full {
                 // The one that this box has named.
-                done = Some(Done::Send(summary.to.clone()));
+                done = Some(Done::Send(to));
             }
             ui.weak(match full {
                 true => format!("{MESSAGES} messages wait already."),
@@ -502,7 +525,7 @@ impl BoardApp {
     /// The person's messages that no AI has shown to have, and the latest from one.
     pub(super) fn messages(&mut self, ui: &mut Ui) {
         let mut mail = self.desk.mail();
-        if self.ask.is_chat() {
+        if self.has_pane() {
             // The conversation says so itself, but for what the person has to decide.
             mail.waiting.retain(|w| w.closed.is_some());
             mail.sent.clear();
@@ -548,7 +571,7 @@ impl BoardApp {
                 ui.ctx().request_repaint();
             }
         }
-        let Some((said, before)) = self.company.unread().filter(|_| !self.ask.is_chat()) else {
+        let Some((said, before)) = self.company.unread().filter(|_| !self.has_pane()) else {
             return;
         };
         let mut chat = None;
@@ -561,22 +584,20 @@ impl BoardApp {
                 self.company.put_away();
             }
             if said.id.as_ref().is_some_and(|id| self.company.is_here(id)) {
-                let button = ui.small_button("Reply");
-                if button.clicked() {
-                    chat = Some((button.rect, said.id.clone()));
+                if ui.small_button("Reply").clicked() {
+                    chat = Some(said.id.clone());
                 }
             }
             if before > 0 {
-                let button = ui.small_button(format!("{before} earlier"));
-                if button.clicked() {
-                    chat = Some((button.rect, None));
+                if ui.small_button(format!("{before} earlier")).clicked() {
+                    chat = Some(None);
                 }
             }
             let by = who(said.by.as_deref().unwrap_or_default());
             ui.add(egui::Label::new(format!("{by}: {}", said.text)).wrap());
         });
-        if let Some((button, to)) = chat {
-            self.toggle_chat(button);
+        if let Some(to) = chat {
+            self.open_pane();
             if let Some(id) = to {
                 self.company.focus(&id);
             }
@@ -611,24 +632,36 @@ impl BoardApp {
         chosen.flatten()
     }
 
-    /// `/` opens the box for a message where the pointer is.
+    /// `J` opens and closes the pane with the conversation, and `/` the box for a
+    /// message where the pointer is.
     pub(super) fn ask_key(&mut self, ctx: &egui::Context) {
-        if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Slash)) {
+        let pressed = |key, letter| {
+            let none = egui::Modifiers::NONE;
+            let pressed = ctx.input_mut(|i| i.consume_key(none, key));
+            if pressed {
+                // The letter itself would be typed into the field.
+                ctx.input_mut(|i| {
+                    i.events
+                        .retain(|e| !matches!(e, egui::Event::Text(t) if t == letter));
+                });
+            }
+            pressed
+        };
+        if pressed(egui::Key::J, "j") {
+            self.toggle_pane();
+            ctx.request_repaint();
+        }
+        if !pressed(egui::Key::Slash, "/") {
             return;
         }
-        // The letter itself would be typed into the field.
-        ctx.input_mut(|i| {
-            i.events
-                .retain(|e| !matches!(e, egui::Event::Text(t) if t == "/"));
-        });
         let board = self.widget.rect();
         let pointer = ctx.input(|i| i.pointer.latest_pos());
         match pointer.filter(|p| board.contains(*p)) {
             Some(at) => {
                 let here = self.board_point(at);
-                self.ask_at(at, Some(here), false);
+                self.ask_at(at, Some(here));
             }
-            None => self.ask_at(board.center_bottom() - vec2(150., 0.), None, false),
+            None => self.ask_at(board.center_bottom() - vec2(150., 0.), None),
         }
         ctx.request_repaint();
     }
@@ -653,7 +686,8 @@ impl BoardApp {
         let list = Listed::new(&self.company, now.as_deref(), there);
         let ais = &list.ais;
         if ais.is_empty() && self.has_door() {
-            ui.label("No AI connected.");
+            ui.label("No AI at the board.");
+            self.say_live(ui, "If yours is connected, tell it:");
         }
         list.show(ui, |ui, ai| {
             let ink = ink_of(ai.doing, ai.color, theme::colors(ui.ctx()));
@@ -692,8 +726,24 @@ impl BoardApp {
     }
 
     fn allowed(&mut self, ui: &mut Ui) {
-        title(ui, "Files AIs may read");
-        ui.label("The board's folder.");
+        title(ui, "Files AIs may add");
+        let mut asks = self.gate.asks();
+        let text = "Ask me about files outside the board's folder";
+        if ui.checkbox(&mut asks, text).changed() {
+            self.gate.set_asks(asks);
+            if let Some(home) = &self.files.home
+                && let Err(e) = settings::set_asks_files(home, asks)
+            {
+                self.error = Some(format!("{e:#}"));
+            }
+            if let Some(others) = &self.others {
+                others.tell_later(Wish::Settings);
+            }
+            ui.ctx().request_repaint();
+        }
+        if !asks {
+            ui.weak("They can add any picture, PDF or 3D model on this computer.");
+        }
         let (folders, files) = self.gate.list();
         for path in folders.iter().chain(&files) {
             let name = plainly(&platform::shown(path));
@@ -709,7 +759,6 @@ impl BoardApp {
                 ui.label(RichText::new(&name).monospace());
             });
         }
-        ui.weak("Refdesk asks for anything else.");
     }
 }
 
@@ -887,7 +936,7 @@ mod tests {
     #[test]
     fn a_message_goes_to_the_ai_the_window_names() {
         let mut w = Window::new();
-        assert!(w.shows("Connect an AI"));
+        assert!(w.shows("No AI at the board"));
         let watch = w.send("Codex", "board_watch", json!({"seconds": 20}));
         w.until("listening", |w| w.shows("Codex is listening"));
         // The key opens the box where the pointer is, and is not typed into it.
@@ -1020,7 +1069,11 @@ mod tests {
         w.click("1 earlier");
         assert!(w.shows("Which one?") && w.shows("This one."));
         assert!(!w.shows("Pi: This one."), "in one place only");
+        // Escape only leaves the field.
         w.h.key_press(Key::Escape);
+        w.h.run();
+        assert!(w.shows("This one.") && !w.h.state().ask.typing);
+        w.h.key_press(Key::J);
         w.h.run();
         assert!(!w.shows("This one."), "read");
         // What an AI adds or shows is not selected, and the person can go back.
@@ -1141,7 +1194,8 @@ mod tests {
         w.click(SWITCH);
         assert_eq!(settings::ai(home.path()), Some(true));
         w.click("Connect an AI…");
-        assert!(w.shows("No AI connected") && w.shows("Copy message"));
+        assert!(w.shows("No AI at the board.") && w.shows("Copy message"));
+        assert!(w.shows("If yours is connected, tell it: “work with me live on the board”."));
         w.click("Close");
         refdesk_mcp::call(&socket, "board_read", json!({})).unwrap();
         w.h.run();
@@ -1189,8 +1243,34 @@ mod tests {
     }
 
     #[test]
+    fn an_ai_adds_files_without_waiting_unless_the_person_wants_to_be_asked() {
+        let mut w = Window::new();
+        let home = tempfile::tempdir().unwrap();
+        w.h.state_mut().files.home = Some(home.path().to_owned());
+        let pics = tempfile::tempdir().unwrap();
+        let picture = pics.path().join("a.png");
+        image::RgbaImage::new(8, 6).save(&picture).unwrap();
+        w.call("Codex", "board_add_image", json!({"path": picture}))
+            .unwrap();
+        assert_eq!(lock(&w.h.state().board).doc.items.len(), 4);
+
+        w.h.state_mut().help = Some(Help::Assistants);
+        w.h.run();
+        w.click("Ask me about files outside the board's folder");
+        assert!(settings::asks_files(home.path()));
+        w.click("Close");
+        let add = w.send("Codex", "board_add_image", json!({"path": picture}));
+        w.until("the question", |w| w.h.state().asking.ready);
+        w.h.step();
+        w.click("Allow this folder");
+        w.until("the answer", |_| add.is_finished());
+        add.join().unwrap().unwrap();
+    }
+
+    #[test]
     fn what_was_allowed_is_listed_and_can_be_taken_back() {
         let mut w = Window::new();
+        w.h.state().gate.set_asks(true);
         let pics = tempfile::tempdir().unwrap();
         let picture = pics.path().join("a.png");
         image::RgbaImage::new(8, 6).save(&picture).unwrap();
@@ -1367,6 +1447,7 @@ mod tests {
         w.heard("Claude Code#a");
         assert!(w.shows("Claude Code has your message"));
 
+        w.h.state().gate.set_asks(true);
         let args = json!({"path": w.dir.path().parent().unwrap().join("x.png")});
         let add = w.send("Claude Code#b", "board_add_image", args);
         w.until("the question", |w| {
@@ -1397,7 +1478,7 @@ mod tests {
         w.call("Pi", "board_say", json!({"text": "Which one?"}))
             .unwrap();
         w.click("Reply");
-        assert!(w.h.state().ask.is_chat() && w.shows("Which one?"));
+        assert!(w.h.state().has_pane() && w.shows("Which one?"));
         assert!(w.shows("To Pi") && w.shows("Pi is working"));
         w.send_words("the left one");
         assert_eq!(w.heard("Codex")["message"], Value::Null);

@@ -664,7 +664,15 @@ impl Board {
             }
             Op::Comment { id, x, y, text } => self.pin(id, x, y, &text, by),
             Op::Reply { comment, text } => self.answer(comment, &text, by),
-            Op::Done { comment } => self.finish_comment(comment, true),
+            Op::Done { comment } => {
+                // Closed, it is out of sight, with the answer that nobody has read yet.
+                ensure!(
+                    by.name.is_empty(),
+                    "only the person closes a comment, once they have read the answer: reply to \
+                     it and leave it open"
+                );
+                self.finish_comment(comment, true)
+            }
             Op::Put { mut item } => {
                 for (kind, key) in item.assets() {
                     ensure!(

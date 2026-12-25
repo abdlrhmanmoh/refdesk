@@ -34,6 +34,10 @@ The five downloads are installed, used and removed on clean systems by the Downl
   dropped too, and one more call then has the window say that the AI has it.
 - An AI app that moves a `board_watch` to the background and goes on loses that wait with its next call, as Refdesk cannot
   tell it from one that gave up. A message then waits for a later call.
+- An AI app that is connected shows up in the window only once it has used the board, and it has to be told in its own
+  window to work live. Refdesk cannot wake one that is not waiting. See [ROADMAP.md](ROADMAP.md#working-live-with-an-ai).
+- What an AI is told about waiting while its helpers run, and about answering only on the board, is new and not yet tried
+  with a real one.
 - On Windows, saving to a USB stick with exFAT or FAT needs the board's file closed for a moment, and Refdesk does that
   (`Package::publish`). It is tested with a stand-in, never on such a stick.
 - In a folder shared by several users, only the one whose lock file it is can edit a board.

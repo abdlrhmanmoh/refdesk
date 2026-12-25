@@ -83,7 +83,9 @@ appears.
 - **Files are untrusted.** Every parser has size and count limits and returns an error instead of panicking. PDFs and
   SVGs are drawn in a process of their own with limits on time and memory (`crates/refdesk/src/drawing.rs`), because
   their parsers have neither. The engine gets SVG pictures from there through `assets::draw_svgs_with`.
-- **AI file reads need consent.** The board's own folder and data sent directly in a call are free; any other path is
+- **The AI's app decides which files it may read, and the person can have Refdesk ask too.** An AI that works for hours
+  must not stand still for a second yes. Files on this computer are free in the window; a share always needs a yes, as
+  looking there signs in to its server. With **Ask me about files outside the board's folder** on, any path outside it is
   read only after the person allows that folder (until Refdesk closes) or that file. Headless MCP refuses unless
   started with `--allow FOLDER`. Links are resolved before checking, so an allowed folder cannot lead out of itself.
   `crates/refdesk/src/gate.rs` decides this; every path from an AI goes through it.
