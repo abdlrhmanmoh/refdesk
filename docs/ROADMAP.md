@@ -41,7 +41,7 @@ desktop basics, then new features.
   save by hand, and confirm a version 1 board opens in the GTK editor.
 - [ ] Before publishing, check file dialogs, clipboard, drag-and-drop and MCP
   on clean native X11 and Wayland desktops.
-- [x] Enforce `cargo fmt --check` and `cargo clippy -- -D warnings` in CI.
+- [x] `cargo fmt --check` and `cargo clippy -- -D warnings` before every commit.
 - [ ] Check on-screen frame pacing on real mixed boards at 1080p and 4K on
   Windows and Linux.
 - [ ] On Windows, by hand: draw, save and reopen, and connect an AI. Installing and
@@ -106,12 +106,15 @@ each set as a picture.
 - [ ] Extract a palette from selected pictures and keep saved color swatches.
 - [ ] Onion-skin and tracing controls, and value/edge check overlays for studying
   references.
-- [ ] Export the current view or selection, contact sheets, compressed share
-  archives, and a read-only offline HTML board.
+- [ ] Export the current view, contact sheets, compressed share archives, and a
+  read-only offline HTML board. (A selection can be saved as a picture already.)
 - [ ] Board health tools: relink missing pictures, find and remove duplicate
   originals (storing a repeated picture once), report board size, and collect or
   repair a broken folder.
 - [ ] Import HEIC and AVIF pictures.
+- [ ] Everyday things that PureRef has and Refdesk does not: paste or drop a web address,
+  turn by any angle, drag with **C** held to crop, lock the whole board, own shortcuts.
+- [ ] Pen pressure. The format has it, the pen does not save any.
 - [ ] Board templates or starter layouts, and a clearer welcome and recent-boards
   screen.
 - [ ] File-manager integration: previews or thumbnails, MIME associations and
@@ -124,8 +127,8 @@ each set as a picture.
 - [ ] Publish the first release. The repository or its downloads have to be public
   for that.
 - [ ] Sign the Windows build and the `.rpm`, and make release builds reproducible.
-- [ ] Run the manual macOS CI job (**Actions → CI → Run workflow**), test the
-  application on a Mac, sign the app and distribute a DMG.
+- [ ] Find a Mac to build and test the application on, sign the app and distribute a
+  DMG.
 - [ ] Package Refdesk for Flatpak.
 
 Linux and Windows have automated tests. These don't replace launching the app,

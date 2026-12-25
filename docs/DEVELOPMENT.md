@@ -18,11 +18,11 @@ rustup target add wasm32-unknown-unknown
 cargo xtask wasm                      # crates that must keep compiling for the web, and running in a page
 ```
 
-`cargo xtask ci` runs both xtask checks. The canvas pixel tests render offscreen; without a graphics adapter they print `skipped` and pass. CI installs a software Vulkan driver on Linux for that reason.
+`cargo xtask ci` runs both xtask checks. The canvas pixel tests render offscreen; without a graphics adapter they print `skipped` and pass, so look for that word.
 
 Some tests damage files of every kind that Refdesk opens, in the same way each time. To try more, name how many seeds, or which: `REFDESK_FUZZ=50..100 cargo test --locked --workspace damaged`. A failure says its seed and round. The helper is `crates/refdesk-core/tests/hostile_input`.
 
-CI also runs these, and any warning fails it:
+Before every commit, without any warning:
 
 ```sh
 cargo fmt --check
@@ -50,7 +50,7 @@ If `refdesk.exe` misses a DLL outside UCRT64, add `C:\msys64\ucrt64\bin` to your
 
 ### On macOS
 
-Untested. `cargo build --release --locked` is the expected way; the [manual CI job](../.github/workflows/ci.yml) runs the tests there.
+Untested. `cargo build --release --locked` is the expected way.
 
 ## Install from source on Linux
 
@@ -102,7 +102,7 @@ Under Wine the installer and the window work, but saving over an open board and 
 - **No console window:** Refdesk is one program for the window, the command line and MCP. `crates/refdesk/refdesk.exe.manifest` tells Windows 11 24H2 and newer not to open a console for it; older versions may show one for a moment, though none was seen on Windows 10.
 - **Licence texts** of the Rust crates, the standard library and the fonts are in every download, and the build stops when one is missing. `python3 packaging/licenses.py` checks that without building. A crate that is published without its text needs an entry there.
 
-**Actions → Downloads → Run workflow** builds and tests all of them on GitHub. Nothing is signed yet.
+Nothing is signed yet.
 
 ### Versions
 
@@ -113,17 +113,15 @@ A version is for something a person notices, or for a fix that cannot wait. Smal
 1. Raise `version` in `Cargo.toml` (0.4.1, 0.4.2, ...; the middle number when boards or settings change so that an older Refdesk cannot use them) and say in `CHANGELOG.md` what changed for the person, in their words.
 2. Commit, then run `packaging/release.sh`. It tests, builds all downloads on your computer, tags the version and publishes it on GitHub as a pre-release with those notes.
 
-**GitHub builds nothing by itself.** The repository is private, so its minutes are limited, and Windows counts double. Before a version goes to many people, run `gh workflow run CI` and `gh workflow run Downloads` once: they test on real Windows and on clean Linux systems.
+**GitHub builds nothing.** Everything is built and tested on the owner's computer, which has no limit. The two workflows in `.github/workflows` are left from before, start only by hand and are not part of a release. Windows is tried on a real one, by hand or with `smoke.py`.
 
 **About Refdesk** and `refdesk --version` also show the commit, which tells builds between two versions apart.
 
 ## Other platforms
 
-CI runs the tests on Linux and Windows; macOS is a manual job.
-
 **Always on top** is only in the menu where a window may do that by itself, which is not so on Wayland.
 
- Windows and macOS desktop behavior needs hands-on verification.
+Windows and macOS desktop behavior needs hands-on verification.
 
 ## Projects and imports
 

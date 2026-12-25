@@ -3,7 +3,21 @@
 What is known to be wrong, missing or untested. Plans are in [ROADMAP.md](ROADMAP.md), rules in
 [ARCHITECTURE.md](ARCHITECTURE.md#rules). Take a line out when it is no longer true.
 
-Refdesk was rewritten from GTK to egui and wgpu, and that is `main` since today. The last GTK version is at the tag
+## Now
+
+0.4.8 is on `main` and installed on the owner's computer. It is not tagged or published; 0.4.7 is the last version on
+GitHub, as a private pre-release.
+
+Next, in this order:
+
+1. The owner tries 0.4.8 with a real Pi: about ten comments, then once “do my comments on the board”. Fix what is missed
+   or done twice, then publish it with `packaging/release.sh` when they say so.
+2. One command for desktop smoke tests on this computer.
+3. What is left under [Before the first release](ROADMAP.md#before-the-first-release).
+
+## Where it comes from
+
+Refdesk was rewritten from GTK to egui and wgpu, and that is `main` since 25 December 2026. The last GTK version is at the tag
 `gtk-final`; its feature list and the notes of the port are in `reference/` just before that folder was deleted.
 
 ## Tried by hand
@@ -15,8 +29,8 @@ Refdesk was rewritten from GTK to egui and wgpu, and that is `main` since today.
   dragging a picture out of a browser (tried under Wine with a program made for it, not with a browser).
 - **macOS**: never started.
 
-The five downloads are installed, used and removed on clean systems by the Downloads workflow; see
-[DEVELOPMENT.md](DEVELOPMENT.md#downloads).
+The five downloads of 0.4.8 are built, but not tried on clean systems. How to is in
+[DEVELOPMENT.md](DEVELOPMENT.md#downloads). `cargo xtask wasm` did not run for 0.4.8, as its target was not installed.
 
 ## Before the first release
 
@@ -48,7 +62,7 @@ The five downloads are installed, used and removed on clean systems by the Downl
 
 ## On the web
 
-`apps/refdesk-web` runs in Chromium with WebGL 2 and with WebGPU, both tested in CI on the processor. Not tried: Firefox,
+`apps/refdesk-web` runs in Chromium with WebGL 2 and with WebGPU, both tested on the processor (`apps/refdesk-web/test`). Not tried: Firefox,
 Safari, a phone, a real graphics card. It is not hosted anywhere. An older web version is on the branch `web-app-1.2.0`.
 
 - What is missing or different next to the desktop is listed in [WEB.md](WEB.md).
