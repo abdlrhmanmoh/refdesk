@@ -799,7 +799,7 @@ impl BoardApp {
         });
         if shown.inner || shown.should_close() {
             self.help = None;
-            self.copied = None;
+            self.connect.closed();
             ctx.request_repaint();
         }
     }

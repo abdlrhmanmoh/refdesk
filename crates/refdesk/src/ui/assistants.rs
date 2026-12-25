@@ -12,8 +12,6 @@ use crate::{settings, theme};
 use egui::{Pos2, RichText, Ui, vec2};
 use refdesk_core::Pt;
 use refdesk_engine::platform;
-use serde_json::json;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The message being written to an AI.
@@ -59,45 +57,6 @@ const LOOK: &str = "Look at what I did";
 
 pub(super) fn field() -> egui::Id {
     egui::Id::unique("ask_ai")
-}
-
-/// What the person starts this Refdesk with, for an AI app to start too.
-fn program() -> PathBuf {
-    // Inside an AppImage the program itself is in a folder that goes away.
-    let image = std::env::var_os("APPIMAGE").map(PathBuf::from);
-    image
-        .or_else(|| std::env::current_exe().ok())
-        .unwrap_or_else(|| "refdesk".into())
-}
-
-/// The ways to connect an AI: the name of the button, and what it copies.
-fn ways(program: &Path) -> [(&'static str, String); 4] {
-    let path = platform::shown(program);
-    let entry = json!({"mcpServers": {"refdesk": {"command": path, "args": ["mcp"]}}});
-    [
-        (
-            "Copy message for your AI",
-            format!(
-                "Connect yourself to Refdesk, the reference board app on this computer, so you \
-                 can see and edit my open board.\n\
-                 Add it to your own MCP settings, for all my projects, as a local (stdio) server \
-                 named \"refdesk\". The command is \"{path}\" and its only argument is \"mcp\".\n\
-                 Keep my other servers and settings as they are, and change nothing else on my \
-                 computer.\n\
-                 Then tell me in simple words whether I need to restart or reload you, and what I \
-                 can ask you first."
-            ),
-        ),
-        (
-            "Claude Code command",
-            format!("claude mcp add --transport stdio --scope user refdesk -- \"{path}\" mcp"),
-        ),
-        (
-            "Codex command",
-            format!("codex mcp add refdesk -- \"{path}\" mcp"),
-        ),
-        ("JSON for other apps", format!("{entry:#}")),
-    ]
 }
 
 fn ago(time: Duration) -> String {
@@ -545,35 +504,6 @@ impl BoardApp {
         }
         ui.weak("Refdesk asks for anything else.");
     }
-
-    fn connecting(&mut self, ui: &mut Ui) {
-        title(ui, "Connect an AI");
-        ui.label(
-            "Paste this message into Claude Code, Codex, OpenCode, Pi or another AI app. It sets \
-             itself up.",
-        );
-        let [message, others @ ..] = ways(&program());
-        let mut copy = |ui: &mut Ui, (name, text): (&'static str, String), small: bool| {
-            let button = match small {
-                true => egui::Button::new(name).small(),
-                false => egui::Button::new(name),
-            };
-            if ui.add(button).clicked() {
-                ui.ctx().copy_text(text);
-                self.copied = Some(name);
-            }
-            if self.copied == Some(name) {
-                ui.colored_label(theme::colors(ui.ctx()).good, "Copied");
-            }
-        };
-        ui.horizontal_wrapped(|ui| copy(ui, message, false));
-        ui.horizontal_wrapped(|ui| {
-            ui.weak("Or do it yourself:");
-            for way in others {
-                copy(ui, way, true);
-            }
-        });
-    }
 }
 
 pub(super) fn title(ui: &mut Ui, text: &str) {
@@ -732,7 +662,7 @@ mod tests {
         let mut w = Window::new();
         w.h.key_press(Key::Slash);
         w.h.run();
-        assert!(!w.h.state().ask.is_open() && w.shows("Copy message for your AI"));
+        assert!(!w.h.state().ask.is_open() && w.shows("Copy message"));
     }
 
     #[test]
@@ -869,7 +799,7 @@ mod tests {
         w.click(SWITCH);
         assert_eq!(settings::ai(home.path()), Some(true));
         w.click("Connect an AI…");
-        assert!(w.shows("No AI connected") && w.shows("Copy message for your AI"));
+        assert!(w.shows("No AI connected") && w.shows("Copy message"));
         w.click("Close");
         refdesk_mcp::call(&socket, "board_read", json!({})).unwrap();
         w.h.run();
@@ -958,21 +888,5 @@ mod tests {
         w.h.step();
         w.click("Don\u{2019}t allow");
         w.until("the answer", |_| add.is_finished());
-    }
-
-    #[test]
-    fn what_is_copied_starts_this_refdesk() {
-        let [message, claude, codex, json] = ways(Path::new("/opt/my apps/refdesk")).map(|w| w.1);
-        assert!(message.contains("\"/opt/my apps/refdesk\""), "{message}");
-        assert!(claude.ends_with("refdesk -- \"/opt/my apps/refdesk\" mcp"));
-        assert!(codex.ends_with("refdesk -- \"/opt/my apps/refdesk\" mcp"));
-        let json: Value = serde_json::from_str(&json).unwrap();
-        let entry = &json["mcpServers"]["refdesk"];
-        assert_eq!(entry["command"], "/opt/my apps/refdesk");
-        assert_eq!(entry["args"], json!(["mcp"]));
-        let mut w = Window::new();
-        w.click("Connect an AI");
-        w.click("Copy message for your AI");
-        assert!(w.shows("Copied"));
     }
 }

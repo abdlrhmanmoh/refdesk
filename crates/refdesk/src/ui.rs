@@ -38,6 +38,7 @@ mod assistants;
 mod chat;
 mod clipboard;
 mod comments;
+mod connect;
 #[cfg(test)]
 mod crop_pick;
 #[cfg(windows)]
@@ -76,6 +77,7 @@ use actions::Action;
 use assistants::Ask;
 use clipboard::Clipboard;
 use comments::Comments;
+use connect::Connect;
 use eyedropper::Eyedropper;
 use files::Files;
 use jobs::{
@@ -157,8 +159,7 @@ pub struct BoardApp {
     asking: Asking,
     ask: Ask,
     comments: Comments,
-    /// What was copied last to connect an AI.
-    copied: Option<&'static str>,
+    connect: Connect,
     widget: BoardWidget,
     assets: Arc<dyn Assets>,
     error: Option<String>,
@@ -430,7 +431,7 @@ impl BoardApp {
             asking: Asking::default(),
             ask: Ask::default(),
             comments: Comments::default(),
-            copied: None,
+            connect: Connect::default(),
             widget: BoardWidget::new(),
             assets,
             error,

@@ -48,16 +48,16 @@ Refdesk isn't signed yet, so Windows may warn you: **More info → Run anyway**.
 
 ## AI, if you want it
 
-Off by default. Switched on, an AI app on your computer (Claude Code, Codex, OpenCode, Pi) can look at your board, draw on it and leave comments.
+Off by default. Switched on, an AI app on your computer (Claude, Codex, Cursor, VS Code, LM Studio, OpenCode, Pi…) can look at your board, draw on it and leave comments.
 
 ![A comment by Claude Code on the sketch: “Should the grip wrap around the corner, or stop at the front?”](docs/images/ai.png)
 
 1. In the board menu at the top left: **Settings… → Allow AI assistants**.
-2. **Connect an AI… → Copy message for your AI**, and paste it into the AI app.
+2. **Connect an AI…**, and pick your app.
 
 Press **/** or right-click to write to it. **Undo AI** takes back its last change. Refdesk asks before an AI reads files outside the board's folder. Whatever an AI sees goes to the company that runs it.
 
-Chat apps that can't run commands, such as Claude Desktop, can't set themselves up. [Add Refdesk to them by hand](docs/AI.md).
+[Connect an AI by hand](docs/AI.md)
 
 ## Not yet
 
