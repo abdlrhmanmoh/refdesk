@@ -792,7 +792,11 @@ impl BoardApp {
                 Help::Shortcuts => {
                     ui.heading(name);
                     ui.add_space(8.);
-                    let ai = self.ai().then_some(("Write to the AI, here", "/"));
+                    let ai = [
+                        ("Write to the AI, here", "/"),
+                        ("Pin a comment", "Right-click"),
+                    ];
+                    let ai = ai.into_iter().filter(|_| self.ai());
                     let keys = SHORTCUTS.iter().copied().chain(ai);
                     scrolled(ui, LIST_ROOM, |ui| shortcuts(ui, keys));
                 }

@@ -12,6 +12,8 @@ use std::{
 /// The most AIs and messages remembered.
 const AIS: usize = 32;
 const MESSAGES: usize = 100;
+/// How much of the name that an AI gives itself is shown, in letters.
+const NAME: usize = 28;
 /// How long after a call an AI still counts as working: it thinks in between.
 const WORKING: Duration = Duration::from_secs(15);
 /// The same once it has got a message, until it waits for the next one. It may
@@ -49,7 +51,10 @@ pub enum Doing {
 
 struct Ai {
     id: String,
+    /// The name it gives itself.
     name: String,
+    /// What the window calls it: see [`State::label`].
+    called: String,
     /// Its calls that are not done, by number, and since when it waits in them.
     calls: Vec<(u64, Option<Instant>)>,
     last: Instant,
@@ -91,6 +96,20 @@ impl Ai {
             Doing::Nothing(ago)
         }
     }
+    fn is_gone(&self) -> bool {
+        matches!(self.doing(), Doing::Nothing(_))
+    }
+}
+
+/// An AI, as the window shows it.
+pub struct Seen {
+    pub id: String,
+    /// The name it gives itself, which another can have too.
+    pub name: String,
+    pub called: String,
+    pub doing: Doing,
+    /// Its app is known to be open.
+    pub open: bool,
 }
 
 /// What an AI said to the person, or they to it.
@@ -98,6 +117,8 @@ impl Ai {
 pub struct Said {
     /// The AI, or `None` for the person.
     pub by: Option<String>,
+    /// Which one that is, to answer it.
+    pub id: Option<String>,
     pub text: String,
 }
 
@@ -125,6 +146,8 @@ pub struct Summary {
     /// Else the one that is there.
     pub near: Option<String>,
     pub working: bool,
+    /// The same AI, if its app is known to be open.
+    pub to: Option<String>,
 }
 
 #[derive(Default)]
@@ -139,17 +162,63 @@ struct State {
     off: bool,
     /// Goes up with every call.
     calls: u64,
+    /// The AI that the person writes to, until its app is closed.
+    picked: Option<String>,
+    /// The one they answer, which comes first until that is over.
+    answered: Option<String>,
 }
 
 impl State {
-    fn keep(&mut self, by: Option<String>, text: &str) {
+    fn find(&self, id: &str) -> Option<&Ai> {
+        self.ais.iter().find(|a| a.id == id)
+    }
+
+    /// What to call the AI `id`, which gives itself this name: that name, or with
+    /// a number where another that is here is called so.
+    fn label(&self, id: &str, name: &str) -> String {
+        let mut name = plainly(name);
+        if name.is_empty() {
+            name = "AI".into();
+        }
+        if name.chars().count() > NAME {
+            name = name.chars().take(NAME - 1).collect();
+            name.push('…');
+        }
+        let others = self.ais.iter().filter(|a| a.id != id && !a.is_gone());
+        let taken: Vec<&str> = others.map(|a| &*a.called).collect();
+        let mut called = name.clone();
+        let mut number = 1;
+        while taken.contains(&&*called) {
+            number += 1;
+            called = format!("{name} {number}");
+        }
+        called
+    }
+
+    /// The AI that the person chose to write to.
+    fn chosen(&self) -> Option<&Ai> {
+        let chosen = [&self.answered, &self.picked];
+        let mut chosen = chosen.into_iter().flatten().filter_map(|id| self.find(id));
+        chosen.find(|a| a.links > 0)
+    }
+
+    fn keep(&mut self, by: Option<&Agent>, text: &str) {
         if self.said.len() >= MESSAGES {
             self.said.remove(0);
         }
-        self.said.push(Said {
-            by,
+        let said = Said {
+            by: by.map(|agent| self.called(agent)),
+            id: by.map(|agent| agent.id.clone()),
             text: text.into(),
-        });
+        };
+        self.said.push(said);
+    }
+
+    fn called(&self, agent: &Agent) -> String {
+        match self.find(&agent.id) {
+            Some(ai) if !ai.is_gone() => ai.called.clone(),
+            _ => self.label(&agent.id, &agent.name),
+        }
     }
 }
 
@@ -176,6 +245,7 @@ impl Company {
                 Ai {
                     id: agent.id.clone(),
                     name: String::new(),
+                    called: String::new(),
                     calls: Vec::new(),
                     last: now,
                     busy: false,
@@ -183,6 +253,10 @@ impl Company {
                 }
             }
         };
+        // Kept while it is here, whoever else comes and goes.
+        if ai.called.is_empty() || ai.name != agent.name || ai.is_gone() {
+            ai.called = state.label(&agent.id, &agent.name);
+        }
         ai.name.clone_from(&agent.name);
         ai.last = now;
         ai.busy &= !waits;
@@ -200,43 +274,82 @@ impl Company {
     }
 
     /// The AIs, the latest to call first.
-    pub fn ais(&self) -> Vec<(String, Doing)> {
+    pub fn ais(&self) -> Vec<Seen> {
         let state = self.state();
-        let ais = state.ais.iter().rev();
-        ais.map(|a| (a.name.clone(), a.doing())).collect()
+        let ais = state.ais.iter().rev().map(|a| Seen {
+            id: a.id.clone(),
+            name: a.name.clone(),
+            called: a.called.clone(),
+            doing: a.doing(),
+            open: a.links > 0,
+        });
+        ais.collect()
     }
 
+    /// What the window calls the AI with this id.
     pub fn name(&self, id: &str) -> Option<String> {
-        let state = self.state();
-        let ai = state.ais.iter().find(|a| a.id == id)?;
-        Some(ai.name.clone())
+        self.state().find(id).map(|a| a.called.clone())
     }
 
+    /// The same for one that may only be about to come.
+    pub fn called(&self, agent: &Agent) -> String {
+        self.state().called(agent)
+    }
+
+    /// From now on the person writes to this AI, while its app is open.
+    pub fn pick(&self, id: &str) {
+        let mut state = self.state();
+        state.picked = Some(id.into());
+        state.answered = None;
+    }
+
+    /// They answer this one, whichever they picked, or are done with that. True if
+    /// that is new.
+    pub fn answer(&self, id: Option<String>) -> bool {
+        let mut state = self.state();
+        let new = state.answered != id;
+        state.answered = id;
+        new
+    }
+
+    /// The AI that the person chose to write to, if its app is open.
+    pub fn chosen(&self) -> Option<String> {
+        self.state().chosen().map(|a| a.id.clone())
+    }
+
+    /// Whom a message of the person is for: the AI they chose, else the one that
+    /// started waiting last, else one that works, else one that is there.
     pub fn summary(&self) -> Summary {
         let state = self.state();
-        // A message goes to the one that started waiting last.
+        let chosen = state.chosen();
         let listening = state.ais.iter().filter(|a| a.waits().is_some());
         let count = listening.clone().count();
-        let listener = listening.max_by_key(|a| a.waits());
+        let latest = listening.max_by_key(|a| a.waits());
         let working = state.ais.iter().rev().find(|a| a.doing() == Doing::Working);
-        let mut here = state.ais.iter().rev().filter(|a| a.links > 0);
-        let near = working.or(here.clone().next());
-        let text = match (listener, working) {
-            (Some(ai), _) if count == 1 => format!("{} is listening", who(&ai.name)),
-            (Some(_), _) => format!("{count} AIs are listening"),
-            (None, Some(ai)) => format!("{} is working", who(&ai.name)),
-            _ if state.ais.is_empty() => "Connect an AI".into(),
-            _ => match (here.next(), here.count()) {
-                (None, _) => "No AI connected".into(),
-                (Some(ai), 0) => format!("{} is connected", who(&ai.name)),
-                (_, others) => format!("{} AIs are connected", others + 1),
+        let here = state.ais.iter().rev().filter(|a| a.links > 0);
+        let ai = chosen.or(latest).or(working).or(here.clone().next());
+        let doing = ai.map(Ai::doing);
+        let text = match (ai, doing) {
+            (Some(_), Some(Doing::Listening)) if chosen.is_none() && count > 1 => {
+                format!("{count} AIs are listening")
+            }
+            (Some(ai), Some(Doing::Listening)) => format!("{} is listening", who(&ai.called)),
+            (Some(ai), Some(Doing::Working)) => format!("{} is working", who(&ai.called)),
+            (Some(ai), _) => match here.count() {
+                n @ 2.. if chosen.is_none() => format!("{n} AIs are connected"),
+                _ => format!("{} is connected", who(&ai.called)),
             },
+            _ if state.ais.is_empty() => "Connect an AI".into(),
+            _ => "No AI connected".into(),
         };
+        let name = ai.map(|a| a.called.clone());
+        let listens = doing == Some(Doing::Listening);
         Summary {
             text,
-            listener: listener.map(|a| a.name.clone()),
-            near: near.map(|a| a.name.clone()),
-            working: listener.is_none() && working.is_some(),
+            listener: name.clone().filter(|_| listens),
+            near: name.filter(|_| !listens),
+            working: doing == Some(Doing::Working),
+            to: ai.filter(|a| a.links > 0).map(|a| a.id.clone()),
         }
     }
 
@@ -256,9 +369,16 @@ impl Company {
     /// something new to show for it.
     pub fn here(&self, id: &str, there: bool) -> bool {
         let mut state = self.state();
-        let Some(ai) = state.ais.iter_mut().find(|a| a.id == id) else {
+        let Some(n) = state.ais.iter().position(|a| a.id == id) else {
             return false;
         };
+        // Another may have come by that name while nothing was heard of this one.
+        let gone = there && state.ais[n].is_gone();
+        let called = gone.then(|| state.label(id, &state.ais[n].name));
+        let ai = &mut state.ais[n];
+        if let Some(called) = called {
+            ai.called = called;
+        }
         let before = ai.kind();
         match there {
             true => ai.links += 1,
@@ -269,7 +389,13 @@ impl Company {
             ai.busy = false;
             ai.last = Instant::now().checked_sub(WORKING).unwrap_or(ai.last);
         }
-        before != ai.kind()
+        let (closed, news) = (ai.links == 0, before != ai.kind());
+        if closed {
+            // If it comes back it is chosen like any other.
+            state.picked.take_if(|picked| picked == id);
+            state.answered.take_if(|answered| answered == id);
+        }
+        news
     }
 
     pub fn is_here(&self, id: &str) -> bool {
@@ -279,16 +405,9 @@ impl Company {
 
     /// The AI that a message of the person is for: the one that the box for it
     /// names, if its app is known to be open.
+    #[cfg(test)]
     pub fn addressee(&self) -> Option<String> {
-        let state = self.state();
-        let listening = state.ais.iter().filter(|a| a.waits().is_some());
-        let working = || state.ais.iter().rev().find(|a| a.doing() == Doing::Working);
-        let here = || state.ais.iter().rev().find(|a| a.links > 0);
-        let ai = listening
-            .max_by_key(|a| a.waits())
-            .or_else(working)
-            .or_else(here)?;
-        (ai.links > 0).then(|| ai.id.clone())
+        self.summary().to
     }
 
     /// An AI has got something that the person asked for, or it did not reach it.
@@ -298,9 +417,9 @@ impl Company {
         }
     }
 
-    pub fn say(&self, by: &str, text: &str) {
+    pub fn say(&self, by: &Agent, text: &str) {
         let mut state = self.state();
-        state.keep(Some(by.into()), text);
+        state.keep(Some(by), text);
         state.total += 1;
         state.unread = (state.unread + 1).min(state.said.len());
     }
@@ -347,6 +466,7 @@ impl Company {
         state.off = !on;
         if !on {
             state.ais.clear();
+            (state.picked, state.answered) = (None, None);
         }
     }
 
@@ -551,15 +671,15 @@ mod tests {
     fn messages_stay_until_they_are_put_away() {
         let c = Company::default();
         assert!(c.unread().is_none());
-        c.say("One", "first");
-        c.say("Two", "second");
+        c.say(&agent("One"), "first");
+        c.say(&agent("Two"), "second");
         let (latest, before) = c.unread().unwrap();
         assert_eq!((latest.by.as_deref(), before), (Some("Two"), 1));
         c.put_away();
         assert!(c.unread().is_none());
         assert_eq!(c.said().len(), 2);
         for n in 0..2 * MESSAGES {
-            c.say("One", &n.to_string());
+            c.say(&agent("One"), &n.to_string());
         }
         assert_eq!(c.unread().unwrap().1, MESSAGES - 1);
     }
@@ -585,5 +705,77 @@ mod tests {
             said(&[&a, &b], &[&moved, &c]).unwrap(),
             "added 1 item, changed 1 and deleted 1"
         );
+    }
+
+    #[test]
+    fn those_with_one_name_get_a_number_that_stays() {
+        let c = Company::default();
+        let comes = |id: &str, name: &str| {
+            let agent = Agent {
+                id: id.into(),
+                name: name.into(),
+            };
+            assert_eq!(c.called(&agent), {
+                drop(c.enter(&agent, false));
+                c.name(id).unwrap()
+            });
+            if !c.is_here(id) {
+                c.here(id, true);
+            }
+            c.name(id).unwrap()
+        };
+        assert_eq!(comes("a", "Pi"), "Pi");
+        assert_eq!(comes("b", "Pi"), "Pi 2");
+        assert_eq!(comes("c", "Pi 2"), "Pi 2 2", "it calls itself that");
+        assert_eq!(comes("a", "Pi"), "Pi");
+        c.here("a", false);
+        assert_eq!(comes("b", "Pi"), "Pi 2");
+        // The next one takes the place of the one that has gone, also if that
+        // comes back.
+        assert_eq!(comes("d", "Pi"), "Pi");
+        assert_eq!(comes("a", "Pi"), "Pi 3");
+        assert_eq!(comes("e", ""), "AI");
+        assert_eq!(comes("f", ""), "AI 2");
+    }
+
+    #[test]
+    fn a_strange_name_is_shown_plainly_and_not_at_any_length() {
+        let c = Company::default();
+        let long = "An assistant with quite a long name";
+        for (id, name, called) in [
+            ("a", "Pi\u{202e}xedoC", "Pi\\u{202e}xedoC"),
+            ("b", long, "An assistant with quite a l…"),
+            ("c", long, "An assistant with quite a l… 2"),
+        ] {
+            let agent = Agent {
+                id: id.into(),
+                name: name.into(),
+            };
+            drop(c.enter(&agent, false));
+            assert_eq!(c.name(id).unwrap(), called);
+        }
+    }
+
+    #[test]
+    fn the_person_s_choice_holds_while_that_app_is_open() {
+        let c = Company::default();
+        for id in ["One", "Two", "Three"] {
+            drop(c.enter(&agent(id), false));
+            c.here(id, true);
+        }
+        let to = || c.addressee().unwrap();
+        assert_eq!(to(), "Three");
+        c.pick("One");
+        let waits = c.enter(&agent("Two"), true);
+        assert_eq!((to(), &*c.summary().text), ("One".into(), "One is working"));
+        c.answer(Some("Two".into()));
+        assert_eq!(c.summary().text, "Two is listening");
+        c.answer(None);
+        assert_eq!(to(), "One");
+        c.here("One", false);
+        assert_eq!((to(), c.chosen()), ("Two".into(), None));
+        c.here("One", true);
+        assert_eq!(to(), "Two");
+        drop(waits);
     }
 }

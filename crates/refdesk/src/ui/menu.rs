@@ -34,6 +34,8 @@ pub(super) struct Menu {
     pub(super) at: Option<Pos2>,
     /// The spot on the board that was clicked, if it opened that way.
     here: Option<Pt>,
+    /// The item under that spot.
+    on: Option<u64>,
     /// The locked item it is about, instead of the selection.
     locked: Option<u64>,
     /// Whether anything was selected when it opened.
@@ -46,6 +48,7 @@ pub(super) struct Menu {
 /// What an entry asks for.
 enum Pick {
     Ask,
+    Comment,
     Command(Command),
     Action(Action),
 }
@@ -55,6 +58,7 @@ impl Menu {
     pub(super) fn show_at(&mut self, at: Pos2) {
         self.at = Some(at);
         self.here = None;
+        self.on = None;
         self.locked = None;
         self.any = None;
         self.turn = !self.turn;
@@ -125,7 +129,7 @@ impl BoardApp {
                 }
             });
         }
-        let can_ask = self.can_ask();
+        let (comments, can_ask) = (self.ai(), self.can_ask());
         let locked = self.menu.locked;
         let mut pick = None;
         let mut open = true;
@@ -151,6 +155,11 @@ impl BoardApp {
                         };
                         if entry(ui, about, "/") {
                             pick = Some(Pick::Ask);
+                        }
+                    }
+                    if comments {
+                        if entry(ui, "Comment…", "") {
+                            pick = Some(Pick::Comment);
                         }
                         ui.separator();
                     }
@@ -179,11 +188,26 @@ impl BoardApp {
         match pick {
             None => return,
             Some(Pick::Ask) => self.ask_at(at, self.menu.here, false),
+            Some(Pick::Comment) => self.comment_here(),
             Some(Pick::Command(command)) => self.command(command),
             Some(Pick::Action(action)) => self.act(action),
         }
         // The board has been drawn already.
         ctx.request_repaint();
+    }
+
+    /// Begin a comment where the menu was opened, or from the Edit button on the
+    /// first item that is selected.
+    fn comment_here(&mut self) {
+        let board = lock(&self.board);
+        let first = board.selection.first().and_then(|id| board.get(*id));
+        let (on, at) = match (self.menu.here, first) {
+            (Some(here), _) => (self.menu.on, here),
+            (None, Some(item)) => (Some(item.id), item.center()),
+            (None, None) => (None, board.doc.view.center),
+        };
+        drop(board);
+        self.new_comment(on, at);
     }
 
     /// Open the menu where the right click landed, taking the item under it
@@ -198,6 +222,7 @@ impl BoardApp {
         let mut items = board.doc.items.iter().rev();
         let under = items.find(|i| !i.hidden && i.hit(world, near));
         if let Some((id, locked)) = under.map(|i| (i.id, i.locked)) {
+            self.menu.on = Some(id);
             self.menu.locked = locked.then_some(id);
             if !board.selection.contains(&id) {
                 board.select(&[id], false);
@@ -473,7 +498,7 @@ pub(super) mod tests {
         let mut w = Window::with(|items| items[1].locked = true);
         w.select(&[3]);
         w.right_click(ON[0]);
-        assert_eq!(w.entries(), ["Unlock"]);
+        assert_eq!(w.entries(), ["Comment…", "Unlock"]);
         assert!(w.selection().is_empty());
         w.pick("Unlock");
         assert!(!w.item(2).locked);
@@ -722,15 +747,15 @@ pub(super) mod tests {
         ];
         let turn = ["Rotate T", "Mirror M", "Flip upside down Shift M"];
         let gray = "Grayscale Alt G";
-        let picture = [&["Crop C"][..], &turn, &[gray, "Lock L"], &end];
+        let picture = [&["Comment…", "Crop C"][..], &turn, &[gray, "Lock L"], &end];
         assert_eq!(w.entries(), picture.concat());
         w.right_click(ON[1]);
-        let note = [&["Lock L"][..], &end];
+        let note = [&["Comment…", "Lock L"][..], &end];
         assert_eq!(w.entries(), note.concat());
         w.select(&[2, 3]);
         w.pick("Edit");
         let both = [
-            &["Tidy into rows Ctrl P", "Arrange"][..],
+            &["Comment…", "Tidy into rows Ctrl P", "Arrange"][..],
             &turn,
             &[gray, "Lock L", "Group Ctrl G"],
             &end,
@@ -742,6 +767,7 @@ pub(super) mod tests {
         assert_eq!(
             w.entries(),
             [
+                "Comment…",
                 "Add images… Ctrl O",
                 "Select all Ctrl A",
                 "See everything F"
@@ -798,8 +824,9 @@ pub(super) mod tests {
         w.h.get_by_label("Edit").focus();
         w.h.run();
         w.key(Modifiers::NONE, Key::Enter);
-        w.key(Modifiers::NONE, Key::ArrowDown);
-        w.key(Modifiers::NONE, Key::ArrowDown);
+        for _ in 0..3 {
+            w.key(Modifiers::NONE, Key::ArrowDown);
+        }
         w.key(Modifiers::NONE, Key::ArrowRight);
         w.key(Modifiers::NONE, Key::ArrowDown);
         let before = w.board(|b| b.doc.revision);

@@ -214,7 +214,12 @@ impl Host for Waking {
             // afterwards the round is over.
             ensure!(!self.host.company.is_off(), AI_OFF);
             drop(board);
-            self.gate.admit(agent, &storage, &paths, round, stop)
+            // The question names it as the rest of the window does.
+            let agent = Agent {
+                id: agent.id.clone(),
+                name: self.host.company.called(agent),
+            };
+            self.gate.admit(&agent, &storage, &paths, round, stop)
         };
         ask().map_err(|e| match self.host.company.is_off() {
             true => AI_OFF.into(),
@@ -338,7 +343,7 @@ impl Files {
         self,
         board: &mut Board,
         company: &Company,
-        agent: &str,
+        agent: &Agent,
         args: &Value,
     ) -> Result<Reply> {
         let done = if same_storage(&board.storage, &self.storage) {
@@ -395,7 +400,7 @@ impl Waking {
         from: View,
         selection: Vec<u64>,
     ) {
-        let by = || agent.name.clone();
+        let by = || self.host.company.called(agent);
         if !Arc::ptr_eq(items, &board.doc.items)
             && let Some(what) = company::difference(items, &board.doc.items)
         {
@@ -690,14 +695,19 @@ impl Desk {
     /// Account for what the person did in the window. A new comment of theirs
     /// wakes a waiting AI. Cheap when nothing changed.
     pub fn notice(&self, board: &Board) {
-        lock(&self.0).notice(board);
+        lock(&self.0).notice(board, None);
+    }
+
+    /// The same right after a comment of theirs, which is for the AI `to`.
+    pub fn commented(&self, board: &Board, to: Option<String>) {
+        lock(&self.0).notice(board, to);
     }
 
     /// The person asks for an AI. An empty text means: look at what I did.
     /// `to` is the AI it is for, if the window knows that its app is open.
     pub fn ask(&self, board: &Board, text: &str, at: Option<Pt>, to: Option<String>) {
         let mut state = lock(&self.0);
-        state.notice(board);
+        state.notice(board, None);
         let id = state.next_id();
         let text = text.trim().to_owned();
         state.pending.push(Message {
@@ -869,7 +879,7 @@ impl Desk {
         let ticket = {
             let board = lock(board);
             let mut state = lock(&self.0);
-            state.notice(&board);
+            state.notice(&board, None);
             if stop.is_set() || paused() {
                 return stopped();
             }
@@ -915,7 +925,7 @@ impl Desk {
 }
 
 impl State {
-    fn notice(&mut self, board: &Board) {
+    fn notice(&mut self, board: &Board, to: Option<String>) {
         if board.root != self.root {
             self.root = board.root.clone();
             self.items = board.doc.items.clone();
@@ -942,7 +952,7 @@ impl State {
                     self.pending.push(Message {
                         id,
                         said: Said::Comment(comment, n),
-                        to: None,
+                        to: to.clone(),
                     });
                 }
             }
@@ -1278,7 +1288,7 @@ fn run(
     files: Option<Files>,
 ) -> Result<Reply> {
     let done = board.as_ai(&agent.id, |board| match files {
-        Some(files) => files.apply(board, company, &agent.name, args),
+        Some(files) => files.apply(board, company, agent, args),
         None => dispatch(board, company, agent, tool, args),
     });
     done.map_err(|e| match e.chain().any(|e| e.is::<Unknown>()) {
@@ -1294,7 +1304,6 @@ fn dispatch(
     tool: &str,
     args: &Value,
 ) -> Result<Reply> {
-    let agent_name = agent.name.as_str();
     check_revision(board, args)?;
     match tool {
         "board_read" => {
@@ -1326,7 +1335,7 @@ fn dispatch(
             Ok(Reply::json(&state))
         }
         "board_view" => view(board, args),
-        "board_edit" => edit(board, company, agent_name, args, parse_ops(args)?),
+        "board_edit" => edit(board, company, agent, args, parse_ops(args)?),
         "board_focus" => {
             let targets = ["id", "view", "group", "region"]
                 .into_iter()
@@ -1388,7 +1397,7 @@ fn dispatch(
             let text = args["text"].as_str().context("expected text")?;
             ensure!(!text.is_empty(), TOO_LONG);
             check_said(text)?;
-            company.say(agent_name, text);
+            company.say(agent, text);
             Ok(Reply::json(&json!({"said": text})))
         }
         _ => bail!("Unknown tool: {tool}"),
@@ -1422,14 +1431,14 @@ fn parse_ops(args: &Value) -> Result<Vec<Op>> {
 fn edit(
     board: &mut Board,
     company: &Company,
-    agent_name: &str,
+    agent: &Agent,
     args: &Value,
     ops: Vec<Op>,
 ) -> Result<Reply> {
     if let Some(text) = args["say"].as_str().filter(|t| !t.trim().is_empty()) {
-        company.say(agent_name, text);
+        company.say(agent, text);
     }
-    let ids = board.edit(ops, By::agent(agent_name))?;
+    let ids = board.edit(ops, By::agent(&agent.name))?;
     if args["fit"] == true {
         board.focus(None)?;
     }

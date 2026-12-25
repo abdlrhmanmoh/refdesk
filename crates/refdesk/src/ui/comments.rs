@@ -1,11 +1,12 @@
-//! Comments, which AIs pin to the board: a mark where each one is, and what was
-//! said, to answer or to mark as done. An answer calls an AI like a message.
+//! Comments, which the person and AIs pin to the board: a mark where each one is,
+//! and what was said, to answer or to mark as done. What the person says there
+//! calls an AI like a message.
 
 use super::{BoardApp, assistants, lock};
 use crate::company::who;
 use crate::theme;
 use egui::{Align2, Key, Modifiers, Order, Pos2, RichText, Sense, Ui, vec2};
-use refdesk_core::{Item, document::Comment};
+use refdesk_core::{Extra, Item, Pt, document::Comment};
 use refdesk_engine::board::By;
 use refdesk_ui::Tool;
 use std::collections::HashMap;
@@ -20,7 +21,11 @@ const WIDTH: f32 = 290.;
 pub(super) struct Comments {
     /// The one that is open.
     open: Option<u64>,
-    /// What is typed under it.
+    /// One that the person begins, which is not on the board yet.
+    new: Option<Comment>,
+    /// The field for it has to be ready to type in.
+    fresh: bool,
+    /// What is typed in the one or the other.
     answer: String,
 }
 
@@ -28,7 +33,7 @@ impl Comments {
     fn on(id: u64) -> Self {
         Self {
             open: Some(id),
-            answer: String::new(),
+            ..Self::default()
         }
     }
 }
@@ -59,6 +64,7 @@ fn brief(comment: &Comment) -> String {
 enum Press {
     Open(u64),
     Close,
+    Pin,
     Answer(u64),
     Done(u64),
 }
@@ -74,7 +80,8 @@ impl BoardApp {
 
     /// Escape, before the board takes it.
     pub(super) fn close_comment(&mut self, ctx: &egui::Context) {
-        if self.comments.open.is_some()
+        let new = self.comments.new.is_some() && !self.hidden;
+        if (self.comments.open.is_some() || new)
             && !self.quiet()
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
         {
@@ -82,9 +89,63 @@ impl BoardApp {
         }
     }
 
+    /// Begin a comment on item `on` at a point of the board, or else on the board.
+    pub(super) fn new_comment(&mut self, on: Option<u64>, at: Pt) {
+        let board = lock(&self.board);
+        let item = on.and_then(|id| board.get(id));
+        // Where on the item, as that can move before the words are there.
+        let uv = item.map(|item| {
+            let [x, y, w, h] = item.outline();
+            let part = |v: f64, side: f64| match side > 0. {
+                true => (v / side).clamp(0., 1.),
+                false => 0.5,
+            };
+            [part(at[0] - x, w), part(at[1] - y, h)]
+        });
+        let new = Comment {
+            id: 0,
+            at,
+            on: item.map(|item| item.id),
+            uv,
+            done: false,
+            thread: Vec::new(),
+            extra: Extra::default(),
+        };
+        drop(board);
+        self.comments = Comments {
+            new: Some(new),
+            fresh: true,
+            ..Comments::default()
+        };
+    }
+
+    /// The one that the person begins, beside its spot.
+    fn new_bubble(&mut self, ctx: &egui::Context) {
+        let Some(new) = self.comments.new.clone() else {
+            return;
+        };
+        if self.hidden || self.quiet() {
+            return;
+        }
+        let board = lock(&self.board);
+        let spot = new.spot(&board.doc.items);
+        let at = self.widget.area().at(board.doc.view, spot);
+        drop(board);
+        let area = self.widget.rect();
+        assistants::mark_spot(ctx, area, at);
+        let press = self.thread(ctx, &new, at, area);
+        if std::mem::take(&mut self.comments.fresh) {
+            ctx.memory_mut(|m| m.request_focus(field()));
+            // As in the box for a message, letters come a frame later.
+            ctx.request_repaint();
+        }
+        self.pressed(ctx, press);
+    }
+
     /// Marks for the comments that are not done, and the open one beside its
     /// mark.
     pub(super) fn comments(&mut self, ctx: &egui::Context) {
+        self.new_bubble(ctx);
         let quiet = self.quiet();
         let board = lock(&self.board);
         let all = board.doc.comments.clone();
@@ -160,8 +221,28 @@ impl BoardApp {
                 match text.is_empty() {
                     true => Ok(()),
                     false => board.reply(id, &text, By::PERSON).map(|()| {
+                        self.desk.commented(&board, self.company.chosen());
                         self.comments.answer.clear();
                     }),
+                }
+            }
+            Press::Pin => {
+                let text = self.comments.answer.trim().to_owned();
+                let mut board = lock(&self.board);
+                match &self.comments.new {
+                    Some(new) if !text.is_empty() => {
+                        let at = new.spot(&board.doc.items);
+                        // The item may be gone by now.
+                        let on = new.on.filter(|id| board.get(*id).is_some());
+                        board.add_comment(on, at, &text, By::PERSON).map(|_| {
+                            self.desk.commented(&board, self.company.chosen());
+                            self.comments = Comments::default();
+                        })
+                    }
+                    _ => {
+                        self.comments.fresh = true;
+                        Ok(())
+                    }
                 }
             }
             Press::Done(id) => {
@@ -189,52 +270,62 @@ impl BoardApp {
             true => (Align2::RIGHT_TOP, -RADIUS - 6.),
             false => (Align2::LEFT_TOP, RADIUS + 6.),
         };
+        let new = comment.thread.is_empty();
+        // Below the dot of a new one where there is no room beside it.
+        let down = match new && area.width() < 2. * WIDTH {
+            true => RADIUS + 6.,
+            false => -RADIUS,
+        };
         egui::Area::new(egui::Id::unique("comment").with(comment.id))
             .order(Order::Middle)
             .sense(Sense::CLICK)
             .pivot(pivot)
             .constrain_to(area)
-            .fixed_pos(at + vec2(side, -RADIUS))
+            .fixed_pos(at + vec2(side, down))
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style())
                     .inner_margin(10.)
                     .show(ui, |ui| {
                         ui.set_width(WIDTH.min(area.width() - 60.));
                         let height = (area.height() - 140.).clamp(60., 260.);
-                        egui::ScrollArea::vertical()
-                            .id_salt("said")
-                            .max_height(height)
-                            .min_scrolled_height(height)
-                            .stick_to_bottom(true)
-                            .show(ui, |ui| {
-                                for said in &comment.thread {
-                                    ui.label(RichText::new(by(&said.by)).strong().size(12.));
-                                    ui.add(egui::Label::new(&said.text).wrap());
-                                    ui.add_space(4.);
-                                }
-                            });
-                        press = self.answer(ui, comment.id);
+                        if !new {
+                            egui::ScrollArea::vertical()
+                                .id_salt("said")
+                                .max_height(height)
+                                .min_scrolled_height(height)
+                                .stick_to_bottom(true)
+                                .show(ui, |ui| {
+                                    for said in &comment.thread {
+                                        ui.label(RichText::new(by(&said.by)).strong().size(12.));
+                                        ui.add(egui::Label::new(&said.text).wrap());
+                                        ui.add_space(4.);
+                                    }
+                                });
+                        }
+                        press = self.answer(ui, (!new).then_some(comment.id));
                     });
             });
         press
     }
 
-    fn answer(&mut self, ui: &mut Ui, id: u64) -> Option<Press> {
+    /// The field under the comment `id`, or for a new one.
+    fn answer(&mut self, ui: &mut Ui, id: Option<u64>) -> Option<Press> {
         let mut press = None;
+        let name = if id.is_some() { "Answer" } else { "Comment" };
         let line = egui::TextEdit::singleline(&mut self.comments.answer)
             .id(field())
-            .hint_text("Answer")
+            .hint_text(name)
             .char_limit(2000)
             .desired_width(f32::INFINITY);
-        let line = ui.add(line).accessible_name("Answer");
-        if line.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            press = Some(Press::Answer(id));
-        }
+        let line = ui.add(line).accessible_name(name);
+        let entered = line.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         ui.horizontal(|ui| {
-            if ui.button("Send").clicked() {
-                press = Some(Press::Answer(id));
+            if ui.button("Send").clicked() || entered {
+                press = Some(id.map_or(Press::Pin, Press::Answer));
             }
-            if ui.button("Mark as done").clicked() {
+            if let Some(id) = id
+                && ui.button("Mark as done").clicked()
+            {
                 press = Some(Press::Done(id));
             }
             if ui
@@ -330,9 +421,12 @@ fn pin(ctx: &egui::Context, comment: &Comment, at: Pos2, chosen: bool, on: bool)
 
 #[cfg(test)]
 mod tests {
+    use super::super::menu;
     use super::super::tests::{app, board};
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+    use refdesk_engine::board::Board;
+    use refdesk_mcp::{Agent, Host, Stop};
     use serde_json::{Value, json};
 
     /// The folder comes first, so that it goes last: the server waits for its
@@ -468,5 +562,179 @@ mod tests {
         w.h.key_press(Key::Escape);
         w.h.run();
         assert!(lock(&w.h.state().board).selection.is_empty());
+    }
+
+    /// Right-click a point of the board, and begin a comment there.
+    fn begin(w: &mut menu::tests::Window, at: [f64; 2]) {
+        w.right_click(at);
+        w.pick("Comment…");
+        assert!(w.h.ctx.memory(|m| m.has_focus(field())), "ready to type");
+    }
+
+    fn write(w: &mut menu::tests::Window, words: &str) {
+        w.h.event(egui::Event::Text(words.into()));
+        w.h.run();
+    }
+
+    #[test]
+    fn the_person_pins_a_comment_on_an_item_or_on_the_board() {
+        let mut w = menu::tests::Window::new();
+        begin(&mut w, [-120., -20.]);
+        write(&mut w, "Deeper grip");
+        // It is moved meanwhile, and the comment is for the same place on it.
+        w.board(|b| {
+            b.change(|items| {
+                items[1].move_by(50., 0.);
+                Ok(())
+            })
+        })
+        .unwrap();
+        w.key(Modifiers::NONE, Key::Enter);
+        let pinned = |w: &menu::tests::Window, n: usize| {
+            w.board(|b| (b.doc.comments[n].clone(), b.doc.comments.len()))
+        };
+        let (comment, count) = pinned(&w, 0);
+        assert_eq!((comment.on, count), (Some(2), 1));
+        let [x, y] = w.board(|b| comment.spot(&b.doc.items));
+        assert!((x + 70.).abs() < 1. && (y + 20.).abs() < 1., "{x} {y}");
+        assert_eq!(comment.thread[0].by, "", "the person");
+        assert_eq!(comment.thread[0].text, "Deeper grip");
+        // An ordinary one: it waits for an AI, and can be marked as done.
+        assert!(w.h.state().desk.kept());
+        assert!(w.h.query_by_label("Comment").is_none(), "closed");
+        w.pick("Comment, You: Deeper grip");
+        w.pick("Mark as done");
+        assert!(pinned(&w, 0).0.done);
+
+        begin(&mut w, [-400., -300.]);
+        write(&mut w, "More of these");
+        w.pick("Send");
+        let (comment, count) = pinned(&w, 1);
+        assert_eq!((comment.on, count), (None, 2));
+        let [x, y] = comment.at;
+        assert!((x + 400.).abs() < 1. && (y + 300.).abs() < 1., "{x} {y}");
+
+        // From the button there is no spot, only the item.
+        w.select(&[3]);
+        w.pick("Edit");
+        w.pick("Comment…");
+        write(&mut w, "Louder");
+        // Someone deletes it before the words are there.
+        w.board(|b| {
+            b.change(|items| {
+                items.retain(|i| i.id != 3);
+                Ok(())
+            })
+        })
+        .unwrap();
+        w.key(Modifiers::NONE, Key::Enter);
+        let (comment, count) = pinned(&w, 2);
+        assert_eq!((comment.on, count), (None, 3));
+        assert_eq!(comment.at, [110., -30.]);
+        assert_eq!(w.h.state().error, None);
+    }
+
+    #[test]
+    fn a_comment_given_up_leaves_nothing_behind() {
+        let mut w = menu::tests::Window::new();
+        let before = w.board(|b| b.doc.revision);
+        let open = |w: &menu::tests::Window| w.h.query_by_label("Comment").is_some();
+        for words in ["", "half a"] {
+            begin(&mut w, [-120., -20.]);
+            write(&mut w, words);
+            w.key(Modifiers::NONE, Key::Escape);
+            assert!(!open(&w), "{words:?}");
+        }
+        begin(&mut w, [-400., -300.]);
+        w.pick("Close comment");
+        assert!(!open(&w));
+        // Enter without words sends nothing, and the field stays ready.
+        begin(&mut w, [-400., -300.]);
+        write(&mut w, "  ");
+        for _ in 0..2 {
+            w.key(Modifiers::NONE, Key::Enter);
+            assert!(open(&w) && w.h.ctx.memory(|m| m.has_focus(field())));
+        }
+        w.pick("Send");
+        assert!(open(&w));
+        let after = w.board(|b| (b.doc.revision, b.doc.comments.len()));
+        assert_eq!(after, (before, 0));
+        assert!(!w.h.state().desk.kept());
+    }
+
+    #[test]
+    fn without_ais_there_is_no_comment_to_pin() {
+        let mut w = menu::tests::Window::new();
+        begin(&mut w, [-120., -20.]);
+        write(&mut w, "Deeper");
+        w.h.state_mut().switch_ai(false);
+        w.h.run();
+        assert!(w.h.query_by_label("Comment").is_none());
+        for at in [[-120., -20.], [-400., -300.]] {
+            w.right_click(at);
+            let names = w.entries();
+            assert!(!names.is_empty() && !names.contains(&"Comment…".into()));
+        }
+        assert!(w.board(|b| b.doc.comments.is_empty()));
+    }
+
+    #[test]
+    fn a_board_that_is_only_looked_at_says_why_it_takes_no_comment() {
+        let (board, dir) = board();
+        board.save().unwrap();
+        let root = board.root.clone();
+        drop(board);
+        let board = Board::open_read_only(&root).unwrap();
+        let mut h = app(board, &dir.path().join("live.sock"));
+        h.run();
+        h.state_mut().new_comment(Some(1), [-200., -50.]);
+        h.run();
+        h.event(egui::Event::Text("Deeper".into()));
+        h.run();
+        h.key_press(Key::Enter);
+        h.run();
+        let error = h.state().error.clone().unwrap_or_default();
+        assert!(error.contains("read-only"), "{error}");
+        assert!(lock(&h.state().board).doc.comments.is_empty());
+        assert!(!h.state().desk.kept());
+        // What was typed can still be copied.
+        assert_eq!(h.state().comments.answer, "Deeper");
+    }
+
+    #[test]
+    fn a_comment_goes_to_the_ai_that_was_picked() {
+        let mut w = Window::new();
+        let ais = ["One", "Two"].map(|name| Agent {
+            id: name.into(),
+            name: name.into(),
+        });
+        for ai in &ais {
+            drop(w.h.state().company.enter(ai, false));
+            w.h.state().host.here(ai, true);
+        }
+        let told = |w: &Window, ai: &Agent| {
+            let host = &w.h.state().host;
+            let reply = host.call(ai, "board_read", json!({"limit": 0}), &Stop::default());
+            reply.unwrap().text[0].contains("new_comments")
+        };
+        w.h.state().company.pick("One");
+        w.h.state_mut().new_comment(None, [0., 0.]);
+        w.h.run();
+        w.h.event(egui::Event::Text("Here".into()));
+        w.h.run();
+        w.h.key_press(Key::Enter);
+        w.h.run();
+        assert!(w.shows("Your message waits for One."));
+        assert!(!told(&w, &ais[1]) && told(&w, &ais[0]));
+        // So does an answer.
+        w.h.state().company.pick("Two");
+        w.click("Comment, You: Here");
+        w.h.get_by_label("Answer").focus();
+        w.h.run();
+        w.h.event(egui::Event::Text("And there".into()));
+        w.h.run();
+        w.h.key_press(Key::Enter);
+        w.h.run();
+        assert!(!told(&w, &ais[0]) && told(&w, &ais[1]));
     }
 }
