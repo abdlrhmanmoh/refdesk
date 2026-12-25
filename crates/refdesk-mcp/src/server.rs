@@ -418,5 +418,11 @@ fn serve_socket(shared: &Shared, mut stream: UnixStream) -> io::Result<()> {
     };
     let mut out = serde_json::to_vec(&result)?;
     out.push(b'\n');
-    send(&mut stream, &out)
+    // Looked at before sending: a client that has its answer closes its end too.
+    let gone = stop.is_set();
+    let sent = send(&mut stream, &out);
+    if gone || sent.is_err() {
+        shared.host.lost(&agent, &stop);
+    }
+    sent
 }

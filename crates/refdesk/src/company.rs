@@ -291,10 +291,10 @@ impl Company {
         (ai.links > 0).then(|| ai.id.clone())
     }
 
-    /// An AI has got something that the person asked for.
-    pub fn has_message(&self, id: &str) {
+    /// An AI has got something that the person asked for, or it did not reach it.
+    pub fn has_message(&self, id: &str, has: bool) {
         if let Some(ai) = self.state().ais.iter_mut().find(|a| a.id == id) {
-            ai.busy = true;
+            ai.busy = has;
         }
     }
 
@@ -519,7 +519,7 @@ mod tests {
         };
         drop(c.enter(&agent("Pi"), true));
         assert!(!c.here("Pi", true), "still working");
-        c.has_message("Pi");
+        c.has_message("Pi", true);
         past(Duration::from_secs(120));
         assert_eq!(c.summary().text, "Pi is working");
         assert!(c.settles().is_some());
@@ -542,7 +542,7 @@ mod tests {
         // One that is closed while it thinks is gone at once.
         drop(c.enter(&agent("Pi"), true));
         c.here("Pi", true);
-        c.has_message("Pi");
+        c.has_message("Pi", true);
         assert!(c.here("Pi", false));
         assert_eq!(c.summary().text, "No AI connected");
     }

@@ -28,6 +28,8 @@ pub struct Fake {
     pub stopped: Mutex<usize>,
     /// Whose app came, and whose went.
     pub here: Mutex<Vec<(String, bool)>>,
+    /// Whose answer did not arrive.
+    pub lost: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -57,6 +59,10 @@ impl Fake {
 impl Host for Fake {
     fn here(&self, agent: &Agent, there: bool) {
         self.here.lock().unwrap().push((agent.id.clone(), there));
+    }
+
+    fn lost(&self, agent: &Agent, _: &Stop) {
+        self.lost.lock().unwrap().push(agent.id.clone());
     }
 
     fn call(&self, agent: &Agent, tool: &str, args: Value, stop: &Stop) -> Result<Reply, String> {
