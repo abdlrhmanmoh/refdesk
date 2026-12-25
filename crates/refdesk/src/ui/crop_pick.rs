@@ -176,6 +176,7 @@ impl Open {
         let agent = Agent {
             name: "ai".into(),
             id: "ai".into(),
+            folder: None,
         };
         let host = self.h.state().host.clone();
         let (tx, rx) = mpsc::channel();

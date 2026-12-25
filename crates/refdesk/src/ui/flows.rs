@@ -284,6 +284,7 @@ fn call(w: &Open, tool: &'static str, args: Value) -> mpsc::Receiver<Vec<String>
     let agent = Agent {
         name: id.clone(),
         id,
+        folder: None,
     };
     let host = w.h.state().host.clone();
     let (tx, rx) = mpsc::channel();

@@ -167,6 +167,30 @@ pub static SETS: [Colors; 11] = [
     ),
 ];
 
+/// So many AIs can be told apart by a color.
+pub const AIS: usize = 6;
+/// Those colors, for dark sets and for light ones. Blue, orange, green, pink,
+/// yellow or else teal, and violet, each to be read on the panels of all of these sets. They
+/// never say anything that words do not say too.
+static AI_COLORS: [[Color32; AIS]; 2] = [
+    [
+        Color32::from_rgb(0x9e, 0xcb, 0xff),
+        Color32::from_rgb(0xff, 0xb2, 0x7a),
+        Color32::from_rgb(0x8f, 0xe3, 0x88),
+        Color32::from_rgb(0xff, 0x9f, 0xd0),
+        Color32::from_rgb(0xf2, 0xdd, 0x6e),
+        Color32::from_rgb(0xcd, 0xb4, 0xff),
+    ],
+    [
+        Color32::from_rgb(0x15, 0x58, 0xb0),
+        Color32::from_rgb(0x9a, 0x4a, 0x00),
+        Color32::from_rgb(0x1c, 0x6b, 0x2c),
+        Color32::from_rgb(0xb0, 0x18, 0x6f),
+        Color32::from_rgb(0x00, 0x69, 0x72),
+        Color32::from_rgb(0x6b, 0x35, 0xc9),
+    ],
+];
+
 const LIGHT: usize = 0;
 const DARK: usize = 1;
 
@@ -235,6 +259,11 @@ const fn set(name: &'static str, dark: bool, colors: [u32; 26]) -> Colors {
 }
 
 impl Colors {
+    /// The color of an AI, by its number.
+    pub fn ai(&self, color: usize) -> Color32 {
+        AI_COLORS[usize::from(!self.dark)][color % AIS]
+    }
+
     /// For what the board widget draws.
     pub fn of_board(&self) -> refdesk_ui::Colors {
         refdesk_ui::Colors {
@@ -435,6 +464,18 @@ mod tests {
             ] {
                 let is = contrast(ink, on);
                 assert!(is >= 4.5, "{what} in {}: {is}", c.name);
+            }
+        }
+    }
+
+    #[test]
+    fn the_name_of_an_ai_can_be_read_in_its_color_in_every_set() {
+        for c in &SETS {
+            for color in 0..AIS {
+                for on in [c.panel, c.field] {
+                    let is = contrast(c.ai(color), on);
+                    assert!(is >= 4.5, "{color} in {}: {is}", c.name);
+                }
             }
         }
     }

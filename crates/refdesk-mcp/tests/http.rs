@@ -212,7 +212,7 @@ fn slow_clients_are_cut_off() {
 fn only_so_many_connections_at_once() {
     let w = Window::open();
     let idle: Vec<_> = (0..64).map(|_| w.connect()).collect();
-    assert_eq!(w.post("", &ping()).0, 0, "the 65th is dropped");
+    assert_eq!(w.post("", &ping()).0, 503, "the 65th is told so");
     assert!(
         refdesk_mcp::call(&w.socket, "board_read", json!({})).is_ok(),
         "the socket has its own room"

@@ -3,6 +3,7 @@ mod convert;
 mod dialog;
 mod drawing;
 mod failed;
+mod folder;
 mod gate;
 mod host;
 mod left_out;
@@ -59,7 +60,8 @@ fn main() -> Result<()> {
                     let on = settings::ai(&data_dir()) == Some(true);
                     (!on).then(|| settings::AI_OFF.to_owned())
                 };
-                refdesk_mcp::forward(&socket, &off, stdin, &mut stdout).map_err(anyhow::Error::from)
+                refdesk_mcp::forward(&socket, &off, folder::name(), stdin, &mut stdout)
+                    .map_err(anyhow::Error::from)
             }
             Some("--headless") => headless_mcp(args),
             _ => bail!(MCP_USAGE),

@@ -140,6 +140,7 @@ impl Window {
         let agent = Agent {
             id: "ai".into(),
             name: "AI".into(),
+            folder: None,
         };
         let host = self.h.state().host.clone();
         let args = json!({"ops": ops});

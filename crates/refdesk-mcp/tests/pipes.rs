@@ -45,7 +45,7 @@ impl Client {
         Self::start(move |input, output| serve(&*host, input, output).unwrap())
     }
     fn forwarder(socket: PathBuf) -> Self {
-        Self::start(move |input, output| forward(&socket, &|| None, input, output).unwrap())
+        Self::start(move |input, output| forward(&socket, &|| None, None, input, output).unwrap())
     }
     fn say(&mut self, message: &Value) {
         writeln!(self.to.as_mut().unwrap(), "{message}").unwrap();
@@ -135,6 +135,45 @@ fn dropping_the_server_removes_the_socket_with_a_client_still_in_line() {
         assert!(!socket.exists(), "round {round}");
         drop(waiting);
     }
+}
+
+/// Connections that ask for this and are left open.
+fn left_open(w: &Window, tool: &str, count: usize) -> Vec<UnixStream> {
+    let open = |n: usize| {
+        let mut stream = UnixStream::connect(&w.socket).unwrap();
+        let ask = json!({"agent": {"id": format!("{tool}{n}"), "name": "x"}, "tool": tool});
+        writeln!(stream, "{ask}").unwrap();
+        stream
+    };
+    (0..count).map(open).collect()
+}
+
+#[test]
+fn apps_that_only_say_that_they_are_there_take_no_room_from_calls() {
+    let w = Window::open();
+    let here = left_open(&w, "here", 100);
+    until(|| w.host.here.lock().unwrap().len() == 100);
+    call(&w.socket, "board_read", json!({})).unwrap();
+    drop(here);
+    until(|| w.host.here.lock().unwrap().len() == 200);
+}
+
+#[test]
+fn a_call_that_finds_no_room_hears_that_nothing_was_done() {
+    let w = Window::open();
+    let waiting = left_open(&w, "board_watch", 64);
+    until(|| *w.host.watching.lock().unwrap() == 64);
+    // Also one that is too large to be sent before the answer comes.
+    for text in ["x".into(), "x".repeat(4 << 20)] {
+        let why = call(&w.socket, "board_edit", json!({"say": text})).unwrap_err();
+        let why = why.to_string();
+        assert!(why.contains("nothing was changed"), "{why}");
+        assert!(why.contains("again") && !why.contains("lost"), "{why}");
+    }
+    drop(waiting);
+    until(|| *w.host.watching.lock().unwrap() == 0);
+    until(|| call(&w.socket, "board_edit", json!({})).is_ok());
+    assert_eq!(*w.host.revision.lock().unwrap(), 1);
 }
 
 #[test]
@@ -366,7 +405,14 @@ fn a_closed_window_can_have_a_reason() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("none.sock");
     let mut c = Client::start(move |input, output| {
-        forward(&socket, &|| Some("switched off".into()), input, output).unwrap()
+        forward(
+            &socket,
+            &|| Some("switched off".into()),
+            None,
+            input,
+            output,
+        )
+        .unwrap()
     });
     let reply = c.ask(&tool(1, "board_read", json!({})));
     assert_eq!(text(&reply), "switched off");
@@ -402,4 +448,26 @@ fn an_app_that_called_is_there_until_it_is_closed() {
     drop(server);
     until(|| host.here.lock().unwrap().len() == 4);
     c.close();
+}
+
+#[test]
+fn an_app_is_there_during_its_first_call_and_says_in_which_folder() {
+    let w = Window::open();
+    let socket = w.socket.clone();
+    let folder = Some("website".to_owned());
+    let mut c = Client::start(move |input, output| {
+        forward(&socket, &|| None, folder, input, output).unwrap()
+    });
+    c.ask(&init("pi"));
+    c.say(&tool(1, "board_watch", json!({})));
+    until(|| *w.host.watching.lock().unwrap() == 1);
+    until(|| w.host.here.lock().unwrap().len() == 1);
+    let agent = w.host.log.lock().unwrap()[0].0.clone();
+    assert_eq!(
+        (&*agent.name, agent.folder.as_deref()),
+        ("Pi", Some("website"))
+    );
+    c.close();
+    call(&w.socket, "board_read", json!({})).unwrap();
+    assert_eq!(w.host.log.lock().unwrap()[1].0.folder, None);
 }

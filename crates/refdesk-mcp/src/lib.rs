@@ -58,12 +58,14 @@ pub trait Host: Send + Sync {
 }
 
 /// Who is calling.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Agent {
     /// Stays the same for one session of one AI app. Apps that keep no session are told apart by name only.
     pub id: String,
     /// What people see on its comments, such as "Claude Code".
     pub name: String,
+    /// The name of the folder it works in, if that says anything. As it came from outside.
+    pub folder: Option<String>,
 }
 
 /// What a tool answers.

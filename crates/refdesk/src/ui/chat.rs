@@ -2,7 +2,8 @@
 //! is there, and between it what the AIs changed, each to take back. The message itself is written in the same box as for a spot on the
 //! board, below.
 
-use super::assistants::title;
+use super::assistants::{name_of_ai, title};
+use super::icons::bead;
 use super::{BoardApp, lock};
 use crate::company::{Kind, Said, sentence, who};
 use crate::theme;
@@ -53,7 +54,7 @@ impl BoardApp {
                     if run[0].is_change() {
                         ui.push_id(n, |ui| self.changes(ui, run, &mut press));
                     } else {
-                        run.iter().for_each(|said| line(ui, said));
+                        run.iter().for_each(|said| self.line(ui, said));
                     }
                 }
             });
@@ -105,6 +106,9 @@ impl BoardApp {
         };
         drop(board);
         ui.horizontal_wrapped(|ui| {
+            if let Some(color) = self.color_of(done) {
+                bead(ui, theme::colors(ui.ctx()).ai(color));
+            }
             let Some(step) = step else {
                 let end = if back { " · taken back" } else { "" };
                 ui.label(quiet(&format!("{what}{end}")));
@@ -120,6 +124,20 @@ impl BoardApp {
         });
     }
 
+    /// The color of whoever said or did this, while it is open.
+    fn color_of(&self, said: &Said) -> Option<usize> {
+        self.company.color(said.id.as_ref()?)
+    }
+
+    fn line(&self, ui: &mut Ui, said: &Said) {
+        match &said.by {
+            Some(ai) => ui.label(name_of_ai(ui, who(ai), self.color_of(said), 12.)),
+            None => ui.label(RichText::new("You").strong().size(12.)),
+        };
+        ui.add(Label::new(&said.text).wrap().selectable(true));
+        ui.add_space(6.);
+    }
+
     /// Frame what a change was about. Alt+Left goes back.
     fn show_change(&mut self, step: u64) {
         let mut board = lock(&self.board);
@@ -133,16 +151,6 @@ impl BoardApp {
         let to = board.doc.view;
         self.widget.moved(from, board.selection.clone(), to);
     }
-}
-
-fn line(ui: &mut Ui, said: &Said) {
-    let (name, ink) = match &said.by {
-        Some(ai) => (who(ai), theme::colors(ui.ctx()).accent),
-        None => ("You", ui.visuals().strong_text_color()),
-    };
-    ui.label(RichText::new(name).strong().size(12.).color(ink));
-    ui.add(Label::new(&said.text).wrap().selectable(true));
-    ui.add_space(6.);
 }
 
 #[cfg(test)]
@@ -174,6 +182,7 @@ mod tests {
             let agent = Agent {
                 id: ai.into(),
                 name: ai.into(),
+                folder: None,
             };
             host.call(&agent, tool, args, &Stop::default()).unwrap();
             self.h.run();

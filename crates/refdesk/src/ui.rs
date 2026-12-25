@@ -40,6 +40,8 @@ mod comments;
 mod connect;
 #[cfg(test)]
 mod crop_pick;
+#[cfg(all(test, unix))]
+mod crowd;
 mod drafts;
 #[cfg(windows)]
 mod drops;

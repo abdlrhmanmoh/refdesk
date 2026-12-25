@@ -26,8 +26,15 @@ use uds_windows::{UnixListener, UnixStream};
 
 /// The ports AI apps are told about, tried in order.
 pub const PORTS: RangeInclusive<u16> = 4747..=4756;
-/// Connections handled at once by each way in, so that a flood over HTTP leaves the socket usable.
+/// Calls handled at once by each way in, so that a flood over HTTP leaves the socket usable, and as many more that are
+/// told that there is no room.
 const CONNECTIONS: usize = 64;
+/// Apps that say that they are there. Those that nobody ended take no room from calls.
+#[cfg(not(target_arch = "wasm32"))]
+const THERE: usize = 128;
+/// What a call is told that found no room.
+pub const BUSY: &str =
+    "Refdesk is doing too many things at once, so nothing was changed. Try again in a moment.";
 /// How long a client may take to send its request or to accept the answer.
 pub const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -146,6 +153,7 @@ impl Server {
                 &shared,
                 || listener.accept().map(|(stream, _)| stream),
                 serve_socket,
+                refuse,
             );
             // While the listener still lives, so that this can never be the file of a window that came after.
             let _ = std::fs::remove_file(file);
@@ -177,7 +185,8 @@ impl Server {
             accept(
                 &shared,
                 || listener.accept().map(|(stream, _)| stream),
-                move |shared, stream: TcpStream| http::serve(shared, stream, port, &path),
+                move |shared, stream: TcpStream, _| http::serve(shared, stream, port, &path),
+                http::busy,
             )
         });
         self.http = Some((port, thread));
@@ -232,13 +241,29 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The room that a connection takes, until this is dropped.
+struct Room(Arc<AtomicUsize>);
+impl Room {
+    fn take(taken: &Arc<AtomicUsize>, most: usize) -> Option<Self> {
+        let room = Self(taken.clone());
+        (taken.fetch_add(1, Ordering::AcqRel) < most).then_some(room)
+    }
+}
+impl Drop for Room {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// `refuse` has at most a second to say that there is no room.
 fn accept<S: Sock>(
     shared: &Arc<Shared>,
     mut next: impl FnMut() -> io::Result<S>,
-    serve: impl Fn(&Shared, S) -> io::Result<()> + Send + Sync + 'static,
+    serve: impl Fn(&Shared, S, Room) -> io::Result<()> + Send + Sync + 'static,
+    refuse: fn(S) -> io::Result<()>,
 ) {
     let serve = Arc::new(serve);
-    let open = Arc::new(AtomicUsize::new(0));
+    let (open, refused) = (Arc::default(), Arc::default());
     loop {
         let stream = next();
         if shared.calls.closed.load(Ordering::SeqCst) {
@@ -249,17 +274,15 @@ fn accept<S: Sock>(
             thread::sleep(Duration::from_millis(100));
             continue;
         };
-        if open.fetch_add(1, Ordering::AcqRel) >= CONNECTIONS {
-            open.fetch_sub(1, Ordering::AcqRel);
-            continue;
-        }
-        let (mine, count, serve) = (shared.clone(), open.clone(), serve.clone());
-        let started = thread::Builder::new().spawn(move || {
-            let _ = serve(&mine, stream);
-            count.fetch_sub(1, Ordering::AcqRel);
-        });
-        if started.is_err() {
-            open.fetch_sub(1, Ordering::AcqRel);
+        // A thread that cannot start drops the connection and gives back its room.
+        if let Some(room) = Room::take(&open, CONNECTIONS) {
+            let (mine, serve) = (shared.clone(), serve.clone());
+            let _ = thread::Builder::new().spawn(move || serve(&mine, stream, room));
+        } else if let Some(room) = Room::take(&refused, CONNECTIONS) {
+            let _ = thread::Builder::new().spawn(move || {
+                let _room = room;
+                refuse(stream)
+            });
         }
     }
 }
@@ -374,7 +397,14 @@ fn stay(shared: &Shared, mut stream: UnixStream, agent: &Agent) -> io::Result<()
     stream.set_read_timeout(None)?;
     let number = shared.numbers.fetch_add(1, Ordering::Relaxed);
     let mine = stream.try_clone()?;
-    lock(&shared.here).push((number, mine));
+    {
+        let mut here = lock(&shared.here);
+        if here.len() >= THERE {
+            // It says so again with its next call.
+            return Ok(());
+        }
+        here.push((number, mine));
+    }
     if !shared.calls.closed.load(Ordering::SeqCst) {
         shared.host.here(agent, true);
         // Nothing comes but the end.
@@ -385,10 +415,26 @@ fn stay(shared: &Shared, mut stream: UnixStream, agent: &Agent) -> io::Result<()
     Ok(())
 }
 
+/// Says that a call was not read. What still comes of it is thrown away for a moment, or the client would only see its
+/// connection break and think that the call may have been done.
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse(mut stream: UnixStream) -> io::Result<()> {
+    let mut out = serde_json::to_vec(&protocol::failed(BUSY))?;
+    out.push(b'\n');
+    send(&mut stream, &out)?;
+    stream.close(Shutdown::Write);
+    let until = Instant::now() + Duration::from_secs(1);
+    io::copy(
+        &mut Until(&mut stream, until).take(MOST as u64),
+        &mut io::sink(),
+    )
+    .map(drop)
+}
+
 /// One line with the call, one line with the CallToolResult, then the connection closes. Anything after the call says
 /// that the AI app has gone and only the answer is still wanted.
 #[cfg(not(target_arch = "wasm32"))]
-fn serve_socket(shared: &Shared, mut stream: UnixStream) -> io::Result<()> {
+fn serve_socket(shared: &Shared, mut stream: UnixStream, room: Room) -> io::Result<()> {
     let line = client::read_line(&mut Until(&mut stream, Instant::now() + PATIENCE), MOST)?;
     let mut ask: Value = serde_json::from_slice(&line)?;
     let args = match ask["args"].take() {
@@ -401,9 +447,11 @@ fn serve_socket(shared: &Shared, mut stream: UnixStream) -> io::Result<()> {
     let agent = Agent {
         id: field(&ask["agent"]["id"], 64),
         name: protocol::tidy(&field(&ask["agent"]["name"], 60)),
+        folder: Some(field(&ask["agent"]["folder"], 60)).filter(|folder| !folder.is_empty()),
     };
     let tool = field(&ask["tool"], 64);
     if tool == client::HERE {
+        drop(room);
         return stay(shared, stream, &agent);
     }
     let stop = Stop::default();

@@ -440,6 +440,7 @@ mod tests {
         let agent = Agent {
             id: "ai".into(),
             name: "AI".into(),
+            folder: None,
         };
         let host = w.h.state().host.clone();
         let edit = thread::spawn(move || {

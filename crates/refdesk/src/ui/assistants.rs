@@ -3,17 +3,18 @@
 //! may read. What was said is in `chat.rs`.
 
 use super::comments::Comments;
-use super::icons::{dot, lamp};
+use super::icons::{Icon, dot, lamp};
 use super::toolbar::Help;
 use super::{BoardApp, lock, width_for};
-use crate::company::{Doing, News, Seen, plainly, who, whom};
-use crate::host::MESSAGES;
+use crate::company::{Company, Doing, IN, News, Seen, plainly, who, whom};
+use crate::host::{MESSAGES, Waiting};
 use crate::others::Wish;
 use crate::{settings, theme};
-use egui::{Pos2, RichText, Ui, vec2};
+use egui::containers::menu::{MenuButton, MenuConfig};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{CollapsingHeader, Color32, FontId, PopupCloseBehavior, Pos2, RichText, Ui, vec2};
 use refdesk_core::Pt;
 use refdesk_engine::platform;
-use std::time::Duration;
 
 /// The message being written to an AI.
 #[derive(Default)]
@@ -62,27 +63,109 @@ const LIVE: &str = "work with me live on the board";
 /// What an empty message means.
 const LOOK: &str = "Look at what I did";
 
+/// So many AIs that the person has not talked to are listed with the others, and
+/// more once asked for.
+const FEW: usize = 3;
+/// How high a menu of them gets before it scrolls.
+const MENU: f32 = 240.;
+
 pub(super) fn field() -> egui::Id {
     egui::Id::unique("ask_ai")
 }
 
-fn ago(time: Duration) -> String {
-    match time.as_secs() / 60 {
-        0 => "less than a minute ago".into(),
-        1 => "1 minute ago".into(),
-        n @ 2..=59 => format!("{n} minutes ago"),
-        60..=119 => "1 hour ago".into(),
-        n => format!("{} hours ago", n / 60),
+fn state_of(doing: Doing) -> &'static str {
+    match doing {
+        Doing::Listening => "waiting for your message",
+        Doing::Working => "working",
+        Doing::Here | Doing::Nothing => "connected",
     }
 }
 
-/// What an AI does, as a light and in words.
-fn state_of(doing: Doing, colors: &theme::Colors) -> (egui::Color32, String) {
-    match doing {
-        Doing::Listening => (colors.good, "waiting for your message".into()),
-        Doing::Working => (colors.accent, "working".into()),
-        Doing::Here => (colors.weak, "connected".into()),
-        Doing::Nothing(time) => (colors.weak, format!("last here {}", ago(time))),
+/// The light of an AI has its own color, and one that is not known to be open
+/// that of what it does.
+fn ink_of(doing: Doing, color: Option<usize>, colors: &theme::Colors) -> Color32 {
+    match (color, doing) {
+        (Some(color), _) => colors.ai(color),
+        (None, Doing::Listening) => colors.good,
+        (None, Doing::Working) => colors.accent,
+        _ => colors.weak,
+    }
+}
+
+/// What the window calls an AI, in its color, with the folder in another so that
+/// nobody takes that for the name of the app.
+pub(super) fn name_of_ai(ui: &Ui, called: &str, color: Option<usize>, size: f32) -> LayoutJob {
+    let colors = theme::colors(ui.ctx());
+    let ink = color.map_or(colors.strong, |color| colors.ai(color));
+    let (app, folder) = called.split_at(called.find(IN).unwrap_or(called.len()));
+    let mut job = LayoutJob::default();
+    for (text, ink) in [(app, ink), (folder, colors.text)] {
+        job.append(
+            text,
+            0.,
+            TextFormat::simple(FontId::proportional(size), ink),
+        );
+    }
+    job
+}
+
+/// The same with what it does, for a list.
+fn row_of(ui: &Ui, ai: &Seen) -> LayoutJob {
+    let mut text = name_of_ai(ui, who(&ai.called), ai.color, 13.);
+    let weak = ui.visuals().weak_text_color();
+    let weak = TextFormat::simple(FontId::proportional(12.), weak);
+    text.append(state_of(ai.doing), 8., weak);
+    text
+}
+
+/// The AIs that are there: first those that the person has talked to, and how many
+/// of them are listed at once. `now` is the one that a message would go to.
+struct Listed {
+    ais: Vec<Seen>,
+    first: usize,
+}
+
+impl Listed {
+    fn new(company: &Company, now: Option<&str>, which: impl Fn(&Seen) -> bool) -> Self {
+        let mut ais = company.ais();
+        ais.retain(which);
+        let first = |ai: &Seen| ai.first || now == Some(&*ai.id);
+        // Not by who called last, or they would change places under the pointer.
+        ais.sort_by_cached_key(|ai| {
+            let is_now = now == Some(&*ai.id);
+            (!is_now, !first(ai), ai.called.clone(), ai.id.clone())
+        });
+        let count = ais.iter().filter(|ai| first(ai)).count();
+        let first = match ais.len() - count {
+            0..=FEW => ais.len(),
+            _ => count,
+        };
+        Self { ais, first }
+    }
+
+    fn show(&self, ui: &mut Ui, mut row: impl FnMut(&mut Ui, &Seen)) {
+        let (first, others) = self.ais.split_at(self.first);
+        first.iter().for_each(|ai| row(ui, ai));
+        if !others.is_empty() {
+            let title = RichText::new(format!("{} others", others.len()));
+            CollapsingHeader::new(title)
+                .id_salt("others")
+                .show(ui, |ui| others.iter().for_each(|ai| row(ui, ai)));
+        }
+    }
+
+    /// The same to choose one.
+    fn pick(&self, ui: &mut Ui, now: Option<&str>) -> Option<String> {
+        let mut picked = None;
+        self.show(ui, |ui, ai| {
+            let row = ui.selectable_label(now == Some(&*ai.id), row_of(ui, ai));
+            let name = format!("{}, {}", who(&ai.called), state_of(ai.doing));
+            if row.accessible_name(name).clicked() {
+                picked = Some(ai.id.clone());
+                ui.close_kind(egui::UiKind::Menu);
+            }
+        });
+        picked
     }
 }
 
@@ -132,18 +215,17 @@ impl BoardApp {
     /// Who is there. A click goes on to a message, or first to connecting one.
     pub(super) fn who_is_there(&mut self, ui: &mut Ui, compact: bool) {
         let summary = self.company.summary();
-        let colors = theme::colors(ui.ctx());
-        let (ink, text) = match (&summary.listener, summary.working) {
-            _ if !self.has_door() => (colors.weak, "AI is at your other window"),
-            (Some(_), _) => (colors.good, &*summary.text),
-            (None, true) => (colors.accent, &*summary.text),
-            _ => (colors.weak, &*summary.text),
+        let color = summary.color.filter(|_| !summary.several);
+        let ink = ink_of(summary.doing, color, theme::colors(ui.ctx()));
+        let text = match self.has_door() {
+            true => &*summary.text,
+            false => "AI is at your other window",
         };
         let hint = match self.can_ask() {
             true => "Chat with the AI",
             false => "AI assistants",
         };
-        let lamp = dot(ui, ink, text, compact).on_hover_text(hint);
+        let lamp = dot(ui, ink, summary.doing, text, compact).on_hover_text(hint);
         if lamp.clicked() {
             self.toggle_chat(lamp.rect);
         }
@@ -203,7 +285,6 @@ impl BoardApp {
             return;
         }
         self.connect.copied = None;
-        self.company.answer(None);
         self.ask.open = Some(Open {
             at,
             here,
@@ -215,10 +296,6 @@ impl BoardApp {
     /// The box for a message to the AI, where the person asked for it.
     pub(super) fn ask_box(&mut self, ctx: &egui::Context) {
         let Some(open) = self.ask.open else {
-            if self.company.answer(None) {
-                // The bar has been drawn already.
-                ctx.request_repaint();
-            }
             return;
         };
         let Open {
@@ -294,7 +371,7 @@ impl BoardApp {
         self.ask.typing = ctx.memory(|m| m.has_focus(field()));
         match done {
             Some(Done::Pick(id)) => {
-                self.company.pick(&id);
+                self.company.focus(&id);
                 // On with the message.
                 self.ask.open = Some(Open {
                     fresh: true,
@@ -303,7 +380,12 @@ impl BoardApp {
                 ctx.request_repaint();
             }
             Some(Done::Send(to)) => {
-                self.desk.ask(&lock(&self.board), &self.ask.text, here, to);
+                if let Some(id) = &to {
+                    self.company.focus(id);
+                }
+                self.desk
+                    .ask(&lock(&self.board), &self.ask.text, here, to.clone());
+                self.wrote_to(to);
                 self.company.hear(match self.ask.text.trim() {
                     "" => LOOK,
                     text => text,
@@ -327,32 +409,34 @@ impl BoardApp {
         }
     }
 
+    /// Something of the person is for this AI now.
+    pub(super) fn wrote_to(&self, id: Option<String>) {
+        if let Some(id) = id {
+            self.company.write_to(&id);
+            // It may have been closed just now.
+            self.host.closed(&id);
+        }
+    }
+
     fn ask_form(&mut self, ui: &mut Ui, here: bool) -> Option<Done> {
         let mut done = None;
         let summary = self.company.summary();
-        let listener = summary.listener;
-        let colors = theme::colors(ui.ctx());
-        let ink = match (&listener, summary.working) {
-            (Some(_), _) => colors.good,
-            (None, true) => colors.accent,
-            _ => colors.weak,
-        };
-        let to = match listener.as_ref().or(summary.near.as_ref()) {
+        let doing = summary.doing;
+        let ink = ink_of(doing, summary.color, theme::colors(ui.ctx()));
+        let to = match &summary.name {
             Some(name) => format!("To {}", whom(name)),
             None => "To the next AI that looks".into(),
         };
-        let mut open = self.company.ais();
-        open.retain(|ai| ai.open);
-        // Not by who called last, or they would change places under the pointer.
-        open.sort_by(|a, b| (&a.called, &a.id).cmp(&(&b.called, &b.id)));
+        let now = summary.to.as_deref();
+        let open = Listed::new(&self.company, now, |ai| ai.open);
         let mut picked = None;
         ui.horizontal(|ui| {
-            lamp(ui, ink);
+            lamp(ui, ink, doing);
             ui.scope(|ui| {
                 // A long name leaves the button at the end where it is.
                 ui.set_max_width((ui.available_width() - 32.).max(0.));
-                match &open[..] {
-                    [_, _, ..] => picked = pick_ai(ui, &to, &open, summary.to.as_deref()),
+                match &open.ais[..] {
+                    [_, _, ..] => picked = pick_ai(ui, &to, &open, now),
                     _ => drop(ui.add(egui::Label::new(RichText::new(&to).strong()).wrap())),
                 }
             });
@@ -367,11 +451,10 @@ impl BoardApp {
         if let Some(id) = picked {
             done = Some(Done::Pick(id));
         }
-        if listener.is_none() && summary.near.is_some() {
-            match summary.working {
-                true => drop(ui.weak("Working. It reads this after its next step.")),
-                false => self.say_live(ui, "Not listening. Tell it in its app:"),
-            }
+        match doing {
+            Doing::Working => drop(ui.weak("Working. It reads this after its next step.")),
+            Doing::Here => self.say_live(ui, "Not listening. Tell it in its app:"),
+            Doing::Listening | Doing::Nothing => {}
         }
         // Enter sends, so a new line takes Shift.
         let shift_enter = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter);
@@ -418,27 +501,52 @@ impl BoardApp {
 
     /// The person's messages that no AI has shown to have, and the latest from one.
     pub(super) fn messages(&mut self, ui: &mut Ui) {
-        let mail = self.desk.mail();
-        // The conversation says so itself.
-        if !(mail.waiting.is_empty() && mail.sent.is_empty()) && !self.ask.is_chat() {
+        let mut mail = self.desk.mail();
+        if self.ask.is_chat() {
+            // The conversation says so itself, but for what the person has to decide.
+            mail.waiting.retain(|w| w.closed.is_some());
+            mail.sent.clear();
+        }
+        if !(mail.waiting.is_empty() && mail.sent.is_empty()) {
             let named = |id: Option<&String>| {
                 let name = id.and_then(|id| self.company.name(id));
                 whom(name.as_deref().unwrap_or_default()).to_owned()
             };
+            let mut given = None;
             ui.horizontal_wrapped(|ui| {
-                for (to, count) in &mail.waiting {
-                    let to = named(to.as_ref());
-                    ui.weak(match count {
-                        1 => format!("Your message waits for {to}."),
-                        n => format!("{n} messages wait for {to}."),
-                    })
-                    .on_hover_text("Ask your AI app to look at the board.");
+                for waiting in &mail.waiting {
+                    let text = match (&waiting.closed, waiting.count) {
+                        (Some(name), count) => {
+                            ui.label(format!("{} has closed.", who(name)));
+                            match count {
+                                1 => "Who gets your message?".into(),
+                                n => format!("Who gets your {n} messages?"),
+                            }
+                        }
+                        (None, 1) => {
+                            format!("Your message waits for {}.", named(waiting.to.as_ref()))
+                        }
+                        (None, n) => {
+                            format!("{n} messages wait for {}.", named(waiting.to.as_ref()))
+                        }
+                    };
+                    if let Some(to) = self.hand_over(ui, waiting, text) {
+                        given = Some((waiting.to.clone(), to));
+                    }
                 }
                 for to in &mail.sent {
                     ui.weak(format!("Sent to {}.", named(Some(to))))
                         .on_hover_text("It has not answered yet.");
                 }
             });
+            if let Some((from, to)) = given {
+                if let Some(id) = &to {
+                    self.company.focus(id);
+                }
+                self.desk.give(from.as_deref(), to.as_deref());
+                self.wrote_to(to);
+                ui.ctx().request_repaint();
+            }
         }
         let Some((said, before)) = self.company.unread().filter(|_| !self.ask.is_chat()) else {
             return;
@@ -469,8 +577,38 @@ impl BoardApp {
         });
         if let Some((button, to)) = chat {
             self.toggle_chat(button);
-            self.company.answer(to);
+            if let Some(id) = to {
+                self.company.focus(&id);
+            }
         }
+    }
+
+    /// What waits, as `text` to click if there is something to choose: another AI,
+    /// or none.
+    fn hand_over(&self, ui: &mut Ui, waiting: &Waiting, text: String) -> Option<Option<String>> {
+        const HOW: &str = "Ask your AI app to look at the board.";
+        let from = waiting.to.as_deref();
+        let others = Listed::new(&self.company, None, |ai| ai.open && from != Some(&*ai.id));
+        if waiting.closed.is_none() && (others.ais.is_empty() || waiting.free == 0) {
+            ui.weak(text).on_hover_text(HOW);
+            return None;
+        }
+        let (button, chosen) = choice(ui, egui::Button::new(text).small(), |ui| {
+            let to = others.pick(ui, None);
+            let drop = match waiting.free {
+                1 => "Drop it",
+                _ => "Drop them",
+            };
+            let dropped = ui.button(drop).clicked();
+            if dropped {
+                ui.close_kind(egui::UiKind::Menu);
+            }
+            to.map(Some).or(dropped.then_some(None))
+        });
+        if waiting.closed.is_none() {
+            button.on_hover_text(HOW);
+        }
+        chosen.flatten()
     }
 
     /// `/` opens the box for a message where the pointer is.
@@ -510,19 +648,20 @@ impl BoardApp {
             }
             ui.add_space(4.);
         }
-        let colors = theme::colors(ui.ctx());
-        let ais = self.company.ais();
+        let now = self.company.summary().to;
+        let there = |ai: &Seen| ai.doing != Doing::Nothing;
+        let list = Listed::new(&self.company, now.as_deref(), there);
+        let ais = &list.ais;
         if ais.is_empty() && self.has_door() {
-            ui.label("No AI connected yet.");
+            ui.label("No AI connected.");
         }
-        for ai in ais.iter().take(6) {
-            let (ink, state) = state_of(ai.doing, colors);
+        list.show(ui, |ui, ai| {
+            let ink = ink_of(ai.doing, ai.color, theme::colors(ui.ctx()));
             ui.horizontal_wrapped(|ui| {
-                lamp(ui, ink);
-                ui.label(RichText::new(who(&ai.called)).strong());
-                ui.weak(state);
+                lamp(ui, ink, ai.doing);
+                ui.label(row_of(ui, ai));
             });
-        }
+        });
         if !ais.is_empty() {
             self.say_live(ui, "To work live, tell your AI:");
         }
@@ -575,27 +714,35 @@ impl BoardApp {
 }
 
 /// `to` as a menu of the AIs whose apps are `open`. The one that is clicked.
-fn pick_ai(ui: &mut Ui, to: &str, open: &[Seen], now: Option<&str>) -> Option<String> {
-    let mut picked = None;
-    let menu = egui::ComboBox::from_id_salt("to")
-        .selected_text(RichText::new(to).strong())
-        .width(0.)
-        .wrap();
-    let menu = menu.show_ui(ui, |ui| {
+fn pick_ai(ui: &mut Ui, to: &str, open: &Listed, now: Option<&str>) -> Option<String> {
+    // The spaces are the room for the mark.
+    let button = egui::Button::new(RichText::new(format!("{to}     ")).strong()).wrap();
+    let (button, picked) = choice(ui, button, |ui| open.pick(ui, now));
+    let ink = ui.style().interact(&button).fg_stroke.color;
+    let at = button.rect.right_center() - vec2(12., 0.);
+    Icon::Open.paint(ui.painter(), at, 14., ink);
+    button.accessible_name(to);
+    picked.flatten()
+}
+
+/// A button with a list that stays until something in it is chosen.
+fn choice<T>(
+    ui: &mut Ui,
+    button: egui::Button,
+    list: impl FnOnce(&mut Ui) -> T,
+) -> (egui::Response, Option<T>) {
+    let stays = PopupCloseBehavior::CloseOnClickOutside;
+    let button = MenuButton::from_button(button).config(MenuConfig::new().close_behavior(stays));
+    let (button, shown) = button.ui(ui, |ui| {
         ui.set_width(width_for(ui.ctx(), 290.));
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-        let colors = theme::colors(ui.ctx());
-        for ai in open {
-            let (_, state) = state_of(ai.doing, colors);
-            let text = format!("{} · {state}", who(&ai.called));
-            let chosen = now == Some(&*ai.id);
-            if ui.selectable_label(chosen, text).clicked() {
-                picked = Some(ai.id.clone());
-            }
-        }
+        egui::ScrollArea::vertical()
+            .max_height(MENU)
+            // At once, or what a click adds to the list would not be seen.
+            .min_scrolled_height(MENU)
+            .show(ui, list)
+            .inner
     });
-    menu.response.accessible_name(to);
-    picked
+    (button, shown.map(|shown| shown.inner))
 }
 
 /// The dot that shows which spot on the board is meant.
@@ -616,11 +763,14 @@ mod tests {
     use super::super::tests::{app, board};
     use super::*;
     use egui::{Key, Modifiers, vec2};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use refdesk_mcp::{Agent, Host, Reply, Stop};
     use serde_json::{Value, json};
     use std::thread::{self, JoinHandle};
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     /// The folder comes first, so that it goes last: the server waits for its
     /// socket when the window closes.
@@ -634,6 +784,7 @@ mod tests {
         Agent {
             id: ai.into(),
             name: ai.split('#').next().unwrap_or_default().into(),
+            folder: None,
         }
     }
 
@@ -701,8 +852,12 @@ mod tests {
         }
         /// The name in the box is a menu.
         fn has_menu(&self) -> bool {
-            let menus = self.h.query_all_by_role(egui::accesskit::Role::ComboBox);
-            menus.count() > 0
+            let mut buttons = self.h.query_all_by_role(egui::accesskit::Role::Button);
+            buttons.any(|b| {
+                b.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.starts_with("To "))
+            })
         }
         /// What this AI is told the next time it looks.
         fn heard(&mut self, ai: &str) -> Value {
@@ -1085,14 +1240,14 @@ mod tests {
         w.h.event(egui::Event::Text("warmer".into()));
         w.h.run();
         w.click("To Codex");
-        assert!(w.shows("Codex · working") && w.shows("Pi · working"));
+        assert!(w.shows("Codex, working") && w.shows("Pi, working"));
         // Only the menu goes, by a key or a click elsewhere.
         w.h.key_press(Key::Escape);
         w.h.run();
-        assert!(!w.shows("Pi · working") && w.shows("To Codex"));
+        assert!(!w.shows("Pi, working") && w.shows("To Codex"));
         w.click("To Codex");
-        w.click("Pi · working");
-        assert!(w.shows("To Pi") && !w.shows("Codex · working"));
+        w.click("Pi, working");
+        assert!(w.shows("To Pi") && !w.shows("Codex, working"));
         assert!(w.shows("Pi is working"), "the bar says the same");
         // Typing goes on where it was.
         w.send_words(", please");
@@ -1123,7 +1278,7 @@ mod tests {
         assert!(!watch.is_finished());
         assert_eq!(w.heard("Pi")["message"], "rounder");
         w.click("To Pi");
-        assert!(w.shows("Codex · waiting for your message"));
+        assert!(w.shows("Codex, waiting for your message"));
         w.h.key_press(Key::Escape);
         w.h.run();
         // Or what it was told last would be for the next one.
@@ -1138,6 +1293,47 @@ mod tests {
         w.h.run();
         w.send_words("thinner");
         assert!(watch.join().unwrap().unwrap().text[0].contains("thinner"));
+    }
+
+    #[test]
+    fn what_waits_for_one_ai_can_be_given_to_another_or_dropped() {
+        let mut w = Window::new();
+        w.here("Pi", true);
+        w.slash();
+        w.send_words("bluer");
+        let waits = "Your message waits for Pi.";
+        w.click(waits);
+        assert!(!w.shows("Drop it"), "there is nobody else");
+        w.here("Codex", true);
+        w.click(waits);
+        assert!(!w.shows("Pi, working"));
+        w.click("Codex, working");
+        assert!(w.shows("Your message waits for Codex.") && w.shows("Codex is working"));
+        assert!(!w.shows("Drop it"));
+        assert_eq!(w.heard("Pi")["message"], Value::Null);
+        w.click("Your message waits for Codex.");
+        w.click("Drop it");
+        assert!(!w.shows("waits for"));
+        assert_eq!(w.heard("Codex")["message"], Value::Null);
+        // The next one is for the AI that the person talks to since.
+        w.slash();
+        w.send_words("warmer");
+        w.slash();
+        w.send_words("rounder");
+        w.here("Codex", false);
+        assert!(w.shows("Codex has closed.") && w.shows("Pi is"));
+        // Also beside the conversation, and with nobody there to get it.
+        let bar = w.h.state().company.summary().text;
+        w.click(&bar);
+        assert!(w.shows("Codex has closed."));
+        w.here("Pi", false);
+        w.click("Who gets your 2 messages?");
+        assert!(w.shows("Drop them") && !w.shows("Pi, "));
+        w.h.key_press(Key::Escape);
+        w.h.run();
+        w.h.state_mut().switch_ai(false);
+        w.h.run();
+        assert!(!w.shows("has closed") && !w.shows("Who gets"));
     }
 
     #[test]
@@ -1162,7 +1358,7 @@ mod tests {
         );
         w.slash();
         w.click("To Claude Code 2");
-        w.click("Claude Code · working");
+        w.click("Claude Code, working");
         assert!(w.shows("To Claude Code") && !w.shows("To Claude Code 2"));
         w.send_words("a");
         assert_eq!(w.heard("Claude Code#b")["message"], Value::Null);
@@ -1195,7 +1391,7 @@ mod tests {
         w.here("Codex", true);
         w.slash();
         w.click("To Codex");
-        w.click("Codex · working");
+        w.click("Codex, working");
         w.h.key_press(Key::Escape);
         w.h.run();
         w.call("Pi", "board_say", json!({"text": "Which one?"}))
@@ -1206,11 +1402,11 @@ mod tests {
         w.send_words("the left one");
         assert_eq!(w.heard("Codex")["message"], Value::Null);
         assert_eq!(w.heard("Pi")["message"], "the left one");
-        // The answer over, it is the one that was picked again.
+        // The person talks to that one now.
         w.click("Pi is working");
-        assert!(!w.h.state().ask.is_open() && w.shows("Codex is working"));
+        assert!(!w.h.state().ask.is_open() && w.shows("Pi is working"));
         w.slash();
-        assert!(w.shows("To Codex"));
+        assert!(w.shows("To Pi"));
         w.h.key_press(Key::Escape);
         w.h.run();
 
@@ -1273,6 +1469,6 @@ mod tests {
         fits(&w, "To Claude Code 2");
         fits(&w, "Look at what I did");
         w.click("To Claude Code 2");
-        fits(&w, "Claude Code · working");
+        fits(&w, "Claude Code, working");
     }
 }

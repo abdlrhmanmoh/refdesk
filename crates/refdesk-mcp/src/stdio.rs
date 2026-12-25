@@ -28,17 +28,20 @@ pub fn serve(host: &dyn Host, input: impl BufRead, output: impl Write + Send) ->
         input,
         output,
         tools::instructions(true),
+        None,
         false,
         &|agent, tool, args, stop| calls.run(host, agent, tool, args, stop),
     )
 }
 
 /// `refdesk mcp`: passes tool calls on to the window listening on `socket`, and answers everything else itself, so
-/// that AI apps connect while the window is closed. `closed` may know a better reason than that the window is not open.
+/// that AI apps connect while the window is closed. `closed` may know a better reason than that the window is not open,
+/// and `folder` is the name of the folder that the app works in, for the person to tell it from others.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn forward(
     socket: &Path,
     closed: &(dyn Fn() -> Option<String> + Sync),
+    folder: Option<String>,
     input: impl BufRead,
     output: impl Write + Send,
 ) -> io::Result<()> {
@@ -47,14 +50,14 @@ pub fn forward(
         input,
         output,
         tools::instructions(false),
+        folder,
         true,
         &|agent, tool, args, stop| {
+            // Only an app that uses Refdesk is at the board, not every one that could. Told now, as this call may wait
+            // for long, and the person can only write to one that is there.
+            presence.tell(socket, agent);
             let request = client::request(agent, tool, args, stop.is_told());
             let done = client::exchange(socket, &request, client::patience(tool), stop);
-            // Only an app that has used Refdesk is at the board, not every one that could.
-            if done.is_ok() {
-                presence.tell(socket, agent);
-            }
             done.unwrap_or_else(|e| {
                 let better = matches!(e, client::Failure::Closed).then(closed);
                 protocol::failed(better.flatten().unwrap_or_else(|| e.advice().to_owned()))
@@ -180,6 +183,7 @@ fn lines<W: Write + Send>(
     mut input: impl BufRead,
     output: W,
     instructions: &str,
+    folder: Option<String>,
     person: bool,
     run: &Run,
 ) -> io::Result<()> {
@@ -193,6 +197,7 @@ fn lines<W: Write + Send>(
     let mut agent = Agent {
         id: new_key()?,
         name: "AI".into(),
+        folder,
     };
     let mut words = true;
     thread::scope(|scope| {

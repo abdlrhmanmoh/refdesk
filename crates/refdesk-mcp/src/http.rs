@@ -2,7 +2,7 @@
 
 use crate::{
     Agent, MOST, Stop, beat, lock, new_key, protocol,
-    server::{PATIENCE, Shared, Sock, Until, Watcher, send},
+    server::{BUSY, PATIENCE, Shared, Sock, Until, Watcher, send},
     tools,
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -151,6 +151,7 @@ fn answer(stream: &mut TcpStream, status: u16, body: Option<&Value>, more: &str)
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Content Too Large",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     let body = body.map_or_else(String::new, Value::to_string);
@@ -216,6 +217,10 @@ fn refuse(stream: &mut TcpStream, status: u16, message: &str) -> io::Result<()> 
     let mut rest = Until(stream, Instant::now() + Duration::from_secs(1)).take(2 * MOST as u64);
     io::copy(&mut rest, &mut io::sink())?;
     Ok(())
+}
+
+pub fn busy(mut stream: TcpStream) -> io::Result<()> {
+    refuse(&mut stream, 503, BUSY)
 }
 
 /// Takes as long whatever the first wrong byte is, so the key cannot be guessed one letter at a time.
@@ -337,6 +342,7 @@ pub fn serve(shared: &Shared, mut stream: TcpStream, port: u16, path: &str) -> i
         let agent = Agent {
             id: session.map_or_else(|| name.clone(), str::to_owned),
             name,
+            folder: None,
         };
         let request = message["id"].clone();
         // Only within a session: two apps without one may well use the same request ids.

@@ -1454,6 +1454,7 @@ mod tests {
             let agent = Agent {
                 id: ai.into(),
                 name: ai.into(),
+                folder: None,
             };
             let host = self.h.state().host.clone();
             host.call(&agent, "board_read", json!({}), &Stop::default())

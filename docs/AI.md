@@ -58,6 +58,12 @@ By hand, add this to `claude_desktop_config.json`, with doubled backslashes on W
 
 Add a local **stdio** server named `refdesk`: the command is the full path of the program, and its only argument is `mcp`.
 
+## Several AIs at once
+
+Each app that you open is an AI of its own, named after the app and the folder it works in, such as **Pi · website**. What you write goes to the one you talk to: choose it in the box for a message, or click **Reply** beside what it said. An answer under a comment goes to the AI that wrote there.
+
+Some apps have all their chats share one connection. To Refdesk these are one AI: a message can arrive in any of these chats, and they share one undo.
+
 ## Without a window
 
 An AI can also work on a board file by itself. Set the arguments to `["mcp", "--headless", "/home/YOU/Study.refdesk"]`. The server opens the board, or creates it, and saves every edit. It reads files only from the board's folder; add `"--allow", "FOLDER"` for each other folder. Stop it before you open that board in the window. Undo ends with the session. This works without the window ever having been set up, but not if you switched AI assistants off in the settings.

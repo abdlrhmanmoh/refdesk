@@ -305,6 +305,7 @@ pub(super) fn write_to_ai(h: &mut Harness<BoardApp>) {
     let agent = refdesk_mcp::Agent {
         id: "cli".into(),
         name: "Terminal".into(),
+        folder: None,
     };
     drop(h.state().company.enter(&agent, false));
     h.key_press(egui::Key::Slash);

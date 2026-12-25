@@ -52,6 +52,7 @@ fn main() -> anyhow::Result<()> {
         ["forward", socket] => forward(
             Path::new(socket),
             &|| None,
+            None,
             io::stdin().lock(),
             io::stdout(),
         )?,

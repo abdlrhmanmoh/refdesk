@@ -1,6 +1,7 @@
 //! The buttons of the window. Their pictures are those of Lucide, in
 //! `assets/icons` with their licence, drawn at the pixels they have on the screen.
 
+use crate::company::Doing;
 use crate::theme;
 use egui::{
     Color32, Context, Id, Painter, Pos2, Rect, Response, Stroke, TextureHandle, Ui, Widget, pos2,
@@ -143,15 +144,34 @@ fn colored(svg: &[u8], side: u32) -> egui::ColorImage {
     egui::ColorImage::new([side as usize; 2], pixels.collect())
 }
 
+/// The light of an AI: full while it listens, a ring while it is only there, and
+/// both while it works. Its color says which AI it is.
+fn light(painter: &Painter, at: Pos2, ink: Color32, doing: Doing) {
+    match doing {
+        Doing::Listening => drop(painter.circle_filled(at, 4., ink)),
+        Doing::Working => {
+            painter.circle_filled(at, 2., ink);
+            painter.circle_stroke(at, 4., (1.2, ink));
+        }
+        Doing::Here | Doing::Nothing => drop(painter.circle_stroke(at, 3.5, (1.4, ink))),
+    }
+}
+
 /// The same lamp, only to look at.
-pub(super) fn lamp(ui: &mut Ui, ink: Color32) {
+pub(super) fn lamp(ui: &mut Ui, ink: Color32, doing: Doing) {
     let (rect, _) = ui.allocate_exact_size(vec2(12., 18.), egui::Sense::empty());
-    ui.painter().circle_filled(rect.center(), 4., ink);
+    light(ui.painter(), rect.center(), ink, doing);
+}
+
+/// A bit of the color of an AI, before what it did.
+pub(super) fn bead(ui: &mut Ui, ink: Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(8., 14.), egui::Sense::empty());
+    ui.painter().circle_filled(rect.center(), 2.5, ink);
 }
 
 /// A lamp to click that says how things are. A `compact` one leaves the words to
 /// screen readers and the pointer resting on it.
-pub(super) fn dot(ui: &mut Ui, ink: Color32, text: &str, compact: bool) -> Response {
+pub(super) fn dot(ui: &mut Ui, ink: Color32, doing: Doing, text: &str, compact: bool) -> Response {
     // The spaces are the room for the lamp drawn below.
     let shown = match compact {
         true => "     ".into(),
@@ -163,7 +183,7 @@ pub(super) fn dot(ui: &mut Ui, ink: Color32, text: &str, compact: bool) -> Respo
         true => button.rect.center(),
         false => button.rect.left_center() + vec2(12., 0.),
     };
-    ui.painter().circle_filled(at, 4., ink);
+    light(ui.painter(), at, ink, doing);
     match compact {
         true => button.on_hover_text(text),
         false => button,

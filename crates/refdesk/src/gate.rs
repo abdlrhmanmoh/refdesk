@@ -132,7 +132,7 @@ fn own_folder(storage: &Storage) -> PathBuf {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Question {
     pub ticket: u64,
-    /// The name the AI gives itself.
+    /// What the window calls the AI.
     pub agent: String,
     pub folder: PathBuf,
     /// The files in it that the call wants, at least one.
@@ -177,11 +177,10 @@ pub struct Late {
 }
 
 impl Waiting {
-    /// Whether an AI of the same name wants one of the same files. Its app may have
-    /// been started again meanwhile.
-    fn is_like(&self, other: &Question) -> bool {
-        let mine = &self.question;
-        mine.agent == other.agent && mine.files.iter().any(|f| other.files.contains(f))
+    /// Whether the same AI wants one of these files. Not by its name, which can be
+    /// that of another once an app is closed.
+    fn is_like(&self, agent: &str, files: &[PathBuf]) -> bool {
+        self.agent == agent && self.question.files.iter().any(|f| files.contains(f))
     }
 
     /// When it goes away without an answer.
@@ -339,7 +338,8 @@ impl Gate {
             state.tickets += 1;
             question.ticket = state.tickets;
             // Asked again, so that is the one to answer.
-            state.waiting.retain(|w| !(w.late && w.is_like(&question)));
+            let same = |w: &Waiting| w.late && w.is_like(&agent.id, &question.files);
+            state.waiting.retain(|w| !same(w));
             state.waiting.push(Waiting {
                 question: Arc::new(question),
                 agent: agent.id.clone(),
@@ -369,7 +369,8 @@ impl Gate {
             }
             let mut gone = state.waiting.remove(at);
             let mut open = state.waiting.iter().filter(|w| w.outcome.is_none());
-            if outcome.is_none() && !stop.has_left() && !open.any(|w| w.is_like(&gone.question)) {
+            let again = open.any(|w| w.is_like(&gone.agent, &gone.question.files));
+            if outcome.is_none() && !stop.has_left() && !again {
                 gone.late = true;
                 state.waiting.push(gone);
                 let late = |w: &&Waiting| w.late;
@@ -534,6 +535,7 @@ mod tests {
         Agent {
             id: id.into(),
             name: format!("AI {id}"),
+            folder: None,
         }
     }
 
@@ -844,6 +846,32 @@ mod tests {
         assert!(d.gate.question().is_none());
         assert!(d.gate.answer(ticket, Answer::Folder).is_empty());
         assert!(d.read("pics2/d.png").is_err());
+    }
+
+    /// Once an AI is closed, another can have its name.
+    #[test]
+    fn a_question_is_replaced_by_the_ai_that_asked_it_and_not_by_its_name() {
+        let d = Desk::new();
+        miss(&d, "a", &["pics/a.png"]);
+        let late = d.gate.question().unwrap().0.ticket;
+        let other = Agent {
+            id: "b".into(),
+            ..ai("a")
+        };
+        let paths = [d.root.join("pics/a.png")];
+        thread::scope(|scope| {
+            let ask = || {
+                let round = d.gate.round();
+                d.gate
+                    .admit(&other, &d.storage, &paths, round, &Stop::default())
+            };
+            let call = scope.spawn(ask);
+            let new = d.after(late);
+            assert_eq!(d.gate.question().unwrap().1, 1, "both are asked");
+            d.gate.answer(new.ticket, Answer::No);
+            assert!(call.join().unwrap().is_err());
+        });
+        assert_eq!(d.gate.question().unwrap().0.ticket, late);
     }
 
     #[test]

@@ -841,6 +841,7 @@ pub(super) mod tests {
         let agent = refdesk_mcp::Agent {
             id: "cli".into(),
             name: "Terminal".into(),
+            folder: None,
         };
         drop(w.h.state().company.enter(&agent, false));
         w.select(&[2]);

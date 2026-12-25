@@ -189,8 +189,10 @@ impl BoardApp {
         }
         let (text, files) = (go_on(&late), late.question.files.clone());
         self.company.hear(&allowed(&late));
-        let board = lock(&self.board);
-        self.desk.allow(&board, text, files, late.agent);
+        let id = late.agent;
+        self.desk.allow(&lock(&self.board), text, files, id.clone());
+        // It may have been closed just now, and nobody else is to have this.
+        self.host.closed(&id);
     }
 }
 
@@ -206,7 +208,7 @@ fn card(ui: &mut Ui, question: &Question, more: usize, ready: bool, room: f32) -
             }
         });
     let folder = plainly(&platform::shown(&question.folder));
-    ui.weak("The AI can then see what is in it.");
+    ui.weak("AIs can then see what is in it.");
     ui.add_space(4.);
     let mut answer = None;
     let only = match question.files.len() {
@@ -291,6 +293,7 @@ mod tests {
             let agent = Agent {
                 id: ai.into(),
                 name: ai.into(),
+                folder: None,
             };
             thread::spawn(move || {
                 host.ask(&agent, tool, &args, &stop)?;
@@ -371,6 +374,8 @@ mod tests {
         let real = platform::resolve(&d.picture("a.png"));
         assert!(d.shows(&platform::shown(&real)));
         assert!(d.shows(&platform::shown(real.parent().unwrap())));
+        // What is allowed counts for every AI.
+        assert!(d.shows("AIs can then see what is in it.") && !d.shows("The AI can"));
         // The person works on, and so do the same AI and others.
         lock(&d.h.state().board).selection = vec![3];
         d.h.key_press(Key::Delete);
@@ -566,6 +571,7 @@ mod tests {
         let agent = Agent {
             id: "Pi".into(),
             name: "Pi".into(),
+            folder: None,
         };
         miss(&mut d, "Pi", "a.png");
         // Known to be there, although no other call of it has come yet.

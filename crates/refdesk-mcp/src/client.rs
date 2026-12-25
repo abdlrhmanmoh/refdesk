@@ -71,6 +71,9 @@ pub fn read_line(r: &mut impl Read, most: usize) -> io::Result<Vec<u8>> {
 /// `told`: the client hears that the call still runs, so the person may take their time.
 pub fn request(agent: &Agent, tool: &str, args: Value, told: bool) -> Vec<u8> {
     let mut line = json!({"agent": {"id": agent.id, "name": agent.name}, "tool": tool});
+    if let Some(folder) = &agent.folder {
+        line["agent"]["folder"] = json!(folder);
+    }
     line["args"] = args;
     if told {
         line["told"] = json!(true);
@@ -89,7 +92,8 @@ pub fn exchange(
     stop: &Stop,
 ) -> Result<Value, Failure> {
     let mut stream = UnixStream::connect(socket).map_err(|_| Failure::Closed)?;
-    send(&mut stream, request).map_err(|_| Failure::Lost)?;
+    // One that has no room answers without waiting for all of it, so look for an answer either way.
+    let sent = send(&mut stream, request);
     // Short reads, to notice a cancellation.
     stream
         .read_within(Duration::from_millis(100))
@@ -102,6 +106,7 @@ pub fn exchange(
         match reader.read_until(b'\n', &mut line) {
             Ok(_) if line.ends_with(b"\n") => break,
             Ok(_) => return Err(Failure::Lost),
+            Err(_) if sent.is_err() => return Err(Failure::Lost),
             Err(e)
                 if matches!(
                     e.kind(),
@@ -127,7 +132,7 @@ pub fn exchange(
 /// What a connection asks for that only says that the app is there, for as long as it lasts.
 pub(crate) const HERE: &str = "here";
 
-/// Tells the window that an app is there, from its first call that reached the window until this is dropped.
+/// Tells the window that an app is there, from its first call to an open window until this is dropped.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct Presence(Arc<Mutex<Link>>);
@@ -176,6 +181,7 @@ pub fn call(socket: &Path, tool: &str, args: Value) -> Result<Reply> {
     let agent = Agent {
         id: "cli".into(),
         name: "Terminal".into(),
+        folder: None,
     };
     // Someone at a terminal waits as long as it takes.
     let line = request(&agent, tool, args, true);

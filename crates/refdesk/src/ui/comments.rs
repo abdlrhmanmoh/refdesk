@@ -5,7 +5,7 @@
 use super::{BoardApp, assistants, lock};
 use crate::company::who;
 use crate::theme;
-use egui::{Align2, Key, Modifiers, Order, Pos2, RichText, Sense, Ui, vec2};
+use egui::{Align2, Key, Modifiers, Order, Pos2, Sense, Ui, vec2};
 use refdesk_core::{Extra, Item, Pt, document::Comment};
 use refdesk_engine::board::By;
 use refdesk_ui::Tool;
@@ -42,25 +42,6 @@ pub(super) fn field() -> egui::Id {
     egui::Id::unique("comment_answer")
 }
 
-fn by(name: &str) -> &str {
-    match name {
-        "" => "You",
-        name => who(name),
-    }
-}
-
-/// The first words, for a list and for screen readers.
-fn brief(comment: &Comment) -> String {
-    let Some(first) = comment.thread.first() else {
-        return "Comment".into();
-    };
-    let mut text: String = first.text.chars().take(60).collect();
-    if text.len() < first.text.len() {
-        text.push('…');
-    }
-    format!("{}: {}", by(&first.by), text.replace('\n', " "))
-}
-
 enum Press {
     Open(u64),
     Close,
@@ -70,6 +51,29 @@ enum Press {
 }
 
 impl BoardApp {
+    /// Who wrote part `n` of a comment, as the rest of the window calls it, and in
+    /// which color while it is open.
+    fn by(&self, comment: &Comment, n: usize) -> (String, Option<usize>) {
+        let name = &comment.thread[n].by;
+        match self.company.author(comment.id, n) {
+            _ if name.is_empty() => ("You".into(), None),
+            Some((called, id)) => (who(&called).into(), self.company.color(&id)),
+            None => (who(name).into(), None),
+        }
+    }
+
+    /// The first words, for a list and for screen readers.
+    fn brief(&self, comment: &Comment) -> String {
+        let Some(first) = comment.thread.first() else {
+            return "Comment".into();
+        };
+        let mut text: String = first.text.chars().take(60).collect();
+        if text.len() < first.text.len() {
+            text.push('…');
+        }
+        format!("{}: {}", self.by(comment, 0).0, text.replace('\n', " "))
+    }
+
     /// Whether something else has the board.
     fn quiet(&self) -> bool {
         self.widget.busy()
@@ -183,7 +187,11 @@ impl BoardApp {
         let mut press = None;
         for comment in &open {
             let chosen = self.comments.open == Some(comment.id);
-            if pin(ctx, comment, spots[&comment.id], chosen, !quiet) {
+            let words = self.brief(comment);
+            let last = comment.thread.iter().rposition(|m| !m.by.is_empty());
+            let color = last.and_then(|n| self.by(comment, n).1);
+            let look = (chosen, !quiet, color);
+            if pin(ctx, comment, words, spots[&comment.id], look) {
                 press = Some(match chosen {
                     true => Press::Close,
                     false => Press::Open(comment.id),
@@ -206,6 +214,8 @@ impl BoardApp {
         let Some(press) = press else {
             return;
         };
+        // The AI that what is written here is for.
+        let mut to = None;
         let done = match press {
             Press::Open(id) => {
                 self.comments = Comments::on(id);
@@ -221,7 +231,9 @@ impl BoardApp {
                 match text.is_empty() {
                     true => Ok(()),
                     false => board.reply(id, &text, By::PERSON).map(|()| {
-                        self.desk.commented(&board, self.company.chosen());
+                        let comment = board.doc.comments.iter().find(|c| c.id == id);
+                        to = comment.and_then(|c| self.company.answers(c));
+                        self.desk.commented(&board, to.clone());
                         self.comments.answer.clear();
                     }),
                 }
@@ -235,7 +247,8 @@ impl BoardApp {
                         // The item may be gone by now.
                         let on = new.on.filter(|id| board.get(*id).is_some());
                         board.add_comment(on, at, &text, By::PERSON).map(|_| {
-                            self.desk.commented(&board, self.company.chosen());
+                            to = self.company.focused();
+                            self.desk.commented(&board, to.clone());
                             self.comments = Comments::default();
                         })
                     }
@@ -253,6 +266,7 @@ impl BoardApp {
         if let Err(e) = done {
             self.error = Some(format!("{e:#}"));
         }
+        self.wrote_to(to);
         ctx.request_repaint();
     }
 
@@ -295,8 +309,9 @@ impl BoardApp {
                                 .min_scrolled_height(height)
                                 .stick_to_bottom(true)
                                 .show(ui, |ui| {
-                                    for said in &comment.thread {
-                                        ui.label(RichText::new(by(&said.by)).strong().size(12.));
+                                    for (n, said) in comment.thread.iter().enumerate() {
+                                        let (by, color) = self.by(comment, n);
+                                        ui.label(assistants::name_of_ai(ui, &by, color, 12.));
                                         ui.add(egui::Label::new(&said.text).wrap());
                                         ui.add_space(4.);
                                     }
@@ -349,7 +364,7 @@ impl BoardApp {
         assistants::title(ui, "Comments");
         let mut show = None;
         for comment in open.iter().rev().take(LISTED) {
-            let text = brief(comment);
+            let text = self.brief(comment);
             ui.horizontal_wrapped(|ui| {
                 let button = ui.small_button("Show");
                 if button.accessible_name(format!("Show {text}")).clicked() {
@@ -382,8 +397,15 @@ impl BoardApp {
     }
 }
 
-/// A mark on the board. True when it is clicked.
-fn pin(ctx: &egui::Context, comment: &Comment, at: Pos2, chosen: bool, on: bool) -> bool {
+/// A mark on the board. True when it is clicked. It is open or not, can be clicked
+/// or not, and has the color of the AI that wrote there last.
+fn pin(
+    ctx: &egui::Context,
+    comment: &Comment,
+    words: String,
+    at: Pos2,
+    (chosen, on, color): (bool, bool, Option<usize>),
+) -> bool {
     let shown = egui::Area::new(egui::Id::unique("pin").with(comment.id))
         .order(Order::Middle)
         .interactable(on)
@@ -393,7 +415,6 @@ fn pin(ctx: &egui::Context, comment: &Comment, at: Pos2, chosen: bool, on: bool)
         .show(ctx, |ui| {
             let sense = if on { Sense::CLICK } else { Sense::empty() };
             let (rect, response) = ui.allocate_exact_size(vec2(2., 2.) * RADIUS, sense);
-            let words = brief(comment);
             let name = format!("Comment, {words}");
             response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, name.as_str()));
@@ -414,6 +435,10 @@ fn pin(ctx: &egui::Context, comment: &Comment, at: Pos2, chosen: bool, on: bool)
                 egui::FontId::proportional(13.),
                 colors.mark_text,
             );
+            if let Some(color) = color {
+                let at = rect.right_bottom() - vec2(4., 4.);
+                painter.circle(at, 4.5, colors.ai(color), (1.5, colors.panel));
+            }
             response.on_hover_text(words).clicked()
         });
     shown.inner
@@ -707,6 +732,7 @@ mod tests {
         let ais = ["One", "Two"].map(|name| Agent {
             id: name.into(),
             name: name.into(),
+            folder: None,
         });
         for ai in &ais {
             drop(w.h.state().company.enter(ai, false));
@@ -717,7 +743,7 @@ mod tests {
             let reply = host.call(ai, "board_read", json!({"limit": 0}), &Stop::default());
             reply.unwrap().text[0].contains("new_comments")
         };
-        w.h.state().company.pick("One");
+        w.h.state().company.focus("One");
         w.h.state_mut().new_comment(None, [0., 0.]);
         w.h.run();
         w.h.event(egui::Event::Text("Here".into()));
@@ -727,7 +753,7 @@ mod tests {
         assert!(w.shows("Your message waits for One."));
         assert!(!told(&w, &ais[1]) && told(&w, &ais[0]));
         // So does an answer.
-        w.h.state().company.pick("Two");
+        w.h.state().company.focus("Two");
         w.click("Comment, You: Here");
         w.h.get_by_label("Answer").focus();
         w.h.run();
@@ -736,5 +762,32 @@ mod tests {
         w.h.key_press(Key::Enter);
         w.h.run();
         assert!(!told(&w, &ais[0]) && told(&w, &ais[1]));
+
+        // Once the other one has written there, it is for that one, and the person
+        // still talks to the same.
+        let id = lock(&w.h.state().board).doc.comments[0].id;
+        let answer = json!({"ops": [{"op": "reply", "comment": id, "text": "Like this?"}]});
+        let host = w.h.state().host.clone();
+        host.call(&ais[0], "board_edit", answer, &Stop::default())
+            .unwrap();
+        w.h.run();
+        assert!(w.shows("One") && w.shows("Like this?"));
+        let answers = |w: &mut Window, text: &str| {
+            w.h.get_by_label("Answer").focus();
+            w.h.run();
+            w.h.event(egui::Event::Text(text.into()));
+            w.h.run();
+            w.h.key_press(Key::Enter);
+            w.h.run();
+        };
+        answers(&mut w, "Yes");
+        assert!(!told(&w, &ais[1]) && told(&w, &ais[0]));
+        assert_eq!(w.h.state().company.focused().as_deref(), Some("Two"));
+        // That one closed, it is for whom they talk to.
+        told(&w, &ais[0]);
+        w.h.state().host.here(&ais[0], false);
+        w.h.run();
+        answers(&mut w, "Hello?");
+        assert!(told(&w, &ais[1]));
     }
 }
