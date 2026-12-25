@@ -51,6 +51,10 @@ pub trait Host: Send + Sync {
 
     /// The app of an agent that has called is there from now on, or has gone.
     fn here(&self, _: &Agent, _there: bool) {}
+
+    /// The answer to the call with this `stop` did not reach `refdesk mcp`: the call was cancelled or the connection
+    /// ended while it was on its way. Only told of the private socket, and an app can drop an answer without a word.
+    fn lost(&self, _: &Agent, _: &Stop) {}
 }
 
 /// Who is calling.
@@ -154,7 +158,8 @@ impl Stop {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *woken = false;
     }
-    fn is(&self, other: &Stop) -> bool {
+    /// Whether both belong to the same call.
+    pub fn is(&self, other: &Stop) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }

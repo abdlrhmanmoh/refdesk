@@ -166,6 +166,23 @@ fn damaged_socket_lines_and_clients_that_go_away() {
 }
 
 #[test]
+fn an_answer_that_nobody_took_is_reported_and_no_other() {
+    let w = Window::open();
+    let lost = || w.host.lost.lock().unwrap().clone();
+    for _ in 0..100 {
+        call(&w.socket, "board_read", json!({})).unwrap();
+    }
+    let mut c = Client::forwarder(w.socket.clone());
+    c.say(&tool(1, "board_watch", json!({})));
+    until(|| *w.host.watching.lock().unwrap() == 1);
+    assert!(lost().is_empty());
+    c.say(&cancel(1));
+    until(|| lost().len() == 1);
+    assert_eq!(lost()[0], w.host.log.lock().unwrap().last().unwrap().0.id);
+    c.close();
+}
+
+#[test]
 fn headless_watches_beside_changes_and_keeps_their_order() {
     let host = Arc::new(Fake::default());
     let mut c = Client::headless(host.clone());
