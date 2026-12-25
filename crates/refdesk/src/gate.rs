@@ -5,7 +5,8 @@
 //! Free are the files in the board's own folder. For any other the person is
 //! asked in the window, once per folder; without a window there are only the
 //! folders given with `--allow`. What the person allows lasts as long as the
-//! board is open in the window and is never written down.
+//! board is open in the window and is never written down. A question that nobody
+//! answered in time stays, and can still be answered when its AI has gone on.
 //!
 //! Whether a file is there is no reason to ask or not: an AI that may not read
 //! a folder is not told what is in it.
@@ -30,6 +31,8 @@ const SAME_NO: Duration = Duration::from_secs(5);
 /// Longer than any path that works on Linux and macOS, and than any in use on
 /// Windows.
 const LONGEST_PATH: usize = 4096;
+/// The most questions kept that no AI waits for any more.
+const LATE: usize = 10;
 
 pub const LEAVING: &str = "Refdesk is closing or opening another board, so nothing was changed. \
                            Read the board again before trying again.";
@@ -134,6 +137,8 @@ pub struct Question {
     pub folder: PathBuf,
     /// The files in it that the call wants, at least one.
     pub files: Vec<PathBuf>,
+    /// The same as the AI wrote them, without where links lead.
+    pub named: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,10 +162,28 @@ struct Waiting {
     end: Instant,
     /// Since when it is the one the person sees.
     since: Option<Instant>,
+    /// It ran out: no call waits for it, but the person can still answer.
+    late: bool,
     outcome: Option<Outcome>,
 }
 
+/// The person allowed this after its AI had stopped waiting.
+pub struct Late {
+    /// The id of that AI.
+    pub agent: String,
+    pub question: Arc<Question>,
+    /// They allowed all of the folder.
+    pub folder: bool,
+}
+
 impl Waiting {
+    /// Whether an AI of the same name wants one of the same files. Its app may have
+    /// been started again meanwhile.
+    fn is_like(&self, other: &Question) -> bool {
+        let mine = &self.question;
+        mine.agent == other.agent && mine.files.iter().any(|f| other.files.contains(f))
+    }
+
     /// When it goes away without an answer.
     fn until(&self, patience: Duration) -> Instant {
         // A client that hears that its call still runs does not give up on it.
@@ -176,11 +199,10 @@ struct State {
     files: Vec<PathBuf>,
     /// The latest no to each AI and folder.
     refused: Vec<(String, PathBuf, Instant)>,
-    /// Oldest first; the person sees the first that is still open.
+    /// Oldest first; the person sees the first that is still open, and those that
+    /// ran out only after all others.
     waiting: Vec<Waiting>,
     tickets: u64,
-    /// The AI and file of the latest question that nobody answered.
-    missed: Option<(String, PathBuf)>,
     /// Goes up each time the window leaves its board.
     round: u64,
     patience: Duration,
@@ -202,7 +224,6 @@ impl Gate {
                 refused: Vec::new(),
                 waiting: Vec::new(),
                 tickets: 0,
-                missed: None,
                 round: 0,
                 patience: PATIENCE,
             }),
@@ -249,7 +270,7 @@ impl Gate {
             // Looked at again after each answer, as it can cover several.
             let allowed = self.allowed(storage);
             // In this order a folder comes before those in it.
-            let mut wanted: BTreeMap<PathBuf, (PathBuf, BTreeSet<PathBuf>)> = BTreeMap::new();
+            let mut wanted: BTreeMap<PathBuf, (Vec<PathBuf>, BTreeSet<PathBuf>)> = BTreeMap::new();
             let mut paths = paths.to_vec();
             // The files of a model come after the model itself.
             if paths.iter().all(|path| allowed.may(path)) {
@@ -259,15 +280,25 @@ impl Gate {
                 let real = allowed.resolve(&path)?;
                 if !allowed.covers(&real) {
                     let folder = real.parent().unwrap_or(&real).to_owned();
-                    let of = wanted.entry(folder);
-                    of.or_insert((path, BTreeSet::new())).1.insert(real);
+                    let (named, files) = wanted.entry(folder).or_default();
+                    if files.insert(real) {
+                        named.push(path);
+                    }
                 }
             }
-            let Some((folder, (path, files))) = wanted.pop_first() else {
+            let Some((folder, (named, files))) = wanted.pop_first() else {
                 return Ok(());
             };
+            let path = named[0].clone();
             let shown = path.display();
-            match self.ask(agent, folder, files, round, end, stop) {
+            let question = Question {
+                ticket: 0,
+                agent: agent.name.clone(),
+                folder,
+                files: files.into_iter().collect(),
+                named,
+            };
+            match self.ask(agent, question, round, end, stop) {
                 Some(Outcome::Yes) => {}
                 Some(Outcome::No) => bail!(
                     "The person did not allow Refdesk to read {shown}, so nothing was changed. \
@@ -287,8 +318,7 @@ impl Gate {
     fn ask(
         &self,
         agent: &Agent,
-        folder: PathBuf,
-        files: BTreeSet<PathBuf>,
+        mut question: Question,
         round: u64,
         end: Instant,
         stop: &Stop,
@@ -302,23 +332,21 @@ impl Gate {
             if state
                 .refused
                 .iter()
-                .any(|r| r.0 == agent.id && r.1 == folder)
+                .any(|r| r.0 == agent.id && r.1 == question.folder)
             {
                 return Some(Outcome::No);
             }
             state.tickets += 1;
-            let question = Question {
-                ticket: state.tickets,
-                agent: agent.name.clone(),
-                folder,
-                files: files.into_iter().collect(),
-            };
+            question.ticket = state.tickets;
+            // Asked again, so that is the one to answer.
+            state.waiting.retain(|w| !(w.late && w.is_like(&question)));
             state.waiting.push(Waiting {
                 question: Arc::new(question),
                 agent: agent.id.clone(),
                 stop: stop.clone(),
                 end,
                 since: None,
+                late: false,
                 outcome: None,
             });
             state.next();
@@ -339,12 +367,17 @@ impl Gate {
             if outcome.is_none() && !stop.has_left() && !left.is_zero() {
                 continue;
             }
-            let gone = state.waiting.remove(at).question;
-            if outcome.is_none() && !stop.has_left() {
-                state.missed = Some((
-                    gone.agent.clone(),
-                    gone.files.first().cloned().unwrap_or_default(),
-                ));
+            let mut gone = state.waiting.remove(at);
+            let mut open = state.waiting.iter().filter(|w| w.outcome.is_none());
+            if outcome.is_none() && !stop.has_left() && !open.any(|w| w.is_like(&gone.question)) {
+                gone.late = true;
+                state.waiting.push(gone);
+                let late = |w: &&Waiting| w.late;
+                if state.waiting.iter().filter(late).count() > LATE
+                    && let Some(oldest) = state.waiting.iter().position(|w| w.late)
+                {
+                    state.waiting.remove(oldest);
+                }
             }
             state.next();
             break outcome;
@@ -356,22 +389,17 @@ impl Gate {
     /// The question to show, and how many wait behind it.
     pub fn question(&self) -> Option<(Arc<Question>, usize)> {
         let state = self.state();
-        let mut open = state.waiting.iter().filter(|w| w.outcome.is_none());
-        let first = open.next()?.question.clone();
-        Some((first, open.count()))
+        let open = state.waiting.iter().filter(|w| w.outcome.is_none());
+        let first = open.clone().find(|w| !w.late).or(open.clone().next())?;
+        Some((first.question.clone(), open.count() - 1))
     }
 
-    /// How long the question on screen still waits.
+    /// How long the question on screen still waits. `None` if it ran out.
     pub fn left(&self) -> Option<Duration> {
         let state = self.state();
-        let first = state.waiting.iter().find(|w| w.outcome.is_none())?;
-        let until = first.until(state.patience);
+        let mut open = state.waiting.iter().filter(|w| w.outcome.is_none());
+        let until = open.find(|w| !w.late)?.until(state.patience);
         Some(until.saturating_duration_since(Instant::now()))
-    }
-
-    /// The AI and file of a question that ran out, once.
-    pub fn take_missed(&self) -> Option<(String, PathBuf)> {
-        self.state().missed.take()
     }
 
     /// What the person allowed besides the board's own folder: folders with all
@@ -389,8 +417,9 @@ impl Gate {
         state.files.retain(|p| p != path);
     }
 
-    /// The person's answer. It also settles what else waits for the same.
-    pub fn answer(&self, ticket: u64, answer: Answer) {
+    /// The person's answer. It also settles what else waits for the same. Returns
+    /// what it allowed that no call waits for, as somebody has to tell those AIs.
+    pub fn answer(&self, ticket: u64, answer: Answer) -> Vec<Late> {
         let mut state = self.state();
         let State {
             folders,
@@ -401,7 +430,7 @@ impl Gate {
         } = &mut *state;
         let mut open = waiting.iter().filter(|w| w.outcome.is_none());
         let Some(asked) = open.find(|w| w.question.ticket == ticket) else {
-            return;
+            return Vec::new();
         };
         let (question, agent) = (asked.question.clone(), asked.agent.clone());
         match answer {
@@ -432,7 +461,16 @@ impl Gate {
             }
             other.stop.wake();
         }
+        let settled = waiting.extract_if(.., |w| w.late && w.outcome.is_some());
+        let allowed = settled.filter(|w| matches!(w.outcome, Some(Outcome::Yes)));
+        let allowed = allowed.map(|w| Late {
+            folder: answer == Answer::Folder && w.question.folder.starts_with(&question.folder),
+            agent: w.agent,
+            question: w.question,
+        });
+        let allowed = allowed.collect();
         state.next();
+        allowed
     }
 
     /// The window is about to leave its board: nobody is asked any more. Call
@@ -440,6 +478,7 @@ impl Gate {
     pub fn end_questions(&self) {
         let mut state = self.state();
         state.round += 1;
+        state.waiting.retain(|w| !w.late);
         for one in &mut state.waiting {
             one.outcome.get_or_insert(Outcome::Leaving);
             one.stop.wake();
@@ -454,7 +493,6 @@ impl Gate {
         state.folders.clear();
         state.files.clear();
         state.refused.clear();
-        state.missed = None;
     }
 
     #[cfg(test)]
@@ -466,7 +504,8 @@ impl Gate {
 impl State {
     /// Start the clock of the question that is now the one to show.
     fn next(&mut self) {
-        let first = self.waiting.iter_mut().find(|w| w.outcome.is_none());
+        let mut open = self.waiting.iter_mut().filter(|w| w.outcome.is_none());
+        let first = open.find(|w| !w.late);
         if let Some(first) = first
             && first.since.is_none()
         {
@@ -748,10 +787,86 @@ mod tests {
             }
             assert!(later - at >= patience / 2, "{:?}", later - at);
         });
+        // Both can still be answered, and nobody counts the time.
+        assert_eq!(d.gate.question().unwrap().1, 1);
+        assert_eq!(d.gate.left(), None);
+        // It was no answer: the next try asks again, instead of the old question.
+        d.gate.set_patience(PATIENCE);
+        thread::scope(|scope| {
+            let call = scope.spawn(|| d.admit("a", &["pics/a.png"], &Stop::default()));
+            let again = d.after(2);
+            assert_eq!(d.gate.question().unwrap().1, 1);
+            d.gate.answer(again.ticket, Answer::Files);
+            assert_eq!(call.join().unwrap(), Ok(()));
+        });
+        let (left, more) = d.gate.question().unwrap();
+        assert_eq!((left.agent.as_str(), more), ("AI b", 0));
+    }
+
+    /// Have a question run out, with `named` as its files.
+    fn miss(d: &Desk, agent: &str, named: &[&str]) {
+        d.gate.set_patience(Duration::from_millis(20));
+        let done = d.admit(agent, named, &Stop::default());
+        assert!(done.unwrap_err().contains("has not answered"));
+        d.gate.set_patience(PATIENCE);
+    }
+
+    #[test]
+    fn a_question_that_ran_out_can_be_allowed_or_not() {
+        let d = Desk::new();
+        miss(&d, "a", &["pics/../pics/a.png"]);
+        let late = |answer| {
+            let allowed = d.gate.answer(d.gate.question().unwrap().0.ticket, answer);
+            let told = allowed.into_iter().map(|l| (l.agent, l.folder));
+            (told.collect::<Vec<_>>(), d.gate.question().is_none())
+        };
+        // What it is told of is what it asked for, not where that leads.
+        let named = d.gate.question().unwrap().0.named.clone();
+        assert_eq!(named, [d.root.join("pics/../pics/a.png")]);
+        assert_eq!(late(Answer::Files), (vec![("a".into(), false)], true));
+        d.free(&["pics/a.png"]);
+        assert!(d.read("pics/b.png").is_err());
+
+        miss(&d, "a", &["pics/b.png"]);
+        assert_eq!(late(Answer::No), (Vec::new(), true));
+        assert!(d.read("pics/b.png").is_err());
+
+        // The answer to one settles the other, and each AI is told.
+        miss(&d, "b", &["pics/b.png"]);
+        miss(&d, "c", &["pics/sub/c.png"]);
+        let both = vec![("b".into(), true), ("c".into(), true)];
+        assert_eq!(late(Answer::Folder), (both, true));
+
+        // It ends with the board.
+        miss(&d, "a", &["pics2/d.png"]);
+        let ticket = d.gate.question().unwrap().0.ticket;
+        d.gate.end_questions();
         assert!(d.gate.question().is_none());
-        // It was no answer: the next try asks again.
-        let (done, _) = d.asked(&["pics/a.png"], &[Answer::Files]);
-        assert_eq!(done, Ok(()));
+        assert!(d.gate.answer(ticket, Answer::Folder).is_empty());
+        assert!(d.read("pics2/d.png").is_err());
+    }
+
+    #[test]
+    fn a_question_somebody_waits_for_comes_before_one_that_ran_out() {
+        let d = Desk::new();
+        miss(&d, "a", &["pics/a.png"]);
+        let late = d.gate.question().unwrap().0.ticket;
+        thread::scope(|scope| {
+            let call = scope.spawn(|| d.admit("b", &["pics2/d.png"], &Stop::default()));
+            let new = d.after(late);
+            assert_eq!(new.agent, "AI b");
+            assert_eq!(d.gate.question().unwrap().1, 1);
+            assert!(d.gate.left().is_some());
+            assert!(d.gate.answer(new.ticket, Answer::Files).is_empty());
+            assert_eq!(call.join().unwrap(), Ok(()));
+        });
+        assert_eq!(d.gate.question().unwrap().0.ticket, late);
+        // They do not pile up.
+        for n in 0..LATE + 5 {
+            miss(&d, "a", &[&format!("pics/new{n}.png")]);
+        }
+        assert_eq!(d.gate.question().unwrap().1, LATE - 1);
+        assert_ne!(d.gate.question().unwrap().0.ticket, late);
     }
 
     /// A call has one end for all its questions, and the window counts down to it.
@@ -764,11 +879,13 @@ mod tests {
                 agent: String::new(),
                 folder: PathBuf::new(),
                 files: Vec::new(),
+                named: Vec::new(),
             }),
             agent: String::new(),
             stop: Stop::default(),
             end: now + Duration::from_secs(end),
             since: Some(now + Duration::from_secs(since)),
+            late: false,
             outcome: None,
         };
         let left = |w: Waiting| (w.until(Duration::from_secs(50)) - now).as_secs();

@@ -5,8 +5,9 @@
 use super::comments::Comments;
 use super::icons::{dot, lamp};
 use super::toolbar::Help;
-use super::{BoardApp, Notice, lock, width_for};
+use super::{BoardApp, lock, width_for};
 use crate::company::{Doing, News, plainly, who, whom};
+use crate::host::MESSAGES;
 use crate::others::Wish;
 use crate::{settings, theme};
 use egui::{Pos2, RichText, Ui, vec2};
@@ -106,15 +107,6 @@ impl BoardApp {
                 .toast
                 .show(format!("{} moved your view · {back}", who(&by))),
             (None, None) => {}
-        }
-        if let Some((by, file)) = self.gate.take_missed() {
-            self.notices.retain(|n| !matches!(n, Notice::Missed(_)));
-            let file = file.file_name().unwrap_or_default().to_string_lossy();
-            self.notices.push(Notice::Missed(format!(
-                "{} wanted to add {}, but got no answer in time. Ask it to try again.",
-                who(&by),
-                plainly(&file),
-            )));
         }
         if let Some(time) = self.company.settles() {
             ctx.request_repaint_after(time);
@@ -371,24 +363,41 @@ impl BoardApp {
                 "" => LOOK,
                 _ => "Send",
             };
-            if ui.button(send).clicked() || entered {
+            let full = self.desk.is_full();
+            let send = ui.add_enabled(!full, egui::Button::new(send));
+            if send.clicked() || entered && !full {
                 done = Some(Done::Send);
             }
-            ui.weak("Enter sends");
+            ui.weak(match full {
+                true => format!("{MESSAGES} messages wait already."),
+                false => "Enter sends".into(),
+            });
         });
         done
     }
 
-    /// The person's message that no AI has taken, and the latest from one.
+    /// The person's messages that no AI has shown to have, and the latest from one.
     pub(super) fn messages(&mut self, ui: &mut Ui) {
+        let mail = self.desk.mail();
         // The conversation says so itself.
-        if self.desk.kept() && !self.ask.is_chat() {
-            let to = self.desk.kept_for();
-            let name = to.and_then(|id| self.company.name(&id));
-            let to = whom(name.as_deref().unwrap_or_default()).to_owned();
+        if !(mail.waiting.is_empty() && mail.sent.is_empty()) && !self.ask.is_chat() {
+            let named = |id: Option<&String>| {
+                let name = id.and_then(|id| self.company.name(id));
+                whom(name.as_deref().unwrap_or_default()).to_owned()
+            };
             ui.horizontal_wrapped(|ui| {
-                ui.weak(format!("Your message waits for {to}."))
+                for (to, count) in &mail.waiting {
+                    let to = named(to.as_ref());
+                    ui.weak(match count {
+                        1 => format!("Your message waits for {to}."),
+                        n => format!("{n} messages wait for {to}."),
+                    })
                     .on_hover_text("Ask your AI app to look at the board.");
+                }
+                for to in &mail.sent {
+                    ui.weak(format!("Sent to {}.", named(Some(to))))
+                        .on_hover_text("It has not answered yet.");
+                }
             });
         }
         let Some((said, before)) = self.company.unread().filter(|_| !self.ask.is_chat()) else {
@@ -498,6 +507,7 @@ impl BoardApp {
                     .clicked()
                 {
                     self.gate.revoke(path);
+                    self.desk.revoked(path);
                 }
                 ui.label(RichText::new(&name).monospace());
             });
@@ -599,8 +609,9 @@ mod tests {
         w.h.event(egui::Event::Text("warmer".into()));
         w.h.run();
         w.h.key_press(Key::Enter);
-        w.until("the toast", |w| w.shows("Codex has your message"));
+        w.until("sent", |w| w.shows("Sent to Codex."));
         let reply = watch.join().unwrap().unwrap();
+        assert!(!w.shows("Codex has your message"), "nobody knows yet");
         assert!(reply.text[0].contains("warmer"), "{reply:?}");
         // Twice as far on the board, which is at half its size.
         assert!(
@@ -610,6 +621,45 @@ mod tests {
         assert!(!w.shows("To Codex"), "sent, so it is gone");
         assert!(!w.shows("Your message waits"));
         w.until("working", |w| w.shows("Codex is working"));
+        // The first answer after a wait says it once more, and the next call
+        // shows that it arrived.
+        let again = w.call("Codex", "board_view", json!({})).unwrap();
+        assert_eq!(again["message"], "warmer");
+        assert!(w.shows("Sent to Codex.") && !w.shows("Codex has your message"));
+        w.call("Codex", "board_view", json!({})).unwrap();
+        assert!(w.shows("Codex has your message") && !w.shows("Sent to"));
+    }
+
+    #[test]
+    fn when_many_messages_wait_the_box_keeps_the_next_one() {
+        let mut w = Window::new();
+        w.call("Pi", "board_read", json!({})).unwrap();
+        let write = |w: &mut Window, text: &str| {
+            w.h.key_press(Key::Slash);
+            w.h.run();
+            w.h.event(egui::Event::Text(text.into()));
+            w.h.run();
+            w.h.key_press(Key::Enter);
+            w.h.run();
+        };
+        for _ in 0..3 {
+            write(&mut w, "more");
+        }
+        assert!(w.shows("3 messages wait for an AI."));
+        for _ in 3..MESSAGES {
+            write(&mut w, "more");
+        }
+        write(&mut w, "one too many");
+        assert!(w.shows("10 messages wait already."));
+        w.h.get_by_label("Send").click();
+        w.h.run();
+        assert!(w.h.state().ask.is_open());
+        assert_eq!(w.h.state().ask.text, "one too many");
+        let read = w.call("Pi", "board_read", json!({})).unwrap();
+        assert_eq!(read["message_ids"].as_array().unwrap().len(), MESSAGES);
+        w.click("Send");
+        assert!(!w.h.state().ask.is_open());
+        assert!(w.shows("Your message waits for an AI."));
     }
 
     #[test]
@@ -866,27 +916,5 @@ mod tests {
         let storage = lock(&w.h.state().board).storage.clone();
         let allowed = w.h.state().gate.allowed(&storage);
         assert!(allowed.open(&picture).is_err());
-    }
-
-    #[test]
-    fn a_question_that_runs_out_leaves_word() {
-        let mut w = Window::new();
-        w.h.state().gate.set_patience(Duration::from_millis(300));
-        let args = json!({"path": w.dir.path().parent().unwrap().join("x.png")});
-        let add = w.send("Codex", "board_add_image", args.clone());
-        w.until("the end", |_| add.is_finished());
-        assert!(add.join().unwrap().is_err());
-        w.until("the notice", |w| w.shows("Codex wanted to add x.png"));
-        // Asked again, that is what counts.
-        w.h.state().gate.set_patience(Duration::from_secs(20));
-        let add = w.send("Codex", "board_add_image", args);
-        w.until("the question", |w| w.shows("Codex wants to add a file"));
-        assert!(w.shows("The AI stops waiting in"));
-        w.h.step();
-        assert!(!w.shows("Codex wanted to add"));
-        w.until("ready", |w| w.h.state().asking.ready);
-        w.h.step();
-        w.click("Don\u{2019}t allow");
-        w.until("the answer", |_| add.is_finished());
     }
 }

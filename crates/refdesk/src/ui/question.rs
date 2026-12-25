@@ -2,14 +2,14 @@
 //! the work: it takes no keys, and no clicks until the pointer has been at rest
 //! since it came up. Until then what is pressed there is meant for the board.
 
-use super::{BoardApp, Notice, scrolled};
-use crate::company::{plainly, who};
-use crate::gate::{Answer, Question};
+use super::{BoardApp, lock, scrolled};
+use crate::company::{plainly, who, whom};
+use crate::gate::{Answer, Late, Question};
 use crate::theme;
 use egui::{Align2, Context, Order, RichText, Sense, Ui, UserAttentionType};
 use egui::{ViewportCommand, vec2};
 use refdesk_engine::platform;
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 /// How long the pointer has to rest before the question can be answered, in
 /// seconds: longer than between two strokes or the clicks of a double click.
@@ -38,11 +38,49 @@ fn headline(question: &Question) -> String {
     }
 }
 
+/// What an AI is told that had stopped waiting for this, in the person's name.
+fn go_on(late: &Late) -> String {
+    const MOST: usize = 3;
+    let named = &late.question.named;
+    let names = named.iter().take(MOST);
+    let names = names.map(|f| format!("“{}”", plainly(&platform::shown(f))));
+    let mut names = names.collect::<Vec<_>>().join(", ");
+    if named.len() > MOST {
+        names += &format!(" and {} more", named.len() - MOST);
+    }
+    if late.folder {
+        names += " and what else is in that folder";
+    }
+    format!("You may read {names} now. Please try again.")
+}
+
+/// The same in the conversation.
+fn allowed(late: &Late) -> String {
+    let question = &*late.question;
+    let what = match question.files.as_slice() {
+        _ if late.folder => format!("the folder {}", short(&question.folder)),
+        [file] => short(file),
+        files => format!("{} files", files.len()),
+    };
+    format!("Allowed {} to read {what}", whom(&question.agent))
+}
+
+/// The name of a file without the way to it.
+fn short(path: &Path) -> String {
+    plainly(
+        &path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy(),
+    )
+}
+
 impl BoardApp {
     /// Say outside the window that there is a question. Also runs while the
     /// window is minimized or covered.
     pub(super) fn call_to_question(&mut self, ctx: &Context) {
         let question = self.gate.question().map(|(question, _)| question);
+        let waits = self.gate.left().is_some();
         if question.is_some() != self.asking.titled {
             self.asking.titled = question.is_some();
             let title = match &question {
@@ -53,7 +91,7 @@ impl BoardApp {
         }
         let call = |kind| ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(kind));
         match question {
-            Some(question) if !ctx.input(|i| i.raw.focused) => {
+            Some(question) if waits && !ctx.input(|i| i.raw.focused) => {
                 if self.asking.called != Some(question.ticket) {
                     self.asking.called = Some(question.ticket);
                     call(UserAttentionType::Informational);
@@ -64,7 +102,8 @@ impl BoardApp {
         }
     }
 
-    /// Show the oldest question that waits, over the board.
+    /// Show the oldest question that waits, over the board, or else one that nobody
+    /// waits for any more.
     pub(super) fn question(&mut self, ctx: &Context) {
         let Some((question, more)) = self.gate.question() else {
             (self.asking.shown, self.asking.ready) = (None, false);
@@ -89,14 +128,13 @@ impl BoardApp {
         } else if !occupied && !self.asking.ready {
             ctx.request_repaint_after(Duration::from_secs_f64(REST - (now - since)));
         }
-        // It is asked again now, so there is nothing left to tell of the last time.
-        self.notices.retain(|n| !matches!(n, Notice::Missed(_)));
-        let left = self.gate.left().unwrap_or_default();
-        let soon = left.as_secs() < SOON;
-        ctx.request_repaint_after(match soon {
-            true => Duration::from_secs(1),
-            false => left.saturating_sub(Duration::from_secs(SOON - 1)),
-        });
+        let left = self.gate.left();
+        if let Some(left) = left {
+            ctx.request_repaint_after(match left.as_secs() < SOON {
+                true => Duration::from_secs(1),
+                false => left.saturating_sub(Duration::from_secs(SOON - 1)),
+            });
+        }
         let ready = self.asking.ready;
         let board = self.widget.rect();
         let mut answer = None;
@@ -122,17 +160,37 @@ impl BoardApp {
                             } else {
                                 answer = card(ui, &question, more, ready, board.height());
                             }
-                            if soon {
-                                let left = left.as_secs() + 1;
-                                ui.weak(format!("The AI stops waiting in {left} s."));
+                            match left.map(|left| left.as_secs()) {
+                                Some(SOON..) => {}
+                                Some(left) => {
+                                    let left = left + 1;
+                                    ui.weak(format!("The AI stops waiting in {left} s."));
+                                }
+                                None => {
+                                    ui.weak("The AI has stopped waiting. You can still answer.");
+                                }
                             }
                         });
                     });
             });
         if let Some(answer) = answer {
-            self.gate.answer(question.ticket, answer);
+            for late in self.gate.answer(question.ticket, answer) {
+                self.tell_allowed(late);
+            }
             ctx.request_repaint();
         }
+    }
+
+    /// Have an AI know that it may read what it no longer waits for. One whose app
+    /// is closed never comes for it.
+    fn tell_allowed(&mut self, late: Late) {
+        if !self.company.is_here(&late.agent) {
+            return;
+        }
+        let (text, files) = (go_on(&late), late.question.files.clone());
+        self.company.hear(&allowed(&late));
+        let board = lock(&self.board);
+        self.desk.allow(&board, text, files, late.agent);
     }
 }
 
@@ -186,13 +244,12 @@ fn card(ui: &mut Ui, question: &Question, more: usize, ready: bool, room: f32) -
 mod tests {
     use super::super::tests::{app, board};
     use super::*;
-    use crate::ui::lock;
     use egui::{Event, Key, Modifiers, PointerButton, Pos2, ViewportId};
     use egui_kittest::{Harness, kittest::Queryable};
     use refdesk_mcp::{Agent, Host, Reply, Stop};
     use serde_json::{Value, json};
     use std::{
-        path::{Path, PathBuf},
+        path::PathBuf,
         thread::{self, JoinHandle},
         time::Instant,
     };
@@ -491,6 +548,101 @@ mod tests {
         assert!(!second.is_finished());
         d.click(NO);
         assert!(d.end(second).unwrap_err().contains("did not allow"));
+    }
+
+    /// Have this AI's question run out.
+    fn miss(d: &mut Desk, ai: &str, name: &str) {
+        d.h.state().gate.set_patience(Duration::from_millis(300));
+        let call = d.add(ai, &d.picture(name));
+        let why = d.end(call).unwrap_err();
+        assert!(why.contains("has not answered"), "{why}");
+        d.h.state().gate.set_patience(Duration::from_secs(50));
+        d.until("the end", |d| d.shows("The AI has stopped waiting."));
+    }
+
+    #[test]
+    fn who_comes_back_late_can_still_allow_it_and_the_ai_hears_of_it() {
+        let mut d = Desk::new();
+        let agent = Agent {
+            id: "Pi".into(),
+            name: "Pi".into(),
+        };
+        miss(&mut d, "Pi", "a.png");
+        // Known to be there, although no other call of it has come yet.
+        d.h.state().host.here(&agent, true);
+        assert!(!d.shows("The AI stops waiting in"));
+        d.ready("Pi");
+        d.click(FILE);
+        assert!(!d.shows("wants to add"));
+        assert!(d.shows("Your message waits for Pi."));
+        let said = d.h.state().company.said();
+        assert_eq!(said[0].text, "Allowed Pi to read a.png");
+        assert!(said[0].by.is_none());
+        let read = d.call("Pi", "board_read", json!({}), &Stop::default());
+        let read = d.end(read).unwrap();
+        let read: Value = serde_json::from_str(&read.text[0]).unwrap();
+        let shown = platform::shown(&d.picture("a.png"));
+        let text = format!("You may read “{shown}” now. Please try again.");
+        assert_eq!(read["message"], text);
+        let call = d.add("Pi", &d.picture("a.png"));
+        d.end(call).unwrap();
+        assert_eq!(d.items(), 4);
+
+        // One whose app was closed is not written to, but may read it when it is back.
+        miss(&mut d, "Pi", "b.png");
+        d.h.state().host.here(&agent, false);
+        d.ready("Pi");
+        d.click(FOLDER);
+        assert!(!d.shows("wants to add") && !d.shows("waits for"));
+        let call = d.add("Pi", &d.picture("b.png"));
+        d.end(call).unwrap();
+        assert_eq!(d.items(), 5);
+    }
+
+    #[test]
+    fn asked_again_there_is_one_question_and_a_new_one_comes_first() {
+        let mut d = Desk::new();
+        miss(&mut d, "x", "a.png");
+        d.ready("x");
+        let button = d.h.get_by_label(FILE).rect().center();
+        // Another AI asks: that one is waiting. What is pressed there now was meant
+        // for the old one.
+        let other = tempfile::tempdir().unwrap();
+        let call = d.add("y", &other.path().join("c.png"));
+        d.until("the new one", |d| d.shows("y wants to add"));
+        assert!(!d.shows("x wants") && d.shows("1 more question is waiting."));
+        d.mouse(button, true);
+        d.mouse(button, false);
+        d.step();
+        assert!(!call.is_finished() && d.shows("y wants to add"));
+        d.ready("y");
+        d.click(NO);
+        assert!(d.end(call).is_err());
+
+        d.ready("x");
+        let call = d.add("x", &d.picture("a.png"));
+        d.until("again", |d| {
+            d.shows("x wants to add") && !d.shows("has stopped waiting")
+        });
+        assert!(!d.shows("more question"));
+        d.ready("x");
+        d.click(FILE);
+        d.end(call).unwrap();
+        assert!(!d.shows("wants to add"));
+
+        // Not allowed, nobody hears anything.
+        miss(&mut d, "x", "b.png");
+        d.ready("x");
+        d.click(NO);
+        assert!(!d.shows("wants to add") && !d.shows("waits for"));
+        assert_eq!(d.h.state().company.said().len(), 0);
+
+        // Switched off, it goes like any other.
+        miss(&mut d, "z", "b.png");
+        d.h.state_mut().switch_ai(false);
+        d.step();
+        d.step();
+        assert!(!d.shows("wants to add") && !d.shows("has stopped waiting"));
     }
 
     #[test]

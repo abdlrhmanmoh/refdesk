@@ -15,7 +15,7 @@
 //! `board_watch` ends for a message or a comment of theirs and for nothing
 //! else, and only one AI gets each. See [`Desk`].
 
-use crate::company::{self, Company, News};
+use crate::company::{self, Company, News, STARTING, THINKING, WORKING};
 use crate::gate::{Allowed, Gate, LEAVING};
 use crate::pdf::{self, Pages};
 use crate::settings::AI_OFF;
@@ -156,23 +156,29 @@ impl Host for Waking {
         if visit.news {
             self.wake.now();
         }
+        let before = self.desk.mail();
         let caller = self.desk.begin(&agent.id, stop);
-        let reply = self.work(agent, tool, args, &caller);
-        if self.desk.given(&agent.id) {
-            company.has_message(&agent.id, true);
+        if self.desk.mail() != before {
+            self.wake.now();
         }
+        let reply = self.work(agent, tool, args, &caller);
         // These two bring the message itself.
         let reply = match tool {
             "board_read" | "board_watch" => reply,
             _ => reply.map(|r| {
-                let before = self.desk.kept_for();
+                let before = self.desk.mail();
                 let reply = self.desk.hint(&caller, company.is_here(&agent.id), r);
-                if self.desk.kept_for() != before {
+                if self.desk.mail() != before {
                     self.wake.now();
                 }
                 reply
             }),
         };
+        if let Some(waited) = self.desk.given(&agent.id) {
+            // Its app may have given up on a wait long ago.
+            let time = if waited { STARTING } else { THINKING };
+            company.works(&agent.id, time);
+        }
         if visit.leave() {
             self.wake.now();
         }
@@ -190,7 +196,7 @@ impl Host for Waking {
     fn lost(&self, agent: &Agent, stop: &Stop) {
         let company = &self.host.company;
         if self.desk.lost(&agent.id, stop, company.is_here(&agent.id)) {
-            company.has_message(&agent.id, false);
+            company.works(&agent.id, WORKING);
             self.wake.now();
         }
     }
@@ -214,7 +220,13 @@ impl Host for Waking {
             // afterwards the round is over.
             ensure!(!self.host.company.is_off(), AI_OFF);
             drop(board);
-            self.gate.admit(agent, &storage, &paths, round, stop)
+            // It is there, also if this is the first that it asks for.
+            let visit = self.host.company.enter(agent, false);
+            let done = self.gate.admit(agent, &storage, &paths, round, stop);
+            drop(visit);
+            // The window has to see that this is over, to tell when it no longer works.
+            self.wake.now();
+            done
         };
         ask().map_err(|e| match self.host.company.is_off() {
             true => AI_OFF.into(),
@@ -253,7 +265,7 @@ impl Waking {
         // A view is not claimed to be saved, so only these wait for the disk.
         let waits = matches!(tool, "board_edit" | "board_add_image" | "board_history");
         let changes = waits || tool == "board_focus";
-        let before = (self.host.shown(), self.desk.kept());
+        let before = (self.host.shown(), self.desk.mail());
         let mut written = None;
         let reply = {
             let mut board = lock(&self.host.board);
@@ -291,7 +303,7 @@ impl Waking {
             }
         };
         // A failed call may still have left a message, so compare either way.
-        if (self.host.shown(), self.desk.kept()) != before {
+        if (self.host.shown(), self.desk.mail()) != before {
             self.wake.now();
         }
         // Waited for without the board, so the window and other calls go on.
@@ -534,8 +546,9 @@ const COMMENTS: usize = 10;
 const SELECTED: usize = 50;
 /// The most names of unknown fields told for one item.
 const NEWER: usize = 20;
-/// Messages kept while no AI takes them, and AIs whose last look is remembered.
-const MESSAGES: usize = 10;
+/// How many messages may wait for an AI before the person can write no more.
+pub const MESSAGES: usize = 10;
+/// AIs whose last look is remembered.
 const AGENTS: usize = 32;
 
 /// Something the person said to the AIs.
@@ -558,6 +571,17 @@ enum Said {
     },
     /// A new comment or reply: comment id and place in its thread.
     Comment(u64, usize),
+    /// They allowed these files after the AI had stopped waiting for that.
+    Allowed { text: String, files: Vec<PathBuf> },
+}
+
+/// Where the messages and comments of the person are, as far as Refdesk knows.
+#[derive(Debug, PartialEq)]
+pub struct Mail {
+    /// How many no AI has had yet, by the AI that they are for.
+    pub waiting: Vec<(Option<String>, usize)>,
+    /// The AIs that were handed some and have not shown that they arrived.
+    pub sent: Vec<String>,
 }
 
 impl Message {
@@ -653,10 +677,11 @@ struct State {
     /// Watches in progress, oldest first.
     waiting: Vec<Waiter>,
     tickets: u64,
-    /// The AI that has just been given a message of the person.
+    /// The AI that has just shown that a message of the person arrived.
     took: Option<String>,
-    /// Those that were, until each has been asked about.
-    given: HashSet<String>,
+    /// Those that were handed something, until each has been asked about, and
+    /// whether it had waited for that.
+    given: HashMap<String, bool>,
 }
 
 /// What passes between the person at the window and the AIs: their messages
@@ -690,7 +715,7 @@ impl Desk {
             waiting: Vec::new(),
             tickets: 0,
             took: None,
-            given: HashSet::new(),
+            given: HashMap::new(),
         }))
     }
 
@@ -705,27 +730,40 @@ impl Desk {
     pub fn ask(&self, board: &Board, text: &str, at: Option<Pt>, to: Option<String>) {
         let mut state = lock(&self.0);
         state.notice(board);
-        let id = state.next_id();
         let text = text.trim().to_owned();
-        state.pending.push(Message {
-            id,
-            said: Said::Text { text, at },
-            to,
-        });
-        let mut texts = state.pending.iter().filter(|m| m.is_text());
-        if let Some(oldest) = texts.next().map(|m| m.id)
-            && texts.count() >= MESSAGES
-        {
-            state.pending.retain(|m| m.id != oldest);
-        }
-        state.dispatch();
+        state.say(Said::Text { text, at }, to);
+    }
+
+    /// Whether so many messages wait that the person cannot write another.
+    pub fn is_full(&self) -> bool {
+        let state = lock(&self.0);
+        state.pending.iter().filter(|m| m.is_text()).count() >= MESSAGES
+    }
+
+    /// Tell the AI `to` that it may read `files` now, which it no longer waits for.
+    pub fn allow(&self, board: &Board, text: String, files: Vec<PathBuf>, to: String) {
+        let mut state = lock(&self.0);
+        state.notice(board);
+        state.say(Said::Allowed { text, files }, Some(to));
+    }
+
+    /// The person took back what they allowed for this folder or file.
+    pub fn revoked(&self, path: &Path) {
+        let holds = |m: &Message| match &m.said {
+            Said::Allowed { files, .. } => !files.iter().any(|f| f.starts_with(path)),
+            _ => true,
+        };
+        lock(&self.0).everywhere(|messages| messages.retain(holds));
     }
 
     /// A call begins, which shows that what needs no repeat has arrived.
     fn begin<'a>(&self, id: &'a str, stop: &'a Stop) -> Caller<'a> {
         let mut state = lock(&self.0);
-        let open = |h: &Held| h.waited && !h.again;
-        state.held.retain(|h| h.agent != id || open(h));
+        let arrived = |h: &mut Held| h.agent == id && (h.again || !h.waited);
+        let arrived: Vec<Held> = state.held.extract_if(.., arrived).collect();
+        if arrived.iter().any(|h| state.is_open(&h.messages)) {
+            state.took = Some(id.to_owned());
+        }
         state.clock += 1;
         let began = state.clock;
         Caller { id, stop, began }
@@ -736,11 +774,12 @@ impl Desk {
     pub fn release(&self, agent: &str) -> bool {
         let mut state = lock(&self.0);
         let held: Vec<Held> = state.held.extract_if(.., |h| h.agent == agent).collect();
+        let any = !held.is_empty();
         let unheard = held.into_iter().filter(|h| !h.again);
         let mut back: Vec<Message> = unheard.flat_map(|h| h.messages).collect();
         let for_it = |m: &mut Message| m.to.as_deref() == Some(agent);
         back.extend(state.pending.extract_if(.., for_it));
-        state.put_back(back, None)
+        state.put_back(back, None) || any
     }
 
     /// The answer to this call did not reach the AI, so what it brought waits again:
@@ -762,14 +801,11 @@ impl Desk {
                 back.extend(held.messages);
             }
         }
-        if !back.is_empty() {
-            state.took.take_if(|id| id == agent);
-        }
         state.put_back(back, here.then_some(agent))
     }
 
-    /// Whether this AI has got something of the person since this was asked last.
-    fn given(&self, agent: &str) -> bool {
+    /// Whether this AI had waited for what it was handed since this was asked last.
+    fn given(&self, agent: &str) -> Option<bool> {
         lock(&self.0).given.remove(agent)
     }
 
@@ -785,7 +821,7 @@ impl Desk {
         let said: Vec<String> = own
             .filter_map(|m| match &m.said {
                 Said::Text { text, .. } if text.is_empty() => Some("Look at what I did".into()),
-                Said::Text { text, .. } => Some(text.clone()),
+                Said::Text { text, .. } | Said::Allowed { text, .. } => Some(text.clone()),
                 Said::Comment(id, n) => {
                     let (_, text) = state.comment(*id, *n)?;
                     Some(format!("Comment {id}: {text}"))
@@ -805,18 +841,26 @@ impl Desk {
         with(reply, news)
     }
 
-    /// The AI that what waits is for.
-    pub fn kept_for(&self) -> Option<String> {
+    /// What waits, and what was handed over and may not have arrived.
+    pub fn mail(&self) -> Mail {
         let state = lock(&self.0);
-        state.pending.iter().find_map(|m| m.to.clone())
+        let mut waiting: Vec<(Option<String>, usize)> = Vec::new();
+        for message in state.pending.iter().filter(|m| state.is_asked(m)) {
+            match waiting.iter_mut().find(|w| w.0 == message.to) {
+                Some(of) => of.1 += 1,
+                None => waiting.push((message.to.clone(), 1)),
+            }
+        }
+        let mut sent: Vec<String> = Vec::new();
+        for held in state.held.iter().filter(|h| state.is_open(&h.messages)) {
+            if !sent.contains(&held.agent) {
+                sent.push(held.agent.clone());
+            }
+        }
+        Mail { waiting, sent }
     }
 
-    /// Whether a message or comment is still waiting for an AI to take it.
-    pub fn kept(&self) -> bool {
-        !lock(&self.0).pending.is_empty()
-    }
-
-    /// The AI that has got a message since the last time this was asked.
+    /// The AI that a message is known to have reached since this was asked last.
     pub fn took(&self) -> Option<String> {
         lock(&self.0).took.take()
     }
@@ -931,11 +975,9 @@ impl State {
             self.touched.clear();
             self.seq += 1;
             self.opened = self.seq;
-            // Comment ids of the other board mean nothing here.
-            self.pending.retain(Message::is_text);
-            let waiting = self.waiting.iter_mut().map(|w| &mut w.messages);
-            let held = self.held.iter_mut().map(|h| &mut h.messages);
-            waiting.chain(held).for_each(|m| m.retain(Message::is_text));
+            // Comment ids of the other board mean nothing here, and what was allowed
+            // ended with it.
+            self.everywhere(|messages| messages.retain(Message::is_text));
             return;
         }
         if !board.is_live() && !Arc::ptr_eq(&self.items, &board.doc.items) {
@@ -955,6 +997,34 @@ impl State {
             }
             self.dispatch();
         }
+    }
+
+    /// Have an AI hear this.
+    fn say(&mut self, said: Said, to: Option<String>) {
+        let id = self.next_id();
+        self.pending.push(Message { id, said, to });
+        self.dispatch();
+    }
+
+    /// Do this to the messages wherever they are.
+    fn everywhere(&mut self, mut change: impl FnMut(&mut Vec<Message>)) {
+        change(&mut self.pending);
+        self.waiting
+            .iter_mut()
+            .for_each(|w| change(&mut w.messages));
+        self.held.iter_mut().for_each(|h| change(&mut h.messages));
+    }
+
+    /// A comment since solved or removed is no longer asked.
+    fn is_asked(&self, message: &Message) -> bool {
+        match message.said {
+            Said::Comment(id, n) => self.comment(id, n).is_some(),
+            Said::Text { .. } | Said::Allowed { .. } => true,
+        }
+    }
+
+    fn is_open(&self, messages: &[Message]) -> bool {
+        messages.iter().any(|m| self.is_asked(m))
     }
 
     /// Note how the person's items differ from the ones last accounted for.
@@ -1005,6 +1075,8 @@ impl State {
 
     /// These wait again, for `to` or for any AI. True if there are any.
     fn put_back(&mut self, mut messages: Vec<Message>, to: Option<&str>) -> bool {
+        // Only the one that asked for files can try again.
+        messages.retain(|m| to.is_some() || !matches!(m.said, Said::Allowed { .. }));
         messages
             .iter_mut()
             .for_each(|m| m.to = to.map(str::to_owned));
@@ -1025,11 +1097,7 @@ impl State {
         since: Option<u64>,
         waited: bool,
     ) -> Map<String, Value> {
-        // A comment since solved or removed is no longer asked.
-        fresh.retain(|m| match m.said {
-            Said::Comment(id, n) => self.comment(id, n).is_some(),
-            Said::Text { .. } => true,
-        });
+        fresh.retain(|m| self.is_asked(m));
         let mut told = Vec::new();
         for held in self.held.iter_mut().filter(|h| h.is_due(caller)) {
             told.extend(held.messages.iter().cloned());
@@ -1039,10 +1107,9 @@ impl State {
         told.extend(fresh.iter().cloned());
         let news = self.asked(&told);
         if !news.is_empty() {
-            self.given.insert(caller.id.to_owned());
+            self.given.insert(caller.id.to_owned(), waited);
         }
         if !fresh.is_empty() {
-            self.took = Some(caller.id.to_owned());
             // Those of an AI that never comes back.
             if self.held.len() >= AGENTS {
                 self.held.remove(0);
@@ -1133,6 +1200,10 @@ impl State {
                     if let Some([x, y]) = at {
                         news.insert("here".into(), json!([x.round(), y.round()]));
                     }
+                }
+                Said::Allowed { text, .. } => {
+                    ids.push(message.id);
+                    words.push(text);
                 }
                 Said::Comment(id, n) => {
                     if let Some((comment, text)) = self.comment(*id, *n) {
@@ -1561,6 +1632,20 @@ mod tests {
         thread,
     };
 
+    impl Desk {
+        /// The AI that what waits is for.
+        fn kept_for(&self) -> Option<String> {
+            self.mail().waiting.into_iter().find_map(|w| w.0)
+        }
+        fn kept(&self) -> bool {
+            !self.mail().waiting.is_empty()
+        }
+        /// The AIs that were handed something that may not have arrived.
+        fn sent(&self) -> Vec<String> {
+            self.mail().sent
+        }
+    }
+
     struct Window {
         host: Arc<Waking>,
         woken: Arc<AtomicUsize>,
@@ -1821,6 +1906,165 @@ mod tests {
         drop(say);
         drop(to);
         app.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_message_is_said_to_have_arrived_only_once_the_ai_has_shown_it() {
+        let w = Window::open();
+        let desk = &w.host.desk;
+        let woken = || w.woken.load(Ordering::SeqCst);
+        w.ask("bluer");
+        w.ask("and warmer");
+        assert_eq!(desk.mail().waiting, [(None, 2)]);
+        // Read at once, it has arrived when the AI goes on.
+        w.call("a", "board_read", json!({}));
+        assert!(!desk.kept());
+        assert_eq!((desk.sent(), desk.took()), (vec!["a".to_owned()], None));
+        w.call("b", "board_read", json!({}));
+        assert_eq!(desk.took(), None, "that was another");
+        let before = woken();
+        w.call("a", "board_view", json!({}));
+        assert!(desk.sent().is_empty() && woken() > before);
+        assert_eq!((desk.took().as_deref(), desk.took()), (Some("a"), None));
+
+        // After a wait the next call says it again, and the one after that shows it.
+        waited(&w, "a", &Stop::default(), || w.ask("greener"));
+        assert_eq!((desk.sent(), desk.took()), (vec!["a".to_owned()], None));
+        assert_eq!(w.call("a", "board_view", json!({}))["message"], "greener");
+        assert_eq!((desk.sent(), desk.took()), (vec!["a".to_owned()], None));
+        // Meanwhile another has one too.
+        w.ask("redder");
+        w.call("b", "board_read", json!({}));
+        assert_eq!(desk.sent(), ["a", "b"]);
+        w.call("a", "board_view", json!({}));
+        assert_eq!(
+            (desk.sent(), desk.took()),
+            (vec!["b".into()], Some("a".into()))
+        );
+        w.host.desk.dismiss();
+        assert_eq!((desk.sent(), desk.took()), (Vec::new(), None));
+        w.call("b", "board_view", json!({}));
+        assert_eq!(desk.took(), None);
+    }
+
+    #[test]
+    fn a_comment_is_on_its_way_until_the_ai_goes_on_or_it_is_solved() {
+        let w = Window::open();
+        let desk = &w.host.desk;
+        let comment = || {
+            let by = By::PERSON;
+            w.person(|b| b.add_comment(None, [0., 0.], "Deeper", by).unwrap())
+        };
+        let solve = |id| w.person(|b| b.set_done(id, true).unwrap());
+        // Nobody needs to come for one that is solved.
+        let first = comment();
+        assert!(desk.kept());
+        solve(first);
+        assert!(!desk.kept());
+
+        let second = comment();
+        w.call("a", "board_read", json!({}));
+        assert_eq!(desk.sent(), ["a"]);
+        solve(second);
+        assert!(desk.sent().is_empty());
+        w.call("a", "board_read", json!({}));
+        assert_eq!(desk.took(), None);
+
+        comment();
+        w.call("a", "board_read", json!({}));
+        w.call("a", "board_view", json!({}));
+        assert_eq!(desk.took().as_deref(), Some("a"));
+
+        // Another board has no such comment, but a message is still on its way.
+        comment();
+        w.call("a", "board_read", json!({}));
+        let open = || {
+            let other = tempfile::tempdir().unwrap();
+            w.person(|b| *b = Board::open(other.path().to_owned()).unwrap());
+        };
+        open();
+        assert!(desk.sent().is_empty());
+        w.ask("bluer");
+        w.call("a", "board_read", json!({}));
+        open();
+        assert_eq!(desk.sent(), ["a"]);
+        w.call("a", "board_view", json!({}));
+        assert_eq!(desk.took().as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn no_message_is_dropped_for_a_newer_one() {
+        let w = Window::open();
+        for n in 0..MESSAGES {
+            assert!(!w.host.desk.is_full());
+            w.ask(&n.to_string());
+        }
+        assert!(w.host.desk.is_full());
+        // One that comes back or was sent all the same is still kept.
+        w.ask("last");
+        let read = w.call("a", "board_read", json!({}));
+        assert!(read["message"].as_str().unwrap().starts_with("0\n1\n"));
+        assert_eq!(read["message_ids"].as_array().unwrap().len(), MESSAGES + 1);
+        assert!(!w.host.desk.is_full());
+    }
+
+    /// An app that gave up on a wait leaves an AI that does nothing.
+    #[test]
+    fn an_ai_counts_as_working_for_long_only_once_it_came_for_its_message() {
+        let w = Window::open();
+        let company = &w.host.host.company;
+        let long = || company.settles().unwrap() > STARTING;
+        waited(&w, "a", &Stop::default(), || w.ask("bluer"));
+        assert!(!long() && company.settles().unwrap() > WORKING);
+        w.call("a", "board_view", json!({}));
+        assert!(long());
+        w.quiet("a");
+        assert!(!long());
+        w.ask("warmer");
+        w.call("a", "board_read", json!({}));
+        assert!(long());
+    }
+
+    #[test]
+    fn what_was_allowed_late_is_for_the_ai_that_asked() {
+        let w = Window::open();
+        let desk = &w.host.desk;
+        for ai in ["a", "b"] {
+            w.call(ai, "board_read", json!({}));
+            w.host.here(&agent(ai), true);
+        }
+        let allow = |file: &str| {
+            let board = lock(&w.host.host.board);
+            desk.allow(&board, "You may.".into(), vec![file.into()], "a".into());
+        };
+        allow("/pics/a.png");
+        assert_eq!(w.quiet("b"), json!({"asked": false}));
+        let told = w.call("a", "board_edit", note_op(0.));
+        assert_eq!(told["person_wrote"], "You may.");
+        let heard = w.quiet("a");
+        assert_eq!(heard["message"], "You may.");
+        assert_eq!(heard["message_ids"].as_array().unwrap().len(), 1);
+        // It is awake at once if it waits.
+        w.quiet("a");
+        let heard = waited(&w, "a", &Stop::default(), || allow("/pics/a.png"));
+        assert_eq!(heard["message"], "You may.");
+
+        // Taken back, it is not said or repeated any more.
+        desk.revoked(Path::new("/other"));
+        assert_eq!(desk.sent(), ["a"]);
+        allow("/pics/b.png");
+        desk.revoked(Path::new("/pics"));
+        assert!(!desk.kept() && desk.sent().is_empty());
+        assert_eq!(w.quiet("a"), json!({"asked": false}));
+
+        // It ends with the board, and with the app, unlike what the person wrote.
+        allow("/pics/a.png");
+        let other = tempfile::tempdir().unwrap();
+        w.person(|b| *b = Board::open(other.path().to_owned()).unwrap());
+        assert!(!desk.kept());
+        allow("/pics/a.png");
+        w.host.here(&agent("a"), false);
+        assert!(!desk.kept());
     }
 
     #[test]

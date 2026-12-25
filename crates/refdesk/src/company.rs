@@ -13,10 +13,13 @@ use std::{
 const AIS: usize = 32;
 const MESSAGES: usize = 100;
 /// How long after a call an AI still counts as working: it thinks in between.
-const WORKING: Duration = Duration::from_secs(15);
-/// The same once it has got a message, until it waits for the next one. It may
-/// also have been stopped in its own app, which nobody tells us.
-const THINKING: Duration = Duration::from_secs(600);
+pub const WORKING: Duration = Duration::from_secs(15);
+/// The same once its wait was answered with a message. Its app may have given up
+/// on that wait, and then nobody works.
+pub const STARTING: Duration = Duration::from_secs(60);
+/// The same once it has come for a message, until it waits for the next one. It
+/// may also have been stopped in its own app, which nobody tells us.
+pub const THINKING: Duration = Duration::from_secs(600);
 
 /// Who that is, as a person would say it.
 pub fn who(agent: &str) -> &str {
@@ -53,8 +56,8 @@ struct Ai {
     /// Its calls that are not done, by number, and since when it waits in them.
     calls: Vec<(u64, Option<Instant>)>,
     last: Instant,
-    /// It got a message, and has not come back for the next one.
-    busy: bool,
+    /// How long after its last call it still counts as working.
+    works: Duration,
     /// How many connections say that its app is open.
     links: usize,
 }
@@ -63,11 +66,6 @@ impl Ai {
     /// Since when it waits for the person.
     fn waits(&self) -> Option<Instant> {
         self.calls.iter().filter_map(|c| c.1).max()
-    }
-
-    /// How long after its last call it still counts as working.
-    fn works(&self) -> Duration {
-        if self.busy { THINKING } else { WORKING }
     }
 
     /// What it does, without since when.
@@ -83,7 +81,7 @@ impl Ai {
         let ago = self.last.elapsed();
         if self.waits().is_some() {
             Doing::Listening
-        } else if !self.calls.is_empty() || ago < self.works() {
+        } else if !self.calls.is_empty() || ago < self.works {
             Doing::Working
         } else if self.links > 0 {
             Doing::Here
@@ -198,14 +196,16 @@ impl Company {
                     name: String::new(),
                     calls: Vec::new(),
                     last: now,
-                    busy: false,
+                    works: WORKING,
                     links: 0,
                 }
             }
         };
         ai.name.clone_from(&agent.name);
         ai.last = now;
-        ai.busy &= !waits;
+        if waits {
+            ai.works = WORKING;
+        }
         state.calls += 1;
         let number = state.calls;
         ai.calls.push((number, waits.then_some(now)));
@@ -268,7 +268,7 @@ impl Company {
             .ais
             .iter()
             .filter(|a| a.calls.is_empty())
-            .map(|a| a.works().saturating_sub(a.last.elapsed()));
+            .map(|a| a.works.saturating_sub(a.last.elapsed()));
         left.filter(|d| !d.is_zero()).min()
     }
 
@@ -286,7 +286,7 @@ impl Company {
         }
         if ai.links == 0 && !there {
             // Nothing more comes from it.
-            ai.busy = false;
+            ai.works = WORKING;
             ai.last = Instant::now().checked_sub(WORKING).unwrap_or(ai.last);
         }
         before != ai.kind()
@@ -311,10 +311,10 @@ impl Company {
         (ai.links > 0).then(|| ai.id.clone())
     }
 
-    /// An AI has got something that the person asked for, or it did not reach it.
-    pub fn has_message(&self, id: &str, has: bool) {
+    /// From now on an AI counts as working for so long after each call.
+    pub fn works(&self, id: &str, time: Duration) {
         if let Some(ai) = self.state().ais.iter_mut().find(|a| a.id == id) {
-            ai.busy = has;
+            ai.works = time;
         }
     }
 
@@ -561,7 +561,7 @@ mod tests {
         };
         drop(c.enter(&agent("Pi"), true));
         assert!(!c.here("Pi", true), "still working");
-        c.has_message("Pi", true);
+        c.works("Pi", THINKING);
         past(Duration::from_secs(120));
         assert_eq!(c.summary().text, "Pi is working");
         assert!(c.settles().is_some());
@@ -584,7 +584,7 @@ mod tests {
         // One that is closed while it thinks is gone at once.
         drop(c.enter(&agent("Pi"), true));
         c.here("Pi", true);
-        c.has_message("Pi", true);
+        c.works("Pi", THINKING);
         assert!(c.here("Pi", false));
         assert_eq!(c.summary().text, "No AI connected");
     }

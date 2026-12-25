@@ -30,9 +30,10 @@ The five downloads are installed, used and removed on clean systems by the Downl
 
 - Earlier versions go by the path of the board: one that is moved or renamed begins a new list. Ctrl+Z after restoring one
   does not bring back the color behind the items, where another program had changed it.
-- An AI app that still runs an old `refdesk mcp` gets “EOF while parsing a value” until it is reloaded.
 - An AI client that silently gives up on `board_watch` gets the message with its next call. It is lost if that answer is
-  dropped too, and until that call the window says that the AI has it.
+  dropped too, and one more call then has the window say that the AI has it.
+- An AI app that moves a `board_watch` to the background and goes on loses that wait with its next call, as Refdesk cannot
+  tell it from one that gave up. A message then waits for a later call.
 - On Windows, saving to a USB stick with exFAT or FAT needs the board's file closed for a moment, and Refdesk does that
   (`Package::publish`). It is tested with a stand-in, never on such a stick.
 - In a folder shared by several users, only the one whose lock file it is can edit a board.

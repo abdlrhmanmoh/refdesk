@@ -399,7 +399,7 @@ mod tests {
         let heard = w.call("board_read", json!({"limit": 0}));
         assert_eq!(heard["new_comments"][0]["comment"], id);
         assert_eq!(heard["new_comments"][0]["text"], "yes, vp");
-        assert!(w.shows("has your message") && !w.shows("Your message waits"));
+        assert!(w.shows("Sent to a command in a terminal.") && !w.shows("Your message waits"));
         w.click("Mark as done");
         assert!(!w.shows("Comment, "));
         assert!(lock(&w.h.state().board).doc.comments[0].done);
