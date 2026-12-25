@@ -1,4 +1,4 @@
-# Status (24 Dec 2026)
+# Status (25 Dec 2026)
 
 What is known to be wrong, missing or untested. Plans are in [ROADMAP.md](ROADMAP.md), rules in
 [ARCHITECTURE.md](ARCHITECTURE.md#rules). Take a line out when it is no longer true.

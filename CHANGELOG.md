@@ -2,6 +2,15 @@
 
 Every build that is given to someone has a number of its own. It is under **About Refdesk** in the board menu.
 
+## 0.4.6 - 2026-12-25
+
+- **Earlier versions…** in the board menu brings back an older state of the board. Ctrl+Z takes it back.
+- A crash no longer costs the note you were typing.
+- **Connect an AI…** lists the AI apps on your computer: click **Connect** beside yours. New, and so far only tried with Pi and OpenCode.
+- A message to your AI is no longer lost when its app stops waiting without saying so.
+- Damaged or hostile files can no longer crash Refdesk or take all memory.
+- Pictures get sharp sooner on large boards, with smoother edges.
+
 ## 0.4.5 - 2026-12-24
 
 - Codex no longer reports an error when nobody writes to it for five minutes.

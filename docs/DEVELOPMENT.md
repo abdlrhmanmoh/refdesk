@@ -108,6 +108,8 @@ Under Wine the installer and the window work, but saving over an open board and 
 
 **Every build that is given to anyone has a version of its own**, also between two people. Without that nobody can tell what a report is about.
 
+A version is for something a person notices, or for a fix that cannot wait. Smaller changes are collected for the next one.
+
 1. Raise `version` in `Cargo.toml` (0.4.1, 0.4.2, ...; the middle number when boards or settings change so that an older Refdesk cannot use them) and say in `CHANGELOG.md` what changed for the person, in their words.
 2. Commit, then run `packaging/release.sh`. It tests, builds all downloads on your computer, tags the version and publishes it on GitHub as a pre-release with those notes.
 
