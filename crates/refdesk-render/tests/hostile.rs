@@ -49,7 +49,7 @@ fn item(random: &mut Random) -> Item {
             let press = |_: &Pt| random.below(100) as f32 / 10.;
             let pressure: Vec<f32> = points.iter().map(press).collect();
             Shape::Stroke {
-                pressure: if points.len() % 2 == 0 {
+                pressure: if points.len().is_multiple_of(2) {
                     pressure
                 } else {
                     vec![]
