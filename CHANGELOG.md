@@ -2,6 +2,16 @@
 
 Every build that is given to someone has a number of its own. It is under **About Refdesk** in the board menu.
 
+## 0.4.7 - 2026-12-25
+
+- Several AIs at one board: each is named after its app and folder, such as **Pi · website**, and has a color of its own. Choose who gets your message.
+- The conversation shows what each AI changed. **Undo** takes back any one of those changes, not only the last.
+- **Reply** answers an AI on the spot, and **Comment…** in the right-click menu pins a comment of your own.
+- If an AI closes before it read your message, you decide who gets it. Before, the next AI did.
+- Refdesk says that an AI has your message only once it knows, and drops none that wait.
+- You can still allow a file after the AI stopped waiting for your answer. It is told to try again.
+- Many AIs that come and go no longer push out the one you talk to, or lock others out.
+
 ## 0.4.6 - 2026-12-25
 
 - **Earlier versions…** in the board menu brings back an older state of the board. Ctrl+Z takes it back.
