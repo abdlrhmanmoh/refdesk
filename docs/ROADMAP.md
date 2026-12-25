@@ -22,9 +22,8 @@ desktop basics, then new features.
 
 ### Before the first release
 
-- [ ] Crash recovery: keep automatic recent versions of the board (the engine
-  already supports them) with a restore action, and keep a half-typed note through a
-  crash.
+- [x] Crash recovery: keep automatic recent versions of the board with a restore
+  action, and keep a half-typed note through a crash.
 - [ ] Fuzz and resource-limit tests for untrusted inputs: `.refdesk`, `.pur`, SVG,
   ZIP imports and glTF, including decompression bombs and oversized documents.
 - [ ] Run desktop smoke tests in CI on Linux (Xvfb with software Vulkan) and

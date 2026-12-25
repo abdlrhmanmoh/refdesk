@@ -72,6 +72,60 @@ impl TextBuffer for Typed {
     }
 }
 
+/// What is being typed, for a shell to keep in case the program does not live to
+/// see the end of it.
+#[derive(Clone, Debug)]
+pub struct Draft {
+    /// The note with the words typed so far; id 0 for one not on the board yet.
+    pub note: Item,
+    /// The words the person started from.
+    pub before: String,
+}
+
+impl Draft {
+    /// The words typed so far.
+    pub fn text(&self) -> &str {
+        words(&self.note)
+    }
+
+    /// Put the words back on the board, as one undo step: in their note, if that
+    /// still reads as when the typing began, or else in a new one, so that nothing
+    /// newer is lost. False when the board has them already, or none were typed.
+    pub fn put_back(mut self, source: &mut dyn BoardSource) -> bool {
+        let text = self.text().to_owned();
+        if text.trim().is_empty() || text == self.before {
+            return false;
+        }
+        let items = source.items();
+        let here = items
+            .iter()
+            .find(|i| i.id == self.note.id && matches!(i.shape, Shape::Note { .. }));
+        if here.is_some_and(|i| words(i) == text) {
+            return false;
+        }
+        if here.is_none_or(|i| words(i) != self.before || i.locked || i.hidden) {
+            self.note.id = 0;
+            if let Some(here) = here.filter(|i| !i.hidden) {
+                // Below what is there now, and not over it.
+                let [x, y, _, h] = here.outline();
+                (self.note.bounds[0], self.note.bounds[1]) = (x, y + h + here.size);
+            }
+            // The typing ended, and the draft was only not taken away in time.
+            let place = fitted(&self.note, &text).corners()[0];
+            let same = |i: &Item| {
+                let at = i.corners()[0];
+                words(i) == text && (0..2).all(|n| (at[n] - place[n]).abs() < 1e-6)
+            };
+            if items.iter().any(same) {
+                return false;
+            }
+        }
+        let mut editor = NoteEditor::new(self.note);
+        editor.original = self.before;
+        editor.save(source)
+    }
+}
+
 /// How the person ended the typing with the keyboard.
 pub(crate) enum End {
     Save,
@@ -162,6 +216,17 @@ impl NoteEditor {
     /// The id of the note being typed, 0 for a new one.
     pub fn id(&self) -> u64 {
         self.note.id
+    }
+
+    pub fn draft(&self) -> Draft {
+        let mut note = self.note.clone();
+        if let Shape::Note { text, .. } = &mut note.shape {
+            text.clone_from(&self.text.0);
+        }
+        Draft {
+            note,
+            before: self.original.clone(),
+        }
     }
 
     /// Take in what others did to the note. Until the person types, their

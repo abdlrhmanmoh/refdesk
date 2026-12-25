@@ -105,6 +105,19 @@ impl Storage {
             || self.file(kind, key).is_file()
     }
 
+    /// Those of `files` that a packed board has outside its file, or not at all. A
+    /// folder never drops any.
+    pub(crate) fn not_in_archive(&self, mut files: Files) -> Files {
+        match self {
+            Self::Folder(..) => files.clear(),
+            Self::Packed(p) => {
+                let index = p.index();
+                files.retain(|(kind, key)| !index.members(*kind).contains(key));
+            }
+        }
+        files
+    }
+
     /// Store a new file under a fresh key, which is returned.
     pub fn add(&self, ext: &str, bytes: &[u8]) -> Result<String> {
         let key = fresh_key(ext)?;

@@ -186,7 +186,7 @@ impl Writer {
                         }
                         Work::AfterSave(callback) => callback(error.clone()),
                         Work::KeepVersion(versions, doc) => {
-                            if let Err(e) = versions.keep(&doc) {
+                            if let Err(e) = versions.keep(&doc, &storage) {
                                 eprintln!("Refdesk earlier versions: {e:#}");
                             }
                         }

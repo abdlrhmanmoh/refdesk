@@ -56,6 +56,10 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Return to previous view", "Alt Left"),
     ("Find, save views and sets", "Ctrl F"),
     (
+        "Earlier versions of the board",
+        "Menu with the board's name",
+    ),
+    (
         "Slideshow: pause / previous / next / end",
         "Space / Left / Right / Esc",
     ),
@@ -67,7 +71,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
 
 /// What a dialog has around a list that scrolls by itself, so that its button is
 /// always there.
-const LIST_ROOM: f32 = 140.;
+pub(super) const LIST_ROOM: f32 = 140.;
 
 const ADD: &str = "Add images…";
 const EDIT: &str = "Edit";
@@ -88,6 +92,7 @@ pub(super) enum Help {
 /// What a button or menu entry asks for, done once the bars are drawn.
 enum Press {
     Command(Command),
+    Earlier,
     UndoAi,
     Find,
     Slideshow,
@@ -374,6 +379,7 @@ impl BoardApp {
         let board = lock(&self.board);
         let name = name_of(&board.root);
         let (undo, redo, ai) = (board.can_undo(), board.can_redo(), board.can_undo_ai());
+        let versions = board.earlier().is_some();
         drop(board);
         let name = name.strip_suffix(".refdesk").unwrap_or(&name);
         let assistants = self.ai();
@@ -404,6 +410,13 @@ impl BoardApp {
                 ] {
                     entry(ui, on, name, keys, Press::Command(command));
                 }
+                entry(
+                    ui,
+                    free && versions,
+                    "Earlier versions…",
+                    "",
+                    Press::Earlier,
+                );
                 ui.separator();
                 for (on, name, keys, command) in [
                     (free, "Add images…", "Ctrl O", Command::AddImages),
@@ -484,6 +497,7 @@ impl BoardApp {
                     self.error = Some(format!("{e:#}"));
                 }
             }
+            Some(Press::Earlier) => self.list_versions(),
             Some(Press::Find) => self.find(),
             Some(Press::Slideshow) => self.ask_slideshow(),
             Some(Press::Help) => self.help = Some(Help::Shortcuts),

@@ -4,12 +4,12 @@ use crate::{
     archive::{Package, Storage},
     lock::{self, Lock},
     platform,
-    versions::{self, Version, Versions},
+    versions::{self, Loaded, Version, Versions},
 };
 use anyhow::{Context, Result, ensure};
 use patch::{Marks, Step};
 use refdesk_core::{
-    AssetKind, Item, Pt, View, arrange, bounds,
+    Item, Pt, View, arrange, bounds,
     document::{Document, Lost, Message},
     valid_color,
 };
@@ -389,9 +389,14 @@ impl Board {
         crate::assets::discard(&self.storage, unused);
     }
 
-    /// Keep earlier versions of this board under `data_dir` while it is edited.
+    /// Keep earlier versions of this board under `data_dir` while it is edited. One
+    /// that was opened read-only has none to keep.
     pub fn keep_versions(&mut self, data_dir: &std::path::Path) {
-        self.versions = Some(Versions::new(data_dir, &self.root));
+        self.versions = (!self.read_only).then(|| Versions::new(data_dir, &self.root));
+    }
+    /// Where they are, for whoever must not wait for the disk.
+    pub fn earlier(&self) -> Option<&Versions> {
+        self.versions.as_ref()
     }
     /// Newest first.
     pub fn versions(&self) -> Vec<Version> {
@@ -419,39 +424,28 @@ impl Board {
             Some(writer) => writer.keep_version(versions.clone(), doc),
             // Losing a version must never fail the edit that caused it.
             None => {
-                if let Err(e) = versions.keep(&doc) {
+                if let Err(e) = versions.keep(&doc, &self.storage) {
                     eprintln!("Refdesk earlier versions: {e:#}");
                 }
             }
         }
     }
-    /// Bring back the items and background of an earlier version. The board as
-    /// it is now is kept as a version too, and undo works. Returns how many
-    /// items could not come back because their files are gone.
+    /// Read an earlier version and restore it. Returns how many items could not
+    /// come back because their files are gone.
     pub fn restore_version(&mut self, id: u64) -> Result<usize> {
         self.idle_only()?;
         let versions = self
             .versions
-            .clone()
+            .as_ref()
             .context("Earlier versions are not kept for this board")?;
-        let mut doc = versions.load(id)?;
-        let count = doc.items.len();
-        let recover = |kind: AssetKind, key: &str| versions.recover(&self.storage, kind, key);
-        let items = doc.items_mut();
-        items.retain(|i| i.asset().is_none_or(|(kind, key)| recover(kind, key)));
-        for item in items.iter_mut() {
-            if let Some(p) = item.picture_mut()
-                && p.cut
-                    .as_deref()
-                    .is_some_and(|k| !recover(AssetKind::Image, k))
-            {
-                p.cut = None;
-            }
-        }
-        for (kind, key) in doc.items.iter().flat_map(Item::assets) {
-            recover(kind, key);
-        }
-        let lost = count - doc.items.len();
+        let loaded = versions.load(id, &self.storage)?;
+        self.restore(loaded)
+    }
+    /// Bring back the items and background of an earlier version of this board.
+    /// The board as it is now is kept as a version too, and undo works. Returns
+    /// how many items are missing from it.
+    pub fn restore(&mut self, Loaded { doc, lost }: Loaded) -> Result<usize> {
+        self.idle_only()?;
         self.kept = None;
         // Kept here, while the board still has its own color.
         if (doc.items != self.doc.items || doc.background != self.doc.background)

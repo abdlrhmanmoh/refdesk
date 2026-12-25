@@ -6,7 +6,7 @@ use crate::{
     platform,
 };
 use anyhow::{Context, Result};
-use refdesk_core::{AssetKind, Assets, document::Document};
+use refdesk_core::{AssetKind, Assets, Item, document::Document};
 use std::{
     collections::HashSet,
     fs,
@@ -37,6 +37,14 @@ pub struct Version {
 #[derive(Clone, Debug)]
 pub struct Versions {
     dir: PathBuf,
+}
+
+/// An earlier version that has been read, and its files brought back, for
+/// `Board::restore`.
+pub struct Loaded {
+    pub(crate) doc: Document,
+    /// Items that are left out because their files are gone.
+    pub(crate) lost: usize,
 }
 
 fn now() -> u64 {
@@ -70,6 +78,11 @@ impl Versions {
         }
     }
 
+    /// Where the window keeps the note that is being typed on this board.
+    pub fn draft(&self) -> PathBuf {
+        self.dir.join("draft.json")
+    }
+
     fn json(&self, v: Version) -> PathBuf {
         self.dir.join(format!("{}-{}.json", v.id, v.items))
     }
@@ -100,7 +113,8 @@ impl Versions {
         out
     }
 
-    pub fn keep(&self, doc: &Document) -> Result<()> {
+    /// Keep `doc` as a version. `src` has its files.
+    pub fn keep(&self, doc: &Document, src: &Storage) -> Result<()> {
         platform::private_dir(&self.dir)?;
         let id = self.list().first().map_or(now(), |v| now().max(v.id + 1));
         let version = Version {
@@ -114,11 +128,41 @@ impl Versions {
             .collect();
         write(&self.keys(version), keys.join("\n").as_bytes())?;
         write(&self.json(version), &serde_json::to_vec(doc)?)?;
+        // A save that came first may have taken files out of the project already.
+        let gone = src.not_in_archive(files_of_board(doc));
+        if !gone.is_empty() {
+            self.rescue(&gone, src);
+        }
         self.prune(now());
         Ok(())
     }
 
-    pub fn load(&self, id: u64) -> Result<Document> {
+    /// Read a version and bring back those of its files that the project no
+    /// longer has. This takes as long as the disk does; the board itself is only
+    /// changed by `Board::restore`.
+    pub fn load(&self, id: u64, storage: &Storage) -> Result<Loaded> {
+        let mut doc = self.read(id)?;
+        let count = doc.items.len();
+        let recover = |kind: AssetKind, key: &str| self.recover(storage, kind, key);
+        let items = doc.items_mut();
+        items.retain(|i| i.asset().is_none_or(|(kind, key)| recover(kind, key)));
+        for item in items.iter_mut() {
+            if let Some(p) = item.picture_mut()
+                && p.cut
+                    .as_deref()
+                    .is_some_and(|k| !recover(AssetKind::Image, k))
+            {
+                p.cut = None;
+            }
+        }
+        for (kind, key) in doc.items.iter().flat_map(Item::assets) {
+            recover(kind, key);
+        }
+        let lost = count - doc.items.len();
+        Ok(Loaded { doc, lost })
+    }
+
+    fn read(&self, id: u64) -> Result<Document> {
         let version = self
             .list()
             .into_iter()
@@ -157,7 +201,7 @@ impl Versions {
     }
 
     /// Put back a rescued file that the project no longer has.
-    pub(crate) fn recover(&self, storage: &Storage, kind: AssetKind, key: &str) -> bool {
+    fn recover(&self, storage: &Storage, kind: AssetKind, key: &str) -> bool {
         storage.has(kind, key)
             || (kind.valid(key)
                 && fs::read(self.asset(key))

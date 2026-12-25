@@ -18,6 +18,7 @@ pub mod tools;
 
 pub use area::Area;
 pub use command::{Command, commands};
+pub use editor::Draft;
 pub use marks::{Colors, Mark};
 pub use source::BoardSource;
 pub use tools::{Tool, ToolState};
@@ -298,6 +299,11 @@ impl BoardWidget {
     /// Whether a note is being typed, so that keys are not shortcuts.
     pub fn editing(&self) -> bool {
         self.editor.is_some()
+    }
+
+    /// The note being typed as it is now, which the board does not have yet.
+    pub fn draft(&self) -> Option<Draft> {
+        self.editor.as_ref().map(NoteEditor::draft)
     }
 
     /// Whether no other control has the keyboard.

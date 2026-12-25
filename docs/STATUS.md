@@ -20,8 +20,6 @@ The five downloads are installed, used and removed on clean systems by the Downl
 ## Before the first release
 
 1. Decide where people download it: the repository is private.
-2. Earlier versions of a board: the engine keeps them, the window does not use that yet. A half-typed note is lost in a
-   crash.
 
 ## Missing next to the GTK version
 
@@ -30,6 +28,8 @@ The five downloads are installed, used and removed on clean systems by the Downl
 
 ## Known problems
 
+- Earlier versions go by the path of the board: one that is moved or renamed begins a new list. Ctrl+Z after restoring one
+  does not bring back the color behind the items, where another program had changed it.
 - An AI app that still runs an old `refdesk mcp` gets “EOF while parsing a value” until it is reloaded.
 - An AI client that silently gives up on `board_watch` can still take the next message unread. Idea: hold it in `Desk`
   until that AI calls again.

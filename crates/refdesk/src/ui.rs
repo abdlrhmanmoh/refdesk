@@ -40,8 +40,10 @@ mod clipboard;
 mod comments;
 #[cfg(test)]
 mod crop_pick;
+mod drafts;
 #[cfg(windows)]
 mod drops;
+mod earlier;
 mod eyedropper;
 mod files;
 #[cfg(test)]
@@ -76,6 +78,8 @@ use actions::Action;
 use assistants::Ask;
 use clipboard::Clipboard;
 use comments::Comments;
+use drafts::Drafts;
+use earlier::Earlier;
 use eyedropper::Eyedropper;
 use files::Files;
 use jobs::{
@@ -204,6 +208,10 @@ pub struct BoardApp {
     toast: Toast,
     /// The last board, and a picture being exported.
     files: Files,
+    /// The note being typed, kept in case of a crash.
+    drafts: Drafts,
+    /// The list of earlier versions, while it is up.
+    earlier: Option<Earlier>,
     /// The Find dialog, while it is up.
     navigator: Option<Navigator>,
     /// The list of shortcuts or other help, while it is up.
@@ -468,6 +476,8 @@ impl BoardApp {
             links: Links::default(),
             toast: Toast::default(),
             files: Files::default(),
+            drafts: Drafts::default(),
+            earlier: None,
             navigator: None,
             help: None,
             slideshow: Slideshow::default(),
@@ -789,6 +799,7 @@ impl BoardApp {
     /// typed cannot be saved.
     fn start_leaving(&mut self, leaving: Leaving) {
         self.navigator = None;
+        self.earlier = None;
         self.slideshow.end();
         let shared = self.board.clone();
         let mut board = lock(&shared);
@@ -894,7 +905,11 @@ impl BoardApp {
     }
 
     /// Replace the board on screen.
-    fn show(&mut self, ctx: &egui::Context, fresh: Box<Board>, left: Option<String>) {
+    fn show(&mut self, ctx: &egui::Context, mut fresh: Box<Board>, left: Option<String>) {
+        if let Some(home) = &self.files.home {
+            fresh.keep_versions(home);
+        }
+        self.drafts.of(&fresh);
         self.assets = Arc::new(fresh.storage.clone());
         self.opened_as = revision_and_view(&fresh);
         self.notices = Notice::about(&fresh);
@@ -1141,6 +1156,7 @@ impl BoardApp {
     fn key_owner(&self, ctx: &egui::Context) -> KeyOwner {
         let typing = self.widget.editing()
             || self.navigator.is_some()
+            || self.earlier.is_some()
             || self.help.is_some()
             || self.slideshow.asking()
             || self.asks_pages()
@@ -1192,6 +1208,7 @@ impl eframe::App for BoardApp {
         self.poll_files(ctx);
         self.poll_opening();
         self.poll_adding();
+        self.poll_earlier();
         self.poll_copy();
         self.poll_clipboard(ctx);
         self.keep_look();
@@ -1199,6 +1216,7 @@ impl eframe::App for BoardApp {
         if self.may_leave() {
             self.leave(ctx);
         }
+        self.keep_draft();
         self.call_to_question(ctx);
         self.poll_others(ctx, frame);
         let board = lock(&self.board);
@@ -1302,6 +1320,7 @@ impl eframe::App for BoardApp {
         }
         self.ask_box(ui.ctx());
         self.navigator_dialog(ui.ctx());
+        self.versions_dialog(ui.ctx());
         self.help_dialog(ui.ctx());
         self.slideshow_dialog(ui.ctx());
         self.pages_dialog(ui.ctx());
@@ -1309,6 +1328,7 @@ impl eframe::App for BoardApp {
         self.question(ui.ctx());
         self.toast.ui(ui.ctx(), self.widget.rect());
         self.leaving_dialog(ui.ctx());
+        self.keep_draft();
         // What the person did this frame; a comment of theirs calls an AI.
         let mut board = lock(&self.board);
         if let Some(left) = board.take_notice() {

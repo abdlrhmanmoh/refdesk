@@ -339,11 +339,18 @@ impl Files {
 impl BoardApp {
     /// From now on note in `home` which board the window has. The one it has
     /// now is left to whoever opened it: a board shown in place of the last one
-    /// must not take its place.
+    /// must not take its place. Earlier versions of its boards and a half-typed
+    /// note are kept there too.
     pub(super) fn note_boards_in(&mut self, home: PathBuf) {
-        self.files.noted = lock(&self.board).root.clone();
         // As boards name their place, to tell which are in there.
-        self.files.home = Some(platform::canonical(&home).unwrap_or(home));
+        let home = platform::canonical(&home).unwrap_or(home);
+        let mut board = lock(&self.board);
+        self.files.noted = board.root.clone();
+        board.keep_versions(&home);
+        self.drafts.start(&self.wake);
+        self.drafts.of(&board);
+        drop(board);
+        self.files.home = Some(home);
     }
 
     /// Where to save something of the board on screen: beside it under its name.

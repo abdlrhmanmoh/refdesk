@@ -163,7 +163,7 @@ mod permissions {
         let mut board = common::board(&dir, false);
         board.edit(vec![rect(0.)], PERSON).unwrap();
         let versions = Versions::new(dir.path(), &board.root);
-        versions.keep(&board.doc).unwrap();
+        versions.keep(&board.doc, &board.storage).unwrap();
         let folder = fs::read_dir(dir.path().join("versions"))
             .unwrap()
             .next()

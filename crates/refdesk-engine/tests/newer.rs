@@ -499,7 +499,9 @@ fn an_earlier_version_keeps_the_files_that_left_the_board() {
     let files = originals(&board);
     let root = board.root.clone();
     let data = dir.path().join("data");
-    Versions::new(&data, &root).keep(&board.doc).unwrap();
+    Versions::new(&data, &root)
+        .keep(&board.doc, &board.storage)
+        .unwrap();
     board.keep_versions(&data);
     let version = board.versions()[0].id;
     let gone = [video, picture].map(|id| Op::Delete { id });

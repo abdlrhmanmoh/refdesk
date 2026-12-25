@@ -134,3 +134,41 @@ fn restoring_only_a_color_keeps_the_old_one_as_a_version() {
     board.restore_version(kept).unwrap();
     assert_eq!(board.doc.background.as_deref(), Some("#222222"));
 }
+
+/// The version of the board before a change is kept after the save of that change,
+/// which may have been put together with the last one, and that drops files.
+#[test]
+fn a_version_has_its_files_also_when_the_save_before_it_dropped_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut board = common::board(&dir, true);
+    let id = add_picture(&mut board, dir.path(), 1);
+    let bytes = originals(&board);
+    board.keep_versions(&dir.path().join("data"));
+    // Every automatic save after the first waits for good.
+    let pause = |_, _| std::time::Duration::from_secs(3600);
+    board.background_saves_with(pause).unwrap();
+    board.save().unwrap();
+    assert_eq!(fence(&board), None);
+    board.edit(vec![Op::Delete { id }], PERSON).unwrap();
+    board.checkpoint().unwrap();
+    let root = board.root.clone();
+    drop(board);
+
+    let mut board = Board::open(root).unwrap();
+    board.keep_versions(&dir.path().join("data"));
+    let kept = board.versions();
+    assert_eq!(kept.iter().map(|v| v.items).collect::<Vec<_>>(), [1]);
+    assert_eq!(board.restore_version(kept[0].id).unwrap(), 0);
+    assert_eq!(originals(&board), bytes);
+    assert_saved(&board);
+}
+
+#[test]
+fn a_board_that_is_only_looked_at_keeps_no_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = common::board(&dir, false);
+    board.save().unwrap();
+    let mut looking = Board::open_read_only(&board.root).unwrap();
+    looking.keep_versions(&dir.path().join("data"));
+    assert!(looking.earlier().is_none());
+}
