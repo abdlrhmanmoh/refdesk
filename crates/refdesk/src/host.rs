@@ -222,7 +222,12 @@ impl Host for Waking {
             drop(board);
             // It is there, also if this is the first that it asks for.
             let visit = self.host.company.enter(agent, false);
-            let done = self.gate.admit(agent, &storage, &paths, round, stop);
+            // The question names it as the rest of the window does.
+            let agent = Agent {
+                id: agent.id.clone(),
+                name: self.host.company.called(agent),
+            };
+            let done = self.gate.admit(&agent, &storage, &paths, round, stop);
             drop(visit);
             // The window has to see that this is over, to tell when it no longer works.
             self.wake.now();
@@ -350,7 +355,7 @@ impl Files {
         self,
         board: &mut Board,
         company: &Company,
-        agent: &str,
+        agent: &Agent,
         args: &Value,
     ) -> Result<Reply> {
         let done = if same_storage(&board.storage, &self.storage) {
@@ -408,14 +413,14 @@ impl Waking {
         from: View,
         selection: Vec<u64>,
     ) {
-        let by = || agent.name.clone();
+        let by = || self.host.company.called(agent);
         if !Arc::ptr_eq(items, &board.doc.items)
             && let Some(what) = company::difference(items, &board.doc.items)
         {
             // Undone or done again, it is the same change, and its line tells.
             if tool != "board_history" {
                 let step = board.last_step(&agent.id);
-                self.host.company.did(&agent.name, &what, step);
+                self.host.company.did(agent, &what, step);
             }
             self.host.company.tell(News::Changed { by: by(), what });
         }
@@ -426,7 +431,7 @@ impl Waking {
                 false if said(&board.doc.comments) > said(comments) => "answered a comment",
                 false => "marked a comment as done",
             };
-            self.host.company.did(&agent.name, what, None);
+            self.host.company.did(agent, what, None);
             let what = what.into();
             self.host.company.tell(News::Changed { by: by(), what });
         }
@@ -722,14 +727,19 @@ impl Desk {
     /// Account for what the person did in the window. A new comment of theirs
     /// wakes a waiting AI. Cheap when nothing changed.
     pub fn notice(&self, board: &Board) {
-        lock(&self.0).notice(board);
+        lock(&self.0).notice(board, None);
+    }
+
+    /// The same right after a comment of theirs, which is for the AI `to`.
+    pub fn commented(&self, board: &Board, to: Option<String>) {
+        lock(&self.0).notice(board, to);
     }
 
     /// The person asks for an AI. An empty text means: look at what I did.
     /// `to` is the AI it is for, if the window knows that its app is open.
     pub fn ask(&self, board: &Board, text: &str, at: Option<Pt>, to: Option<String>) {
         let mut state = lock(&self.0);
-        state.notice(board);
+        state.notice(board, None);
         let text = text.trim().to_owned();
         state.say(Said::Text { text, at }, to);
     }
@@ -743,7 +753,7 @@ impl Desk {
     /// Tell the AI `to` that it may read `files` now, which it no longer waits for.
     pub fn allow(&self, board: &Board, text: String, files: Vec<PathBuf>, to: String) {
         let mut state = lock(&self.0);
-        state.notice(board);
+        state.notice(board, None);
         state.say(Said::Allowed { text, files }, Some(to));
     }
 
@@ -920,7 +930,7 @@ impl Desk {
         let ticket = {
             let board = lock(board);
             let mut state = lock(&self.0);
-            state.notice(&board);
+            state.notice(&board, None);
             if stop.is_set() || paused() {
                 return stopped();
             }
@@ -966,7 +976,7 @@ impl Desk {
 }
 
 impl State {
-    fn notice(&mut self, board: &Board) {
+    fn notice(&mut self, board: &Board, to: Option<String>) {
         if board.root != self.root {
             self.root = board.root.clone();
             self.items = board.doc.items.clone();
@@ -991,7 +1001,7 @@ impl State {
                     self.pending.push(Message {
                         id,
                         said: Said::Comment(comment, n),
-                        to: None,
+                        to: to.clone(),
                     });
                 }
             }
@@ -1356,7 +1366,7 @@ fn run(
     files: Option<Files>,
 ) -> Result<Reply> {
     let done = board.as_ai(&agent.id, |board| match files {
-        Some(files) => files.apply(board, company, &agent.name, args),
+        Some(files) => files.apply(board, company, agent, args),
         None => dispatch(board, company, agent, tool, args),
     });
     done.map_err(|e| match e.chain().any(|e| e.is::<Unknown>()) {
@@ -1372,7 +1382,6 @@ fn dispatch(
     tool: &str,
     args: &Value,
 ) -> Result<Reply> {
-    let agent_name = agent.name.as_str();
     check_revision(board, args)?;
     match tool {
         "board_read" => {
@@ -1404,7 +1413,7 @@ fn dispatch(
             Ok(Reply::json(&state))
         }
         "board_view" => view(board, args),
-        "board_edit" => edit(board, company, agent_name, args, parse_ops(args)?),
+        "board_edit" => edit(board, company, agent, args, parse_ops(args)?),
         "board_focus" => {
             let targets = ["id", "view", "group", "region"]
                 .into_iter()
@@ -1466,7 +1475,7 @@ fn dispatch(
             let text = args["text"].as_str().context("expected text")?;
             ensure!(!text.is_empty(), TOO_LONG);
             check_said(text)?;
-            company.say(agent_name, text);
+            company.say(agent, text);
             Ok(Reply::json(&json!({"said": text})))
         }
         _ => bail!("Unknown tool: {tool}"),
@@ -1500,14 +1509,14 @@ fn parse_ops(args: &Value) -> Result<Vec<Op>> {
 fn edit(
     board: &mut Board,
     company: &Company,
-    agent_name: &str,
+    agent: &Agent,
     args: &Value,
     ops: Vec<Op>,
 ) -> Result<Reply> {
     if let Some(text) = args["say"].as_str().filter(|t| !t.trim().is_empty()) {
-        company.say(agent_name, text);
+        company.say(agent, text);
     }
-    let ids = board.edit(ops, By::agent(agent_name))?;
+    let ids = board.edit(ops, By::agent(&agent.name))?;
     if args["fit"] == true {
         board.focus(None)?;
     }
@@ -1637,7 +1646,7 @@ mod tests {
         fn kept_for(&self) -> Option<String> {
             self.mail().waiting.into_iter().find_map(|w| w.0)
         }
-        fn kept(&self) -> bool {
+        pub fn kept(&self) -> bool {
             !self.mail().waiting.is_empty()
         }
         /// The AIs that were handed something that may not have arrived.

@@ -1,7 +1,6 @@
 //! The desktop shell: toolbar and status around the shared board widget
 //! (`refdesk-ui`), with the engine board adapted to it and the live MCP
-//! server attached. Comment editing is not in the window yet;
-//! those items arrive through MCP ops.
+//! server attached.
 //!
 //! The window thread leaves disk work to others (`jobs` and the engine's save
 //! thread), under these rules:

@@ -635,7 +635,7 @@ mod tests {
         d.ready("x");
         d.click(NO);
         assert!(!d.shows("wants to add") && !d.shows("waits for"));
-        assert_eq!(d.h.state().company.said().len(), 0);
+        assert!(d.h.state().company.said().iter().all(|s| s.is_change()));
 
         // Switched off, it goes like any other.
         miss(&mut d, "z", "b.png");

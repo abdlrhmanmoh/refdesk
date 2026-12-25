@@ -765,7 +765,7 @@ pub(super) struct Connect {
     here: Option<Vec<Here>>,
     steps: HashMap<&'static str, Step>,
     /// What was copied last.
-    copied: Option<&'static str>,
+    pub(super) copied: Option<&'static str>,
 }
 
 impl Default for Connect {
@@ -826,9 +826,7 @@ impl BoardApp {
         let ais = self.company.ais();
         for app in &here {
             let caller = app.app.caller;
-            let called = ais
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case(caller));
+            let called = ais.iter().any(|ai| ai.name.eq_ignore_ascii_case(caller));
             if let Some(pressed) = self.app_row(ui, app.app, called) {
                 self.pressed_for(app, pressed);
                 ui.ctx().request_repaint();

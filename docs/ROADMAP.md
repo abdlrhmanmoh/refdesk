@@ -17,7 +17,7 @@ desktop basics, then new features.
   way to revoke a folder, and a copy-ready setup snippet.
 - [x] Undo a chosen change by an AI, not only its last one, from a list that says
   what each was.
-- [ ] Let the person pin a comment, and choose which AI a message is for when
+- [x] Let the person pin a comment, and choose which AI a message is for when
   several are listening.
 
 ### Before the first release
