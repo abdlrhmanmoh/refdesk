@@ -305,6 +305,74 @@ fn each_author_has_its_own_limit() {
 }
 
 #[test]
+fn a_crowd_of_ais_leaves_the_changes_of_each_to_be_taken_back() {
+    let (mut board, _dir) = new();
+    let names: Vec<String> = (0..50).map(|n| format!("ai {n}")).collect();
+    let mut steps = Vec::new();
+    for _ in 0..2 {
+        for name in &names {
+            add(&mut board, Some(name), 0.);
+            steps.push(board.last_step(name).unwrap());
+        }
+    }
+    assert!(steps.iter().all(|&step| board.can_undo_step(step)));
+    for name in &names {
+        undo(&mut board, Some(name));
+    }
+    assert_eq!(board.doc.items.len(), 50);
+    for &step in &steps[..50] {
+        board.undo_step(step).unwrap();
+    }
+    assert!(board.doc.items.is_empty());
+    assert!(steps.iter().all(|&step| board.is_taken_back(step)));
+}
+
+#[test]
+fn over_the_limit_the_changes_of_closed_ais_go_first() {
+    let (mut board, _dir) = new();
+    board.defer_saves(true);
+    let ids: Vec<u64> = (0..12).map(|_| add(&mut board, None, 0.)).collect();
+    let names: Vec<String> = (0..12).map(|n| format!("ai {n}")).collect();
+    // What all of an AI's changes came to is what is left to undo.
+    let left = |board: &mut Board, n: usize| {
+        let mut left = 0;
+        while board.can_history(Some(&names[n]), false) {
+            undo(board, Some(&names[n]));
+            left += 1;
+        }
+        left
+    };
+    for n in 0..6 {
+        for _ in 0..HISTORY {
+            shift(&mut board, Some(&names[n]), ids[n], 1.);
+        }
+    }
+    board.ai_closed(&names[5]);
+    board.ai_closed(&names[4]);
+    for n in 6..9 {
+        for _ in 0..HISTORY {
+            shift(&mut board, Some(&names[n]), ids[n], 1.);
+        }
+    }
+    assert!(!board.can_history(Some(&names[4]), false), "the oldest");
+    for n in [0, 1, 2, 3, 5, 6, 7, 8] {
+        assert!(board.can_history(Some(&names[n]), false), "ai {n}");
+    }
+    // Only then those of the ones that are open.
+    for n in 9..12 {
+        for _ in 0..HISTORY {
+            shift(&mut board, Some(&names[n]), ids[n], 1.);
+        }
+    }
+    let left: Vec<usize> = (0..12).map(|n| left(&mut board, n)).collect();
+    let [none, all] = [0, HISTORY];
+    let kept = [
+        none, none, all, all, none, none, all, all, all, all, all, all,
+    ];
+    assert_eq!(left, kept);
+}
+
+#[test]
 fn any_history_keeps_its_files_through_saving_and_compaction() {
     let dir = tempfile::tempdir().unwrap();
     let mut board = packed(dir.path());

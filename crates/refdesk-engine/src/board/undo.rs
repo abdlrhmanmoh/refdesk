@@ -10,10 +10,11 @@ use refdesk_core::{
     Item,
     document::{Document, Navigation},
 };
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
-/// The most AIs whose histories are kept. A client that reconnects is a new one.
-const AIS: usize = 8;
+/// The most changes of all AIs together that are kept, as each holds copies of
+/// items. A client that reconnects is a new AI, so their number says nothing.
+const STEPS: usize = 8 * HISTORY;
 
 #[derive(Default)]
 struct History {
@@ -33,22 +34,34 @@ impl History {
             self.undo.remove(0);
         }
     }
-    fn latest(&self) -> u64 {
-        let steps = self.undo.iter().chain(&self.redo);
-        steps.map(|s| s.seq).max().unwrap_or(0)
+    /// The list with the oldest step, which is its first, and how old that is.
+    fn oldest(&self) -> Option<(u64, bool)> {
+        let first = |steps: &[Step], redo| steps.first().map(|s| (s.seq, redo));
+        let firsts = [first(&self.undo, false), first(&self.redo, true)];
+        firsts.into_iter().flatten().min()
     }
+    fn len(&self) -> usize {
+        self.undo.len() + self.redo.len()
+    }
+}
+
+struct Ai {
+    id: String,
+    history: History,
+    /// It will not come back for its changes, so they go first.
+    closed: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Histories {
     person: History,
-    ais: Vec<(String, History)>,
+    ais: Vec<Ai>,
     /// The AI whose changes are being made now, or the person.
     author: Option<String>,
     stamps: Stamps,
     seq: u64,
-    /// The changes that were taken back and not brought back since.
-    back: HashSet<u64>,
+    /// The latest changes of AIs that were taken back and not brought back since.
+    back: BTreeSet<u64>,
     /// What the person has not yet been told was left alone.
     notice: Option<String>,
 }
@@ -58,30 +71,52 @@ impl Histories {
         let Some(ai) = ai else {
             return &mut self.person;
         };
-        let n = match self.ais.iter().position(|a| a.0 == ai) {
+        let n = match self.ais.iter().position(|a| a.id == ai) {
             Some(n) => n,
             None => {
-                if self.ais.len() >= AIS {
-                    let idle = (0..self.ais.len()).min_by_key(|&n| self.ais[n].1.latest());
-                    self.ais.remove(idle.unwrap_or(0));
-                }
-                self.ais.push((ai.to_owned(), History::default()));
+                self.ais.push(Ai {
+                    id: ai.to_owned(),
+                    history: History::default(),
+                    closed: false,
+                });
                 self.ais.len() - 1
             }
         };
-        &mut self.ais[n].1
+        &mut self.ais[n].history
+    }
+    /// Forget the oldest changes over the limit, those of AIs that are closed first.
+    fn trim(&mut self) {
+        let count: usize = self.ais.iter().map(|a| a.history.len()).sum();
+        for _ in STEPS..count {
+            let steps = self.ais.iter_mut().filter_map(|a| {
+                let (seq, redo) = a.history.oldest()?;
+                Some(((!a.closed, seq), a.history.stack(redo)))
+            });
+            if let Some((_, steps)) = steps.min_by_key(|s| s.0) {
+                steps.remove(0);
+            }
+        }
+        self.ais.retain(|a| a.history.len() > 0);
+    }
+    /// Remember that this change of an AI was taken back.
+    fn take_back(&mut self, id: u64) {
+        self.back.insert(id);
+        if self.back.len() > STEPS {
+            self.back.pop_first();
+        }
     }
     fn get(&self, ai: Option<&str>) -> Option<&History> {
         match ai {
             None => Some(&self.person),
-            Some(ai) => self.ais.iter().find(|a| a.0 == ai).map(|a| &a.1),
+            Some(ai) => self.ais.iter().find(|a| a.id == ai).map(|a| &a.history),
         }
     }
     /// The AI whose change is the latest.
     fn last_ai(&self) -> Option<&str> {
         let last = |h: &History| h.undo.last().map(|s| s.seq);
-        let ais = self.ais.iter().filter(|a| !a.1.undo.is_empty());
-        ais.max_by_key(|a| last(&a.1)).map(|a| a.0.as_str())
+        let ais = self.ais.iter().filter(|a| !a.history.undo.is_empty());
+        let latest = ais.max_by_key(|a| last(&a.history));
+        latest.map(|a| a.id.as_str())
     }
 
     pub fn between(&self, before: &[Item], doc: &mut Document) -> (Step, Marks) {
@@ -98,21 +133,22 @@ impl Histories {
         let history = self.of(author.as_deref());
         history.done(step);
         history.redo.clear();
+        self.trim();
     }
 
     /// The change `id` of an AI, whose it is and where in its history, while it
     /// can be taken back.
     fn find(&self, id: u64) -> Option<(&str, usize)> {
-        self.ais.iter().find_map(|(ai, history)| {
-            let at = history.undo.iter().position(|s| s.id == id)?;
-            Some((ai.as_str(), at))
+        self.ais.iter().find_map(|ai| {
+            let at = ai.history.undo.iter().position(|s| s.id == id)?;
+            Some((ai.id.as_str(), at))
         })
     }
 
     /// Items some history can still bring back.
     pub fn items(&self) -> impl Iterator<Item = &Item> {
         std::iter::once(&self.person)
-            .chain(self.ais.iter().map(|a| &a.1))
+            .chain(self.ais.iter().map(|a| &a.history))
             .flat_map(|h| h.undo.iter().chain(&h.redo))
             .flat_map(Step::items)
     }
@@ -142,6 +178,15 @@ impl Board {
         let before = self.histories.author.replace(id.to_owned());
         let back = Back(self, before);
         change(back.0)
+    }
+
+    /// The app of the AI `id` was closed. What it did can still be taken back, as
+    /// long as there is room for that beside what the others do.
+    pub fn ai_closed(&mut self, id: &str) {
+        let ai = self.histories.ais.iter_mut().find(|a| a.id == id);
+        if let Some(ai) = ai {
+            ai.closed = true;
+        }
     }
 
     /// The person's own undo or redo.
@@ -302,7 +347,9 @@ impl Board {
                         history.done((**original).clone());
                         self.histories.back.remove(&original.id);
                     }
-                    self.histories.back.insert(step.id);
+                    if ai.is_some() {
+                        self.histories.take_back(step.id);
+                    }
                     (done.id, done.theirs) = (step.id, step.theirs);
                     self.histories.of(ai).redo.push(done);
                 }
@@ -310,19 +357,20 @@ impl Board {
                     if let Some((theirs, original)) = &step.theirs {
                         let history = self.histories.of(Some(theirs));
                         history.undo.retain(|s| s.id != original.id);
-                        self.histories.back.insert(original.id);
+                        self.histories.take_back(original.id);
                     }
                     self.histories.back.remove(&step.id);
                     (done.id, done.theirs) = (step.id, step.theirs);
                     self.histories.of(ai).done(done);
                 }
                 Take::Theirs(ai) | Take::Chosen(ai, _) => {
-                    self.histories.back.insert(step.id);
+                    self.histories.take_back(step.id);
                     done.theirs = Some((ai.to_owned(), Box::new(step)));
                     self.histories.person.done(done);
                     self.histories.person.redo.clear();
                 }
             }
+            self.histories.trim();
             self.prune_selection();
             if let Some(items) = older {
                 self.keep_version(items);
