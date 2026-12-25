@@ -137,13 +137,25 @@ fn system_browser(address: &str) -> bool {
     open(address)
 }
 
+/// Keep a program that is not ours apart from how Refdesk was started.
 #[cfg(unix)]
-fn open(address: &str) -> bool {
-    use std::{
-        env,
-        os::unix::process::CommandExt,
-        process::{Command, Stdio},
-    };
+pub(super) fn apart(command: &mut std::process::Command) {
+    use std::{env, os::unix::process::CommandExt};
+    // Ctrl+C in the terminal Refdesk was started from is not for the program.
+    command.process_group(0);
+    // An AppImage puts its own libraries first, which are not for it either.
+    if let (Some(ours), Some(all)) = (env::var_os("APPDIR"), env::var_os("LD_LIBRARY_PATH"))
+        && let Ok(others) =
+            env::join_paths(env::split_paths(&all).filter(|p| !p.starts_with(&ours)))
+    {
+        command.env("LD_LIBRARY_PATH", others);
+    }
+}
+
+/// Have the system open a link or a file. Only for a worker.
+#[cfg(unix)]
+pub(super) fn open(address: &str) -> bool {
+    use std::process::{Command, Stdio};
     let mut command = Command::new(match cfg!(target_os = "macos") {
         true => "open",
         false => "xdg-open",
@@ -152,21 +164,13 @@ fn open(address: &str) -> bool {
         .arg(address)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // Ctrl+C in the terminal Refdesk was started from is not for the browser.
-        .process_group(0);
-    // An AppImage puts its own libraries first, which are not for the browser.
-    if let (Some(ours), Some(all)) = (env::var_os("APPDIR"), env::var_os("LD_LIBRARY_PATH"))
-        && let Ok(others) =
-            env::join_paths(env::split_paths(&all).filter(|p| !p.starts_with(&ours)))
-    {
-        command.env("LD_LIBRARY_PATH", others);
-    }
+        .stderr(Stdio::null());
+    apart(&mut command);
     command.status().is_ok_and(|status| status.success())
 }
 
 #[cfg(windows)]
-fn open(address: &str) -> bool {
+pub(super) fn open(address: &str) -> bool {
     use std::ptr::null;
     use windows_sys::Win32::{
         System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},

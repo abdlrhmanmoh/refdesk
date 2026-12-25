@@ -4,7 +4,7 @@
 
 AI assistants are switched off until you switch them on: click the board's name at the top left, choose **Settings…** and tick **Allow AI assistants**.
 
-Most people don't need the rest of this page. **Connect an AI…**, just below that box, copies a message that lets your AI set itself up, and the exact commands below with the right path already in them.
+Then click **Connect an AI…**, just below that box, and pick your app. Most people don't need the rest of this page.
 
 Refdesk speaks MCP (Model Context Protocol). An AI app starts `refdesk mcp`, which passes its calls on to the open window. Keep the window open.
 
@@ -19,18 +19,22 @@ Refdesk speaks MCP (Model Context Protocol). An AI app starts `refdesk mcp`, whi
 
 Replace `YOU` with your username, and use your path below.
 
-## Claude Code and Codex
+## Command line apps
 
 ```sh
 claude mcp add --transport stdio --scope user refdesk -- "/usr/bin/refdesk" mcp
 codex mcp add refdesk -- "/usr/bin/refdesk" mcp
+opencode mcp add --global refdesk -- "/usr/bin/refdesk" mcp
+pi mcp add refdesk -- "/usr/bin/refdesk" mcp
 ```
 
-Restart the app and look for `refdesk` in its `/mcp` menu. To disconnect: `claude mcp remove --scope user refdesk` or `codex mcp remove refdesk`.
+Restart the app, or type `/reload` in Pi. To disconnect: `claude mcp remove --scope user refdesk`, `codex mcp remove refdesk` or `pi mcp remove refdesk`. For OpenCode, take `refdesk` out of `~/.config/opencode/opencode.json`.
 
 ## Claude Desktop
 
-On Windows, add this to `%APPDATA%\Claude\claude_desktop_config.json`, keeping the doubled backslashes. Then quit Claude Desktop fully and start it again.
+**Connect** makes a small file, `refdesk.mcpb`, for Claude to install. If nothing opens, click **Show file** and drag it into Claude's window. This is new and not yet tried with a real Claude.
+
+By hand, add this to `claude_desktop_config.json`, with doubled backslashes on Windows. Then quit Claude Desktop fully and start it again.
 
 ```json
 {
@@ -43,28 +47,16 @@ On Windows, add this to `%APPDATA%\Claude\claude_desktop_config.json`, keeping t
 }
 ```
 
-## Pi
-
-```sh
-pi mcp add refdesk -- /usr/bin/refdesk mcp
-```
-
-Then type `/reload` in Pi. To disconnect: `pi mcp remove refdesk`, then `/reload`.
+| | Folder of that file |
+| --- | --- |
+| Windows, from the Store or `.msix` | `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc\`, or if that is not there `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Roaming\Claude\` |
+| Windows, older installer | `%APPDATA%\Claude\` |
+| macOS | `~/Library/Application Support/Claude/` |
+| Linux | `~/.config/Claude/` |
 
 ## Any other MCP app
 
 Add a local **stdio** server named `refdesk`: the command is the full path of the program, and its only argument is `mcp`.
-
-## Letting your AI do it
-
-If you can't use the button in the window, paste this into an AI that can change files on your computer:
-
-```text
-Connect yourself to Refdesk, the reference board app on this computer, so you can see and edit my open board.
-Add it to your own MCP settings, for all my projects, as a local (stdio) server named "refdesk". The command is the full path of the refdesk program (refdesk.exe on Windows) and its only argument is "mcp". If you can't find the program, ask me where it is.
-Keep my other servers and settings as they are, and change nothing else on my computer.
-Then tell me in simple words whether I need to restart or reload you, and what I can ask you first.
-```
 
 ## Without a window
 

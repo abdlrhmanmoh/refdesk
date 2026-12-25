@@ -10,7 +10,7 @@ Refdesk was rewritten from GTK to egui and wgpu, and that is `main` since today.
 
 - **Linux** (native Wayland, NVIDIA): dragging, dropping, pasting, notes, crop, export, Save as, a failed save,
   closing with unsaved work, what an AI may read, and working live with a real Pi: message, comment, answer, change.
-- **Windows 10** laptop: both downloads install and open, with no console window. Not yet: an AI app, opening a link, Windows 11,
+- **Windows 10** laptop: both downloads install and open, with no console window. Not yet: an AI app (**Connect** was only tried with Pi and OpenCode, on Linux), opening a link, Windows 11,
   dragging a picture out of a browser (tried under Wine with a program made for it, not with a browser).
 - **macOS**: never started.
 

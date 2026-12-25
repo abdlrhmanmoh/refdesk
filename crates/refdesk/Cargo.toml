@@ -26,11 +26,17 @@ rfd = "0.17"
 # The version and features of egui's own clipboard.
 arboard = { version = "3.7", default-features = false, features = ["image-data", "wayland-data-control"] }
 tempfile.workspace = true
+# As in refdesk-core. Packs the file that Claude Desktop installs.
+zip.workspace = true
 # Draws the pages of PDFs. Its default features are the fonts and character maps
 # that a PDF may expect to find.
 hayro = "0.10"
 # Draws SVGs, and the icons. Without svgz: a small file could unpack to any size.
 resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+
+# As in refdesk-engine. Ends a command that hangs, with what it started.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
 
 # What eframe's X11 backend already loads, to ask whether the window is on top.
 [target.'cfg(target_os = "linux")'.dependencies]
