@@ -1,6 +1,9 @@
 //! PureRef conversion through the built binary: all or nothing, never over an
 //! existing file, and one bad picture does not lose the board.
 
+#[path = "../../refdesk-core/tests/hostile_input/mod.rs"]
+mod hostile_input;
+
 use serde_json::Value;
 use std::{
     fs,
@@ -188,4 +191,73 @@ fn a_conversion_never_overwrites() {
         assert_eq!(fs::read_link(&taken).unwrap(), Path::new("nowhere"));
         assert!(!dir.path().join("nowhere").exists());
     }
+}
+
+/// One picture that takes a while to look at, shown very many times.
+#[test]
+fn a_picture_shown_very_often_is_looked_at_once() {
+    let png = png(&vec![0; 8 << 20]);
+    let mut file = vec![0; 224];
+    file[..12].copy_from_slice(b"\0\0\0\x08\x001\x00.\x001\x000");
+    file.extend(&png);
+    let uses = 25_000_u32;
+    for id in 0..uses {
+        let start = file.len();
+        file.extend([0; 8]); // where it ends, filled in below
+        file.extend(34_u32.to_be_bytes());
+        file.extend(
+            "GraphicsImageItem"
+                .encode_utf16()
+                .flat_map(u16::to_be_bytes),
+        );
+        // It has no name and no source.
+        file.extend([0xff; 8]);
+        file.extend([0; 8]);
+        let matrix = |file: &mut Vec<u8>| {
+            for value in [1., 0., 0., 0., 1., 0.] {
+                file.extend(f64::to_be_bytes(value));
+            }
+        };
+        matrix(&mut file);
+        file.extend(f64::from(id).to_be_bytes());
+        file.extend([0; 8 + 8]);
+        file.extend(id.to_be_bytes());
+        file.extend([0; 8]);
+        matrix(&mut file);
+        // No crop, and nothing hung on it.
+        file.extend([0; 24 + 4 + 21 + 4 + 8]);
+        let end = (file.len() as u64).to_be_bytes();
+        file[start..start + 8].copy_from_slice(&end);
+    }
+    // Which picture each of them shows, after a name and some room.
+    file.extend([0; 4]);
+    for id in 0..uses {
+        file.extend(id.to_be_bytes());
+        file.extend(224_u64.to_be_bytes());
+        file.extend([0; 8]);
+    }
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("often.pur"), file).unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(read(&dir, "often.pur").0["total"], uses);
+    assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
+}
+
+/// A PNG of one pixel, behind a text of its own.
+fn png(text: &[u8]) -> Vec<u8> {
+    let part = |kind: &[u8], data: &[u8]| {
+        let length = (data.len() as u32).to_be_bytes();
+        [&length, kind, data, &[0; 4]].concat()
+    };
+    let mut png = [
+        b"\x89PNG\r\n\x1a\n",
+        &part(b"IHDR", &[0, 0, 0, 1, 0, 0, 0, 1, 8, 0, 0, 0, 0])[..],
+        &part(b"teXt", text),
+        // Stored, with the filter 0 and one black pixel.
+        &part(b"IDAT", b"\x78\x01\x01\x02\0\xfd\xff\0\0\0\x02\0\x01"),
+        &part(b"IEND", b""),
+    ]
+    .concat();
+    hostile_input::mend_png(&mut png);
+    png
 }

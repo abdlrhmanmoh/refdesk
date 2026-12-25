@@ -6,11 +6,13 @@ use crate::archive::Storage;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use image::{DynamicImage, ImageFormat};
 use refdesk_core::{
-    FileKind, IMPORT_WIDTH, Item, MAX_IMAGE, Model, PAPER, Picture, Shape, archive::MAX_MEDIA,
+    FileKind, IMPORT_WIDTH, Item, MAX_IMAGE, Model, PAPER, Picture, Shape,
+    archive::{Listing, MAX_MEDIA},
     decode, picture_item, sniff,
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     fs,
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
@@ -24,6 +26,9 @@ const MEDIA_LIMIT: u64 = MAX_MEDIA;
 /// A ZIP of pictures or a model with its files.
 pub const ZIP_ENTRIES: usize = 10_000;
 pub const ZIP_BYTES: u64 = 1 << 30;
+/// The most that is read to learn what is in it. The list of as many files as may
+/// be in one is far shorter.
+const ZIP_LIST: u64 = 32 << 20;
 const MODEL_SIDE: f64 = 420.;
 /// The most files beside a model that someone can be asked about.
 const SIDE_FILES: usize = 1000;
@@ -61,7 +66,7 @@ pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
     read_file(open_any(path)?, limit)
 }
 
-fn read_file(file: fs::File, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_file(file: fs::File, limit: u64) -> Result<Vec<u8>> {
     let info = file.metadata()?;
     ensure!(info.is_file(), "expected a file");
     ensure!(info.len() <= limit, "file is over {} MB", limit >> 20);
@@ -176,18 +181,25 @@ fn model(
 /// The files of a dropped ZIP. Each is only decompressed when it is asked for, so
 /// that one is in memory at a time and what is not used costs nothing.
 struct Zipped<'a> {
-    zip: RefCell<zip::ZipArchive<Cursor<&'a [u8]>>>,
+    zip: RefCell<zip::ZipArchive<Listing<Cursor<&'a [u8]>>>>,
     /// Names and places, without what an operating system hides in there.
     files: Vec<(String, usize)>,
-    /// Bytes decompressed so far.
+    /// Bytes decompressed so far, and what they were made from.
     total: Cell<u64>,
+    packed: Cell<u64>,
 }
 
 impl<'a> Zipped<'a> {
     fn new(bytes: &'a [u8]) -> Result<Self> {
         let damaged = "This ZIP file is damaged";
-        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).context(damaged)?;
-        ensure!(zip.len() <= ZIP_ENTRIES, "This ZIP has too many files");
+        let too_many = "This ZIP has too many files";
+        let (source, list) = Listing::new(Cursor::new(bytes), ZIP_LIST);
+        let mut zip = match zip::ZipArchive::new(source) {
+            Err(_) if list.is_none() => bail!(too_many),
+            zip => zip.context(damaged)?,
+        };
+        list.done();
+        ensure!(zip.len() <= ZIP_ENTRIES, too_many);
         ensure!(
             zip.index_for_name("board.json").is_none(),
             "This is a Refdesk board. Open it instead of adding it to a board"
@@ -207,6 +219,7 @@ impl<'a> Zipped<'a> {
             zip: RefCell::new(zip),
             files,
             total: Cell::new(0),
+            packed: Cell::new(0),
         })
     }
 
@@ -214,10 +227,12 @@ impl<'a> Zipped<'a> {
     /// size is not believed.
     fn read(&self, n: usize, limit: u64) -> Result<Vec<u8>> {
         let mut data = Vec::new();
-        self.zip
-            .borrow_mut()
-            .by_index(n)
-            .context("This ZIP file is damaged")?
+        let mut zip = self.zip.borrow_mut();
+        let entry = zip.by_index(n).context("This ZIP file is damaged")?;
+        // Files may share their data, and much of it can unpack to nothing.
+        self.packed.set(self.packed.get() + entry.compressed_size());
+        ensure!(self.packed.get() <= ZIP_BYTES, "This ZIP is too large");
+        entry
             .take(limit + 1)
             .read_to_end(&mut data)
             .context("This ZIP file is damaged")?;
@@ -241,30 +256,41 @@ fn base_name(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
-/// The file that the model `name` in a ZIP calls `uri`: where it says, or else
-/// the only one of that name, as when folders were lost in packing.
-fn in_zip(files: &[(String, usize)], name: &str, uri: &str) -> Option<usize> {
-    let mut path: Vec<&str> = name.split(['/', '\\']).collect();
-    path.pop();
-    for part in uri.split(['/', '\\']) {
-        match part {
-            "" | "." => {}
-            ".." => drop(path.pop()),
-            part => path.push(part),
+/// Where the files beside a model in a ZIP are. A model may name very many.
+struct Places<'a> {
+    /// By the parts of their paths. The first of two counts.
+    paths: HashMap<Vec<&'a str>, usize>,
+    /// By name alone. None where several have it.
+    names: HashMap<&'a str, Option<usize>>,
+}
+
+impl<'a> Places<'a> {
+    fn new(files: &'a [(String, usize)]) -> Self {
+        let (mut paths, mut names) = (HashMap::new(), HashMap::new());
+        for (name, n) in files {
+            let parts = name.split(['/', '\\']);
+            let parts = parts.filter(|p| !matches!(*p, "" | ".")).collect();
+            paths.entry(parts).or_insert(*n);
+            let same = names.entry(base_name(name));
+            same.and_modify(|n| *n = None).or_insert(Some(*n));
         }
+        Self { paths, names }
     }
-    let at = |n: &str| {
-        n.split(['/', '\\'])
-            .filter(|p| !matches!(*p, "" | "."))
-            .eq(path.iter().copied())
-    };
-    if let Some((_, n)) = files.iter().find(|(n, _)| at(n)) {
-        return Some(*n);
-    }
-    let mut same = files.iter().filter(|(n, _)| base_name(n) == base_name(uri));
-    match (same.next(), same.next()) {
-        (Some((_, n)), None) => Some(*n),
-        _ => None,
+
+    /// The file that the model `name` calls `uri`: where it says, or else the only
+    /// one of that name, as when folders were lost in packing.
+    fn find(&self, name: &str, uri: &str) -> Option<usize> {
+        let mut path: Vec<&str> = name.split(['/', '\\']).collect();
+        path.pop();
+        for part in uri.split(['/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." => drop(path.pop()),
+                part => path.push(part),
+            }
+        }
+        let alone = || self.names.get(base_name(uri)).copied().flatten();
+        self.paths.get(&path).copied().or_else(alone)
     }
 }
 
@@ -282,8 +308,10 @@ fn archive(storage: &Storage, bytes: &[u8], width: Option<f64>) -> Result<Vec<It
         one(storage, base_name(name), data, width, side)
     };
     if let Some((name, n)) = zip.files.iter().find(|(name, _)| named(&models, name)) {
+        let places = Places::new(&zip.files);
         let side = |uri: &str| {
-            let n = in_zip(&zip.files, name, uri)
+            let n = places
+                .find(name, uri)
                 .with_context(|| format!("This model needs another file: {}", base_name(uri)))?;
             zip.read(n, MEDIA_LIMIT)
         };
@@ -418,13 +446,14 @@ pub fn import_with(
 /// Only at or below the model's folder, never at an address elsewhere.
 fn beside(path: &Path, uri: &str) -> Vec<PathBuf> {
     let dir = crate::platform::parent(path);
-    let relative = Path::new(uri);
-    let inside = relative
-        .components()
-        .all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    let mut places = vec![dir.join(base_name(uri))];
-    if inside && dir.join(relative) != places[0] {
-        places.insert(0, dir.join(relative));
+    let mut places = Vec::new();
+    // On Windows even a name alone can lead away, as `C:name` does.
+    for part in [uri, base_name(uri)].map(Path::new) {
+        let inside = |c| matches!(c, Component::Normal(_) | Component::CurDir);
+        let place = dir.join(part);
+        if part.components().all(inside) && !places.contains(&place) {
+            places.push(place);
+        }
     }
     places
 }
@@ -453,5 +482,29 @@ pub fn discard<'a>(storage: &Storage, items: impl IntoIterator<Item = &'a Item>)
         if !shared {
             storage.discard(kind, key);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn a_zip_unpacks_to_a_gigabyte_at_most() {
+        let mut out = ZipWriter::new(Cursor::new(Vec::new()));
+        let packed = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        out.start_file("a.bin", packed).unwrap();
+        for _ in 0..200 {
+            out.write_all(&vec![0; 1 << 20]).unwrap();
+        }
+        let bytes = out.finish().unwrap().into_inner();
+        let zip = Zipped::new(&bytes).unwrap();
+        for _ in 0..5 {
+            assert_eq!(zip.read(0, MEDIA_LIMIT).unwrap().len(), 200 << 20);
+        }
+        let error = zip.read(0, MEDIA_LIMIT).unwrap_err();
+        assert_eq!(error.to_string(), "This ZIP is too large");
     }
 }

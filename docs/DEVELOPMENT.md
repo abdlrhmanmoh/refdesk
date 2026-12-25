@@ -20,6 +20,8 @@ cargo xtask wasm                      # crates that must keep compiling for the 
 
 `cargo xtask ci` runs both xtask checks. The canvas pixel tests render offscreen; without a graphics adapter they print `skipped` and pass. CI installs a software Vulkan driver on Linux for that reason.
 
+Some tests damage files of every kind that Refdesk opens, in the same way each time. To try more, name how many seeds, or which: `REFDESK_FUZZ=50..100 cargo test --locked --workspace damaged`. A failure says its seed and round. The helper is `crates/refdesk-core/tests/hostile_input`.
+
 CI also runs these, and any warning fails it:
 
 ```sh

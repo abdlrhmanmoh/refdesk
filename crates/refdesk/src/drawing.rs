@@ -26,7 +26,7 @@ pub const FILE_LIMIT: u64 = 1 << 30;
 /// The longest that one picture may take.
 pub const TIME: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 30 });
 /// What drawing may take besides the file itself.
-const MEMORY: isize = (1 << 30) + (1 << 29);
+const MEMORY: isize = if cfg!(test) { 1 << 28 } else { 3 << 29 };
 /// These files can nest deeper than the usual stack.
 const STACK: usize = 64 << 20;
 /// Before the parts. In tests the harness prints something of its own first.

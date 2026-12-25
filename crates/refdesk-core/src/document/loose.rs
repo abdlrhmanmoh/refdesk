@@ -4,12 +4,12 @@
 //! keeps a copy of the original when that count is above zero. What a newer
 //! version wrote is kept, and counted apart where it cannot be.
 use super::{
-    Comment, Document, Lost, Message, Navigation, StoredView, V1, V2, check_view, checked_name,
-    group_path,
+    Comment, Document, Lost, Message, Navigation, StoredView, TOO_MUCH, V1, V2, check_view,
+    checked_name, group_path,
     strict::{self, MAX_COUNT, MAX_ID},
 };
 use crate::{
-    Extra, INK_MAX, Item, Look, Pose, View, clean_pose, ink_with,
+    Extra, INK_MAX, Item, Look, Pose, View, clean_pose, ink_with, json,
     parse::{self, Raw},
     valid_color,
 };
@@ -26,9 +26,12 @@ const MAX_REPLIES: usize = 500;
 
 /// The document and what was left out or replaced.
 pub(super) fn parse(bytes: &[u8]) -> Result<(Document, Lost)> {
-    if let Some(doc) = strict::parse(bytes) {
+    if json::board_fits(bytes)
+        && let Some(doc) = strict::parse(bytes)
+    {
         return Ok((doc, Lost::default()));
     }
+    ensure!(json::json_fits(bytes), TOO_MUCH);
     let mut lost = 0;
     let mut input = serde_json::Deserializer::from_slice(bytes);
     let mut value = Counted(&mut lost)
@@ -78,7 +81,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<(Document, Lost)> {
             "revision",
         ],
     );
-    let mut items: Vec<Item> = Vec::with_capacity(raw.len());
+    // Without room for all, which may be no items at all.
+    let mut items: Vec<Item> = Vec::new();
     let mut seen = HashSet::new();
     let mut twins = Vec::new();
     let (mut gone, mut top) = (0, 0);

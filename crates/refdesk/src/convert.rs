@@ -101,19 +101,18 @@ pub fn convert(path: &Path) -> Result<(Board, LeftOut)> {
         ..LeftOut::default()
     };
     let mut items = Vec::new();
-    // `None` for a file that could not be read.
-    let mut stored: HashMap<i64, Option<String>> = HashMap::new();
+    // Its key and size, once for each file. `None` for one that could not be read.
+    let mut stored: HashMap<i64, Option<(String, [u32; 2])>> = HashMap::new();
     for entry in &pur.entries {
         match entry {
             refdesk_pur::Entry::Image(image) => {
                 if let std::collections::hash_map::Entry::Vacant(e) = stored.entry(image.key) {
-                    let key = store(&fresh, image)?;
-                    e.insert(key);
+                    let pixels = || image_dimensions(&image.data).unwrap_or([1, 1]);
+                    e.insert(store(&fresh, image)?.map(|key| (key, pixels())));
                 }
                 match &stored[&image.key] {
-                    Some(key) => {
-                        let pixels = image_dimensions(&image.data).unwrap_or([1, 1]);
-                        items.push(refdesk_pur::to_item(image, key, pixels));
+                    Some((key, pixels)) => {
+                        items.push(refdesk_pur::to_item(image, key, *pixels));
                     }
                     None => left.unreadable += 1,
                 }

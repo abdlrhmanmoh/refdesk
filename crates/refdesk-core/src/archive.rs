@@ -1,7 +1,8 @@
 //! Stored ZIP64 layout and bounded reads, also used by the editor's writer.
 use crate::{
     AssetKind, Assets, Item, MAX_IMAGE, View,
-    document::{Comment, Document, Lost, V2},
+    document::{Comment, Document, Lost, TOO_MUCH, V2},
+    json::board_fits,
     valid_asset,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -14,7 +15,9 @@ use std::{
 };
 use zip::{CompressionMethod, ZipArchive};
 
+mod listing;
 mod write;
+pub use listing::Listing;
 pub use write::*;
 
 pub const TAIL: [&str; 4] = [
@@ -33,6 +36,9 @@ pub const MAX_THUMB: u64 = 2 << 20;
 pub const MAX_MEDIA: u64 = 256 << 20;
 pub const MAX_POSTER: u64 = 16 << 20;
 pub const MAX_DOC: u64 = 128 << 20;
+/// The most that is read to learn what is in an archive. A list of a million
+/// files is less, and the names in it take several times as much memory.
+const MAX_LIST: u64 = 128 << 20;
 /// Where an archive is read from: a file, or memory on the web, which has none.
 pub trait Source: Read + Seek + Send {}
 impl<T: Read + Seek + Send> Source for T {}
@@ -188,6 +194,7 @@ pub struct Index {
 impl Index {
     pub fn open(path: &Path) -> Result<(Self, Document)> {
         let index = Self::parse(File::open(path)?)?;
+        ensure!(board_fits(&index.document), TOO_MUCH);
         let mut doc: Document = serde_json::from_slice(&index.document)?;
         doc.validate()?;
         index.check_version(&doc)?;
@@ -234,7 +241,11 @@ impl Index {
         Self::reader_of(BufReader::new(f))
     }
     fn reader_of(source: impl Source + 'static) -> Result<Reader> {
-        ZipArchive::new(Box::new(source) as Box<dyn Source>).context("Not a readable Refdesk ZIP")
+        let (source, list) = Listing::new(source, MAX_LIST);
+        let zip = ZipArchive::new(Box::new(source) as Box<dyn Source>)
+            .context("Not a readable Refdesk ZIP")?;
+        list.done();
+        Ok(zip)
     }
 
     /// Check the container without deserializing a document just written by the editor.

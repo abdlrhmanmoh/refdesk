@@ -2,6 +2,7 @@
 //! pixels and knows nothing of a window.
 use crate::{
     archive::{Package, Storage},
+    assets,
     lock::{self, Lock},
     platform,
     versions::{self, Loaded, Version, Versions},
@@ -38,6 +39,9 @@ pub use select::{Clip, ClipFile, Layer};
 
 /// Undo steps kept for each author while a board is open.
 pub const HISTORY: usize = 100;
+
+/// The largest board.json of a folder, which nothing else limits.
+const MAX_FOLDER_DOC: u64 = 1 << 30;
 
 /// An id that is not on the board, for a caller that has more to say about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,10 +124,9 @@ impl Board {
         } else {
             let file = root.join("board.json");
             let (doc, lost, stamp) = if file.try_exists()? {
-                let mut input = fs::File::open(file)?;
+                let input = assets::open_any(&file)?;
                 let stamp = platform::stamp(&input.metadata()?);
-                let mut bytes = Vec::new();
-                std::io::Read::read_to_end(&mut input, &mut bytes)?;
+                let bytes = assets::read_file(input, MAX_FOLDER_DOC)?;
                 let (doc, lost) = Document::parse_loose(&bytes)
                     .context("Cannot read board; original left intact")?;
                 (doc, lost, Some(stamp))

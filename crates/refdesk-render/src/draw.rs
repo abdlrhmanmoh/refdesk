@@ -16,11 +16,15 @@ pub(crate) struct Camera {
     pub zoom: f64,
     pub offset: Pt,
 }
+/// The library that fills paths panics on pixels much farther away than this.
+/// All that a board can hold is nearer at the largest zoom, but the points of a
+/// line may be anywhere in a damaged file.
+const FAR: f64 = 4e8;
 impl Camera {
     pub fn pixel(self, [x, y]: Pt) -> Pt {
         [
-            x * self.zoom + self.offset[0],
-            y * self.zoom + self.offset[1],
+            (x * self.zoom + self.offset[0]).clamp(-FAR, FAR),
+            (y * self.zoom + self.offset[1]).clamp(-FAR, FAR),
         ]
     }
 }

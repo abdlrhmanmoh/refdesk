@@ -225,6 +225,9 @@ impl From<Document> for Stored {
     }
 }
 
+/// Said of a board.json that is no board anyone made.
+pub(crate) const TOO_MUCH: &str = "board.json would take too much memory";
+
 /// What reading a board had to leave out or replace. Saving keeps everything
 /// only when both are zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

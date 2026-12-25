@@ -68,6 +68,8 @@ New optional fields and new item kinds may appear within `refdesk/1` and `refdes
 
 Some things cannot be kept: an unknown value of a model's `look`, a field or unknown item that is nested more than 64 levels deep or larger than about 16 MB, and what goes past about 128 MB on one board (16 bytes for each value plus the bytes of all text). Numbers are kept as 64-bit integers or doubles, and the order of names in an object is not.
 
+A board.json is refused when its values would take more than 1 GB of memory. That is over 128 MB of text as an editor writes it, but only 11 MB of `{"":0}`. The points of lines do not count towards this on a sound board.
+
 **Damage** is what makes no sense in any version: a known field with an impossible value, an item without a usable `kind`, an `id` or name given twice. One bad item, comment, view or group does not cost the others.
 
 If something has to be left out, the editor first copies the untouched original beside the project before it saves: as `NAME (damaged copy)` if anything was damaged, otherwise as `NAME (newer copy)`. The window, `board_read` (`lost` for damage, `from_newer_refdesk` for the rest) and the command line (on stderr) tell the two apart. When nothing is left out there is no copy.

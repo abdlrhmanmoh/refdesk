@@ -148,8 +148,15 @@ fn textured(q: &mut Instance, t: Shown) {
 }
 
 /// Append the item's instances. Hidden items have none; media and notes have
-/// exactly one, so a texture arriving never moves anything else.
-pub(crate) fn encode(item: &Item, tex: Tex, scratch: &mut Vec<Pt>, out: &mut Vec<Instance>) {
+/// exactly one, so a texture arriving never moves anything else. `sharp` lines
+/// keep the corners that they have in the file.
+pub(crate) fn encode(
+    item: &Item,
+    tex: Tex,
+    sharp: bool,
+    scratch: &mut Vec<Pt>,
+    out: &mut Vec<Instance>,
+) {
     if item.hidden {
         return;
     }
@@ -233,6 +240,8 @@ pub(crate) fn encode(item: &Item, tex: Tex, scratch: &mut Vec<Pt>, out: &mut Vec
             };
             if !pressure.is_empty() && pressure.len() == points.len() {
                 polyline(points, |n| half * f64::from(pressure[n]), color, out);
+            } else if sharp {
+                polyline(points, |_| half, color, out);
             } else {
                 flatten(points, scratch);
                 polyline(scratch, |_| half, color, out);

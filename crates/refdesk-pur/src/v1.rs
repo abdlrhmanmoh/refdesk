@@ -167,7 +167,7 @@ fn is_item(r: Bytes, at: usize) -> Result<bool> {
 }
 
 fn image_item(c: &mut Cursor) -> Result<(Use, u32)> {
-    let end = c.end(c.at, c.at)?;
+    let start = c.at;
     c.skip(12 + IMAGE_ITEM as usize)?;
     // Some files have an extra zero here, and then no name after the source.
     let bare = c.r.u32(c.at)? == 0;
@@ -197,7 +197,8 @@ fn image_item(c: &mut Cursor) -> Result<(Use, u32)> {
         points.push([c.f64()?, c.f64()?]);
     }
     let kids = c.r.u32(c.at + 21)?;
-    c.at = end;
+    // Behind all of it, so that no two items go over the same bytes.
+    c.at = c.end(start, c.at)?;
     let found = Use {
         id,
         name,

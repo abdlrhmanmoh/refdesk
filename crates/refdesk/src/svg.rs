@@ -86,10 +86,15 @@ fn rasterize(data: &[u8]) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
+#[path = "../../refdesk-core/tests/hostile_input/mod.rs"]
+pub mod hostile_input;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::svg::hostile_input::{Random, alone, damage};
     use refdesk_engine::{assets, board::Board};
-    use std::fmt::Write;
+    use std::{fmt::Write, time::Instant};
 
     fn svg(contents: &str) -> String {
         format!("<svg xmlns='http://www.w3.org/2000/svg' width='90' height='60'>{contents}</svg>")
@@ -151,6 +156,135 @@ mod tests {
         let picture = to_png(svg(&inside).as_bytes()).unwrap();
         let picture = image::load_from_memory(&picture).unwrap().into_rgba8();
         assert!(picture.pixels().all(|p| p.0 == [0; 4]));
+    }
+
+    /// Drawn or refused, in little more than the time and memory that the process
+    /// has for it.
+    fn survives(what: &str, drawing: &str) -> bool {
+        let since = Instant::now();
+        let drawn = to_png(drawing.as_bytes());
+        let took = since.elapsed();
+        assert!(took < drawing::TIME * 2, "{what}: {took:?}");
+        if let Ok(png) = &drawn {
+            let picture = image::load_from_memory(png).unwrap();
+            assert!(picture.width().max(picture.height()) <= 4096, "{what}");
+        }
+        println!("{what}: {took:?}, {}", drawn.is_ok());
+        drawn.is_ok()
+    }
+
+    #[test]
+    fn drawings_that_ask_for_too_much() {
+        let deep = 100_000;
+        // Each shape is ten of the one before.
+        let doubled: String = (1..12)
+            .map(|n| {
+                let ten = format!("<use href='#u{}'/>", n - 1).repeat(10);
+                format!("<g id='u{n}'>{ten}</g>")
+            })
+            .collect();
+        let entities: String = (1..12)
+            .map(|n| format!("<!ENTITY e{n} \"{}\">", format!("&e{};", n - 1).repeat(10)))
+            .collect();
+        let sized = |size: &str| format!("<svg xmlns='http://www.w3.org/2000/svg' {size}/>");
+        let cases = [
+            ("nesting", svg(&("<g>".repeat(deep) + &"</g>".repeat(deep)))),
+            ("not closed", "<svg xmlns='http://www.w3.org/2000/svg'><g>".repeat(deep)),
+            (
+                "copies of copies",
+                svg(&format!("<path id='u0' d='M0 0h9v9z'/>{doubled}<use href='#u11'/>")),
+            ),
+            (
+                "entities",
+                format!("<!DOCTYPE svg [<!ENTITY e0 \"x\">{entities}]>{}", svg("<text>&e11;</text>")),
+            ),
+            ("itself", svg("<g id='a'><use href='#a'/></g><pattern id='p' width='1' height='1'><rect width='9' height='9' fill='url(#p)'/></pattern><rect width='9' height='9' fill='url(#p)'/>")),
+            ("a huge size", sized("width='1e30' height='1e30'")),
+            ("a long side", sized("width='1e30' height='1'")),
+            ("no size", sized("width='0' height='-5'")),
+            ("no number", sized("width='NaN' height='inf' viewBox='1e308 1e308 -1 1e999'")),
+            (
+                "tiny dashes",
+                svg("<path d='M0 0L1e7 1e7' stroke='red' stroke-dasharray='1e-6'/>"),
+            ),
+            (
+                "tiny tiles",
+                svg("<pattern id='p' width='1e-6' height='1e-6' patternUnits='userSpaceOnUse'><rect width='1' height='1'/></pattern><rect width='90' height='60' fill='url(#p)'/>"),
+            ),
+            (
+                "filters",
+                svg(&format!(
+                    "<filter id='f' x='-1e6' y='-1e6' width='1e9' height='1e9'>{}</filter><rect width='90' height='60' filter='url(#f)'/>",
+                    "<feGaussianBlur stdDeviation='1e6'/><feMorphology operator='dilate' radius='1e4'/><feTurbulence baseFrequency='9' numOctaves='100000'/>".repeat(100)
+                )),
+            ),
+            ("far away", svg("<path d='M1e38 -1e38L-1e38 1e38 1e300 5 C1e30 1 2 1e30 4 4z' stroke='red' stroke-width='1e30'/>")),
+            ("many points", svg(&format!("<path fill='none' stroke='red' d='M0 0{}'/>", "L90 60L0 1".repeat(300_000)))),
+        ];
+        // Side by side, as those that never end take all of their time.
+        std::thread::scope(|all| {
+            for some in cases.chunks(cases.len().div_ceil(4)) {
+                all.spawn(move || {
+                    for (what, svg) in some {
+                        survives(what, svg);
+                    }
+                });
+            }
+        });
+    }
+
+    /// The process itself ends well with all of them. More seeds with
+    /// `REFDESK_FUZZ`.
+    #[test]
+    fn damaged_drawings() {
+        const DRAWING: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='60' viewBox='0 0 90 60'>\
+            <defs><linearGradient id='g'><stop offset='0' stop-color='red'/><stop offset='1'/></linearGradient>\
+            <clipPath id='c'><circle cx='30' cy='30' r='20'/></clipPath>\
+            <filter id='f'><feGaussianBlur stdDeviation='2'/></filter>\
+            <pattern id='p' width='9' height='9' patternUnits='userSpaceOnUse'><rect width='5' height='5'/></pattern></defs>\
+            <g transform='rotate(10) scale(1.5)' opacity='0.5'><rect width='40' height='30' fill='url(#g)' clip-path='url(#c)'/></g>\
+            <path d='M5 5C10 20 30 1 50 50A5 9 0 0 1 9 9z' stroke='blue' stroke-dasharray='3 2' fill='url(#p)'/>\
+            <use href='#p' filter='url(#f)'/><ellipse cx='50' cy='20' rx='9' ry='4' filter='url(#f)'/></svg>";
+        assert!(survives("sound", DRAWING));
+        let test = alone();
+        let damage = |svg: &&str, random: &mut Random| damage_svg(svg, random);
+        test.survive("drawings", 64, &[DRAWING], 40, damage, |_, svg| {
+            to_png(svg).is_ok()
+        });
+    }
+
+    fn damage_svg(svg: &str, random: &mut Random) -> Vec<u8> {
+        const ODD: [&str; 12] = [
+            "0", "-1", "1e9", "1e30", "-1e-30", "1e999", "NaN", "", "#c", "url(#p)", "url(#f)",
+            "9 9 9 9",
+        ];
+        let mut parts: Vec<&str> = svg.split_inclusive('\'').collect();
+        for _ in 0..1 + random.below(4) {
+            // The text in quotes, with the quote after it.
+            let at = random.below(parts.len() / 2) * 2 + 1;
+            match random.below(6) {
+                0 => {
+                    let to = random.below(parts.len() / 2) * 2 + 1;
+                    parts.swap(at, to);
+                }
+                1 => {
+                    let end = (at + 2 * random.below(12)).min(parts.len());
+                    let part = parts[at..end].to_vec();
+                    parts.splice(at..at, part);
+                }
+                _ => {
+                    parts[at] = random.pick(&ODD);
+                    parts.insert(at + 1, "'");
+                    // Whoever counts two parts to a value is only wrong later on.
+                    parts.insert(at + 2, "");
+                }
+            }
+        }
+        let svg = parts.concat();
+        match random.below(4) {
+            0 => damage(svg.as_bytes(), &[], random),
+            _ => svg.into_bytes(),
+        }
     }
 
     #[test]
