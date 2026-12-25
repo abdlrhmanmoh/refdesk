@@ -4,8 +4,14 @@ use crate::theme;
 use egui::{Align2, RichText};
 use std::time::Duration;
 
-/// How long a message stays, in seconds.
-const SHOWN: f64 = 2.4;
+/// The shortest and the longest that a message stays, in seconds.
+const SHOWN: [f64; 2] = [2.4, 8.];
+
+/// How long `text` stays: a moment to notice it, and the time to read it.
+fn time(text: &str) -> f64 {
+    let read = text.chars().count() as f64 * 0.06;
+    (1. + read).clamp(SHOWN[0], SHOWN[1])
+}
 
 #[derive(Default)]
 pub(super) struct Toast {
@@ -28,7 +34,7 @@ impl Toast {
             return;
         }
         let now = ctx.input(|i| i.time);
-        let until = *self.until.get_or_insert(now + SHOWN);
+        let until = *self.until.get_or_insert(now + time(&self.text));
         if now >= until {
             self.text.clear();
             return;
@@ -51,5 +57,18 @@ impl Toast {
                         ui.add(egui::Label::new(text).extend());
                     });
             });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_stays_as_long_as_it_takes_to_read() {
+        assert_eq!(time("Pi added 1 item"), 2.4);
+        let long = time("Pi changed 12 items and moved your view · Alt Left goes back");
+        assert!((4. ..5.).contains(&long), "{long}");
+        assert_eq!(time(&"word ".repeat(100)), 8.);
     }
 }

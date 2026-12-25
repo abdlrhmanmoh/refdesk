@@ -455,3 +455,286 @@ fn random_changes_by_two_then_each_undoes_everything() {
         assert_saved(&board);
     }
 }
+
+/// What each item holds, whatever lies on top.
+fn held(board: &Board) -> Vec<serde_json::Value> {
+    let mut items = board.doc.items.to_vec();
+    items.sort_by_key(|i| i.id);
+    let json = |i| serde_json::to_value(i).unwrap();
+    items.iter().map(json).collect()
+}
+
+/// The person takes back these changes of AIs in a random order, and again what a
+/// later one was in the way of, until nothing more goes. Returns how many went,
+/// and why the others did not.
+fn take_all(board: &mut Board, steps: &[u64], rng: &mut Rng) -> (usize, Vec<String>) {
+    let mut waiting = steps.to_vec();
+    loop {
+        let mut refused = Vec::new();
+        let mut why = Vec::new();
+        let count = waiting.len();
+        while !waiting.is_empty() {
+            let step = waiting.swap_remove(rng.below(waiting.len()));
+            let done = board.undo_step(step);
+            assert_eq!(board.can_undo_step(step), done.is_err());
+            assert_eq!(board.is_taken_back(step), done.is_ok());
+            if let Err(e) = done {
+                refused.push(step);
+                why.push(e.to_string());
+            }
+        }
+        waiting = refused;
+        if waiting.len() == count {
+            return (steps.len() - count, why);
+        }
+    }
+}
+
+#[test]
+fn chosen_changes_can_be_taken_back_in_any_order() {
+    let mut whole = 0;
+    for seed in 1..=60 {
+        let (mut board, _dir) = new();
+        board.defer_saves(true);
+        let mut rng = Rng(seed * 0x9e37_79b9);
+        for n in 0..8 {
+            add(&mut board, None, f64::from(n));
+        }
+        let start = held(&board);
+        let mut steps = Vec::new();
+        for _ in 0..12 {
+            // Each aims at one item, so that none holds a part of another.
+            let all = ids(&board);
+            let id = all[rng.below(all.len())];
+            let op = match rng.below(5) {
+                0 => rect(rng.below(500) as f64),
+                1 => Op::Delete { id },
+                2 => Op::Front { id },
+                3 => Op::Back { id },
+                _ => Op::Transform {
+                    id,
+                    x: Some(rng.below(500) as f64),
+                    y: None,
+                    scale: None,
+                },
+            };
+            let who = ["a", "b"][rng.below(2)];
+            let before = board.last_step(who);
+            edit(&mut board, Some(who), op);
+            steps.extend(board.last_step(who).filter(|&s| Some(s) != before));
+        }
+        let full = content(&board);
+        let (taken, why) = take_all(&mut board, &steps, &mut rng);
+        match why.is_empty() {
+            true => {
+                assert_eq!(held(&board), start, "seed {seed}");
+                whole += 1;
+            }
+            // Of a swap one half stayed, which is in the way for good.
+            false => assert!(why.iter().all(|w| w.contains("restacked since")), "{why:?}"),
+        }
+        for _ in 0..taken {
+            board.history(false).unwrap();
+            assert_eq!(board.take_notice(), None, "seed {seed}");
+        }
+        assert_eq!(content(&board), full, "seed {seed}");
+        assert!(steps.iter().all(|&s| board.can_undo_step(s)));
+        // Their own undo gets past everything too, and leaves a sound board.
+        for ai in [A, B] {
+            for _ in 0..steps.len() {
+                let _ = board.history_of(ai, false);
+            }
+            assert!(!board.can_history(ai, false));
+        }
+        board.doc.validate().unwrap();
+    }
+    assert!(whole > 40, "{whole}");
+}
+
+/// Two items by an AI, the first of which it then moved.
+fn two_and_one_moved(board: &mut Board) -> ([u64; 2], [u64; 2]) {
+    let mut made = Vec::new();
+    by(board, A, |b| {
+        made = b.edit(vec![rect(0.), rect(100.)], By::PERSON).unwrap();
+    });
+    let first = board.last_step("a").unwrap();
+    shift(board, A, made[0], 5.);
+    ([made[0], made[1]], [first, board.last_step("a").unwrap()])
+}
+
+#[test]
+fn an_earlier_change_goes_alone_and_leaves_what_later_ones_changed() {
+    let (mut board, _dir) = new();
+    let mine = add(&mut board, None, 500.);
+    let ([one, two], [first, second]) = two_and_one_moved(&mut board);
+    let c = add(&mut board, B, 900.);
+    let full = content(&board);
+    assert_eq!(board.items_of_step(first).len(), 2);
+
+    board.undo_step(first).unwrap();
+    let said = board.take_notice().unwrap();
+    assert_eq!(said, format!("Left as it is: item {one} (changed since)"));
+    assert_eq!(ids(&board), [mine, one, c]);
+    assert!(board.is_taken_back(first) && !board.can_undo_step(first));
+    assert!(board.items_of_step(first).is_empty());
+    assert!(board.undo_step(first).is_err(), "only once");
+    assert_saved(&board);
+
+    // One step of the person's, and the AI has its own back, below the other.
+    board.history(false).unwrap();
+    assert_eq!(content(&board), full);
+    assert!(board.can_undo_step(first) && !board.is_taken_back(first));
+    assert_eq!(board.last_step("a"), Some(second));
+    board.history(true).unwrap();
+    assert!(board.is_taken_back(first));
+    board.history(false).unwrap();
+    assert!(undo(&mut board, A).is_empty());
+    assert!(board.is_taken_back(second) && board.can_undo_step(first));
+    assert!(undo(&mut board, A).is_empty());
+    assert_eq!(ids(&board), [mine, c]);
+    // It is the same change when the AI does it again.
+    redo(&mut board, A);
+    assert!(board.can_undo_step(first) && !board.is_taken_back(first));
+    assert!(board.is_taken_back(second));
+    board.undo_step(first).unwrap();
+    assert_eq!(ids(&board), [mine, c]);
+    // What it had undone finds nothing to change, and says so.
+    let why = board.history_of(A, true).unwrap_err().to_string();
+    assert!(
+        why.contains(&format!("item {one} (deleted since)")),
+        "{why}"
+    );
+    assert!(board.get(two).is_none());
+    let (saved, root) = (content(&board), board.root.clone());
+    drop(board);
+    let board = Board::open(root).unwrap();
+    assert_eq!(content(&board), saved);
+}
+
+#[test]
+fn a_chosen_change_that_cannot_go_yet_stays_to_be_taken_back() {
+    let (mut board, _dir) = new();
+    let p = add(&mut board, None, 0.);
+    shift(&mut board, A, p, 1.);
+    let first = board.last_step("a").unwrap();
+    shift(&mut board, B, p, 10.);
+    let b = board.last_step("b").unwrap();
+    let revision = board.doc.revision;
+    let why = board.undo_step(first).unwrap_err().to_string();
+    let left = format!("Nothing could be taken back. Left as it is: item {p} (changed since)");
+    assert_eq!((why, x(&board, p)), (left, 11.));
+    assert_eq!(board.doc.revision, revision);
+    // Once the later one is gone, so can the earlier.
+    board.undo_step(b).unwrap();
+    board.undo_step(first).unwrap();
+    assert_eq!(x(&board, p), 0.);
+    board.history(false).unwrap();
+    board.history(false).unwrap();
+    assert_eq!(x(&board, p), 11.);
+
+    // Changed by the person in between.
+    shift(&mut board, None, p, 100.);
+    assert!(board.undo_step(b).is_err());
+    board.history(false).unwrap();
+    board.undo_step(b).unwrap();
+    assert_eq!(x(&board, p), 1.);
+
+    // Of an item that is gone there is nothing to take out.
+    let q = add(&mut board, A, 50.);
+    let added = board.last_step("a").unwrap();
+    edit(&mut board, None, Op::Delete { id: q });
+    let why = board.undo_step(added).unwrap_err().to_string();
+    assert_eq!(why, "Nothing is left of that change");
+    board.history(false).unwrap();
+    board.undo_step(added).unwrap();
+    assert!(board.get(q).is_none());
+}
+
+#[test]
+fn earlier_deletions_and_stacking_come_back_with_groups_and_saved_sets() {
+    let (mut board, _dir) = new();
+    let v: Vec<u64> = (0..5)
+        .map(|n| add(&mut board, None, f64::from(n) * 100.))
+        .collect();
+    let pair = vec![v[1], v[2]];
+    edit(&mut board, None, Op::Group { ids: pair.clone() });
+    board.selection = pair;
+    board.save_group("both").unwrap();
+    let whole = content(&board);
+    let step = |board: &mut Board, op| {
+        edit(board, A, op);
+        board.last_step("a").unwrap()
+    };
+    let gone = step(&mut board, Op::Delete { id: v[1] });
+    let front = step(&mut board, Op::Front { id: v[0] });
+    let other = step(&mut board, Op::Delete { id: v[2] });
+    assert!(!board.doc.navigation.groups.contains_key("both"));
+    let last = content(&board);
+
+    board.undo_step(gone).unwrap();
+    assert_eq!(board.doc.navigation.groups["both"], [v[1]]);
+    let back = board.get(v[1]).unwrap().clone();
+    assert!(back.group.is_some());
+    // Restacked is all it was, so what it holds now stays.
+    shift(&mut board, None, v[0], 7.);
+    board.undo_step(front).unwrap();
+    assert_eq!((ids(&board)[0], x(&board, v[0])), (v[0], 7.));
+    board.undo_step(other).unwrap();
+    // A set has no order.
+    let mut both = board.doc.navigation.groups["both"].clone();
+    both.sort_unstable();
+    assert_eq!(both, [v[1], v[2]]);
+    assert_eq!(back.group, board.get(v[2]).unwrap().group);
+    for _ in 0..4 {
+        board.history(false).unwrap();
+        assert_eq!(board.take_notice(), None);
+    }
+    assert_eq!(content(&board), last);
+    for _ in 0..3 {
+        assert!(undo(&mut board, A).is_empty());
+    }
+    assert_eq!(content(&board), whole);
+
+    // An addition that someone put elsewhere in the stack is theirs too.
+    let n = add(&mut board, A, 900.);
+    let added = board.last_step("a").unwrap();
+    edit(&mut board, B, Op::Back { id: n });
+    let why = board.undo_step(added).unwrap_err().to_string();
+    assert!(why.contains("restacked since"), "{why}");
+    assert_saved(&board);
+}
+
+/// What was left of a change that went in part still stands, so it is in the way
+/// of what was before it. Nothing is lost by that.
+#[test]
+fn what_was_left_of_a_change_still_stands() {
+    let (mut board, _dir) = new();
+    let p = add(&mut board, None, 0.);
+    let q = add(&mut board, None, 100.);
+    let step = |board: &mut Board, ids: &[u64]| {
+        let to = |&id| Op::Transform {
+            id,
+            x: Some(board.get(id).unwrap().bounds[0] + 1.),
+            y: None,
+            scale: None,
+        };
+        let ops = ids.iter().map(to).collect();
+        by(board, A, |b| b.edit(ops, By::PERSON).unwrap());
+        board.last_step("a").unwrap()
+    };
+    let one = step(&mut board, &[p]);
+    let two = step(&mut board, &[p, q]);
+    let three = step(&mut board, &[p]);
+    board.undo_step(two).unwrap();
+    assert_eq!((x(&board, p), x(&board, q)), (3., 100.));
+    board.undo_step(three).unwrap();
+    assert!(board.undo_step(one).is_err());
+    assert_eq!(x(&board, p), 2., "as the second had left it");
+    board.history(false).unwrap();
+    board.history(false).unwrap();
+    assert_eq!((x(&board, p), x(&board, q)), (3., 101.));
+    for _ in 0..3 {
+        assert!(undo(&mut board, A).is_empty());
+    }
+    assert_eq!((x(&board, p), x(&board, q)), (0., 100.));
+}

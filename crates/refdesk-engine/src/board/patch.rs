@@ -169,6 +169,8 @@ struct Pruned {
 pub(super) struct Step {
     /// Later changes have higher numbers.
     pub seq: u64,
+    /// The number it had at first, which it keeps when it is undone and redone.
+    pub id: u64,
     edits: Vec<Edit>,
     named: Vec<Named>,
     pruned: Vec<Pruned>,
@@ -288,6 +290,7 @@ impl Step {
         }
         let step = Self {
             seq,
+            id: seq,
             edits,
             pruned: prune(&mut doc.navigation, &gone, stamps),
             ..Self::default()
@@ -303,6 +306,7 @@ impl Step {
         };
         let step = Self {
             seq,
+            id: seq,
             named: vec![Named {
                 was: saved(before, &name),
                 stamp: (stamps.name(&name), seq),
@@ -350,6 +354,7 @@ impl Step {
     ) -> (Self, Marks, Left) {
         let mut done = Self {
             seq,
+            id: seq,
             ..Self::default()
         };
         let mut marks = Marks::default();

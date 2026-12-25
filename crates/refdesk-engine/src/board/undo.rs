@@ -1,15 +1,16 @@
 //! Whose change was whose. The person has one history and each AI its own:
 //! nobody's undo takes back another's work, except that the person can take
-//! back an AI's with `undo_ai`.
+//! back an AI's, the latest with `undo_ai` or any other with `undo_step`.
 use super::{
     Board, HISTORY, Left,
     patch::{Marks, Name, Stamps, Step},
 };
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use refdesk_core::{
     Item,
     document::{Document, Navigation},
 };
+use std::collections::HashSet;
 
 /// The most AIs whose histories are kept. A client that reconnects is a new one.
 const AIS: usize = 8;
@@ -46,6 +47,8 @@ pub(super) struct Histories {
     author: Option<String>,
     stamps: Stamps,
     seq: u64,
+    /// The changes that were taken back and not brought back since.
+    back: HashSet<u64>,
     /// What the person has not yet been told was left alone.
     notice: Option<String>,
 }
@@ -97,6 +100,15 @@ impl Histories {
         history.redo.clear();
     }
 
+    /// The change `id` of an AI, whose it is and where in its history, while it
+    /// can be taken back.
+    fn find(&self, id: u64) -> Option<(&str, usize)> {
+        self.ais.iter().find_map(|(ai, history)| {
+            let at = history.undo.iter().position(|s| s.id == id)?;
+            Some((ai.as_str(), at))
+        })
+    }
+
     /// Items some history can still bring back.
     pub fn items(&self) -> impl Iterator<Item = &Item> {
         std::iter::once(&self.person)
@@ -113,6 +125,8 @@ enum Take<'a> {
     Own(Option<&'a str>, bool),
     /// An AI's latest, by the person.
     Theirs(&'a str),
+    /// The one at this place in an AI's history, by the person.
+    Chosen(&'a str, usize),
 }
 
 impl Board {
@@ -178,6 +192,46 @@ impl Board {
         Ok(())
     }
 
+    /// The person takes back this change by an AI, whatever it did since. That is
+    /// their own change, as with `undo_ai`. One of which nothing can be taken
+    /// back now stays, as that may be different later.
+    pub fn undo_step(&mut self, id: u64) -> Result<()> {
+        let (ai, at) = self
+            .histories
+            .find(id)
+            .context("That change can no longer be taken back")?;
+        let ai = ai.to_owned();
+        let left = self.take(Take::Chosen(&ai, at))?;
+        self.tell(left);
+        Ok(())
+    }
+
+    /// The latest change of an AI that can be taken back. The number stays the
+    /// same when it is taken back and done again.
+    pub fn last_step(&self, ai: &str) -> Option<u64> {
+        self.histories.get(Some(ai))?.undo.last().map(|s| s.id)
+    }
+    pub fn can_undo_step(&self, id: u64) -> bool {
+        self.histories.find(id).is_some()
+    }
+    pub fn is_taken_back(&self, id: u64) -> bool {
+        self.histories.back.contains(&id)
+    }
+    /// What this change of an AI made or altered, as far as it is on the board.
+    pub fn items_of_step(&self, id: u64) -> Vec<&Item> {
+        let Some((ai, at)) = self.histories.find(id) else {
+            return Vec::new();
+        };
+        let step = self.histories.get(Some(ai)).map(|h| &h.undo[at]);
+        let ids: HashSet<u64> = step
+            .iter()
+            .flat_map(|s| s.touched())
+            .map(|i| i.id)
+            .collect();
+        let items = self.doc.items.iter();
+        items.filter(|i| ids.contains(&i.id)).collect()
+    }
+
     fn tell(&mut self, left: Left) {
         self.histories.notice = (!left.is_empty()).then(|| format!("Left as it is: {left}"));
     }
@@ -189,18 +243,23 @@ impl Board {
 
     /// Take one step back. A step is used up even if nothing of it can be
     /// taken back, so that the next undo moves on; one that there is nothing
-    /// left to do for is passed over.
+    /// left to do for is passed over. One that was chosen stays instead.
     fn take(&mut self, take: Take) -> Result<Left> {
         self.idle_only()?;
         let (from, redo) = match take {
             Take::Own(ai, redo) => (ai, redo),
-            Take::Theirs(ai) => (Some(ai), false),
+            Take::Theirs(ai) | Take::Chosen(ai, _) => (Some(ai), false),
         };
         // The person's own say covers locks; an AI must respect them.
         let respect_locks = matches!(take, Take::Own(Some(_), _));
         loop {
-            let step = self.histories.of(from).stack(redo).pop();
-            let step = step.context("Nothing to restore")?;
+            let stack = self.histories.of(from).stack(redo);
+            let at = match take {
+                Take::Chosen(_, at) => Some(at),
+                _ => stack.len().checked_sub(1),
+            };
+            let at = at.context("Nothing to restore")?;
+            let step = stack.remove(at);
             let older = self
                 .version_due(&self.doc.items)
                 .then(|| self.doc.items.clone());
@@ -212,6 +271,11 @@ impl Board {
             if done.is_empty() {
                 self.doc.items = items;
                 self.doc.navigation = navigation;
+                if let Take::Chosen(..) = take {
+                    self.histories.of(from).stack(redo).insert(at, step);
+                    ensure!(!left.is_empty(), "Nothing is left of that change");
+                    bail!("Nothing could be taken back. Left as it is: {left}");
+                }
                 if left.is_empty() {
                     continue;
                 }
@@ -225,7 +289,7 @@ impl Board {
                 self.doc.format = format;
                 self.doc.items = items;
                 self.doc.navigation = navigation;
-                self.histories.of(from).stack(redo).push(step);
+                self.histories.of(from).stack(redo).insert(at, step);
                 return Err(e);
             }
             self.histories.seq = seq;
@@ -236,19 +300,24 @@ impl Board {
                     if let Some((theirs, original)) = &step.theirs {
                         let history = self.histories.of(Some(theirs));
                         history.done((**original).clone());
+                        self.histories.back.remove(&original.id);
                     }
-                    done.theirs = step.theirs;
+                    self.histories.back.insert(step.id);
+                    (done.id, done.theirs) = (step.id, step.theirs);
                     self.histories.of(ai).redo.push(done);
                 }
                 Take::Own(ai, true) => {
                     if let Some((theirs, original)) = &step.theirs {
                         let history = self.histories.of(Some(theirs));
-                        history.undo.retain(|s| s.seq != original.seq);
+                        history.undo.retain(|s| s.id != original.id);
+                        self.histories.back.insert(original.id);
                     }
-                    done.theirs = step.theirs;
+                    self.histories.back.remove(&step.id);
+                    (done.id, done.theirs) = (step.id, step.theirs);
                     self.histories.of(ai).done(done);
                 }
-                Take::Theirs(ai) => {
+                Take::Theirs(ai) | Take::Chosen(ai, _) => {
+                    self.histories.back.insert(step.id);
                     done.theirs = Some((ai.to_owned(), Box::new(step)));
                     self.histories.person.done(done);
                     self.histories.person.redo.clear();

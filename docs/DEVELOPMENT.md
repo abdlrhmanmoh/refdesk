@@ -219,7 +219,7 @@ Coordinates grow right and down.
 
 ### What the person sees
 
-`crates/refdesk/src/company.rs` keeps who called, whether it is waiting in `board_watch` or working, and what it said; `ui/assistants.rs` and `ui/comments.rs` show it. An AI counts as working until 15 s after its last call, or 10 minutes if it has got a message and has not waited for the next. From its first call on, `refdesk mcp` holds a connection (`here`) that says its app is open. **Several windows** can be open, each on a board of its own. Each also listens on `ipc/window-PID-N.sock` (`crates/refdesk/src/others.rs`), which only takes three wishes: come forward if you have this board, read the settings again, and let go of the socket for AIs. That is how a second start on an open board finds its window, how the switch for AIs holds in all of them, and how `live.sock` moves to another window.
+`crates/refdesk/src/company.rs` keeps who called, whether it is waiting in `board_watch` or working, what it said and what it changed; `ui/assistants.rs`, `ui/chat.rs` and `ui/comments.rs` show it. The conversation has the last 100 messages and the last 100 changes. Of more than four changes in a row it shows the latest three, and the others on a click. An AI counts as working until 15 s after its last call, or 10 minutes if it has got a message and has not waited for the next. From its first call on, `refdesk mcp` holds a connection (`here`) that says its app is open. **Several windows** can be open, each on a board of its own. Each also listens on `ipc/window-PID-N.sock` (`crates/refdesk/src/others.rs`), which only takes three wishes: come forward if you have this board, read the settings again, and let go of the socket for AIs. That is how a second start on an open board finds its window, how the switch for AIs holds in all of them, and how `live.sock` moves to another window.
 
 **AI is off until the person switches it on** under **Settings…**, which writes `"ai": true` to `settings.json` in the data directory. While it is off the window has no socket for them and shows nothing about AIs, not even comments on the board, which stay in the file. Switching it off ends all waits and questions and forgets what was allowed. `refdesk mcp` then tells the AI why, and so do the `refdesk board_*` commands, which use the same socket. `mcp --headless` only refuses after a clear no: starting it is a choice already.
 
@@ -239,15 +239,16 @@ A `board_add_image` or `board_edit` that names a file in the board's own folder 
 
 ### Undo
 
-The person and each AI have their own history of 100 steps. Ctrl+Z takes back the person's last change, never an AI's; `board_history` takes back the caller's, never the person's or another AI's. **Undo AI** in the window takes back the latest change by any AI; that is then the person's change, so Ctrl+Z brings it back.
+The person and each AI have their own history of 100 steps. Ctrl+Z takes back the person's last change, never an AI's; `board_history` takes back the caller's, never the person's or another AI's. **Undo AI** in the window takes back the latest change by any AI, and the **Undo** beside a change in the conversation just that one (`Board::undo_step`); that is then the person's change, so Ctrl+Z brings it back.
 
-AIs are told apart by their session, so a client that reconnects starts an empty history (only **Undo AI** reaches its earlier changes) and the eight most recently active are remembered. Shell calls such as `refdesk board_history` share one history of their own. Headless MCP histories end with the server.
+AIs are told apart by their session, so a client that reconnects starts an empty history (only the person can still take back its earlier changes) and the eight most recently active are remembered. Shell calls such as `refdesk board_history` share one history of their own. Headless MCP histories end with the server.
 
 When others have changed the board since, an undo or redo restores what is still as that change left it, item by item, and reports the rest:
 
 - An item changed, deleted or restacked since is left as it is, also when undoing would delete it. An AI's undo leaves locked items.
 - A deleted item returns above the items it was above, with its group, and to the saved sets it was in unless the person has saved or removed that set since. An item that goes away leaves saved sets.
-- A step of which nothing can be taken back is dropped with a message, so the next undo moves on.
+- A step of which nothing can be taken back is dropped with a message, so the next undo moves on. One that the person chose in the conversation stays, as it may be possible once a later change is gone.
+- What is put back lies near the items it was above, not always in the exact order, if a later change went first or stays.
 
 Comments and the board colour are not part of undo.
 

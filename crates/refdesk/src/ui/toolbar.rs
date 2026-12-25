@@ -343,7 +343,7 @@ impl BoardApp {
             *press = Some(Press::Command(Command::Redo));
         }
         if ai {
-            let hint = format!("Take back the last change by {}", self.last_ai());
+            let hint = self.last_change();
             if ui.button(UNDO_AI).on_hover_text(hint).clicked() {
                 *press = Some(Press::UndoAi);
             }
@@ -361,11 +361,18 @@ impl BoardApp {
         }
     }
 
-    /// The AI that "Undo AI" is about, in the middle of a sentence.
-    fn last_ai(&self) -> String {
-        let id = lock(&self.board).last_ai().map(str::to_owned);
+    /// What "Undo AI" would take back.
+    fn last_change(&self) -> String {
+        let board = lock(&self.board);
+        let id = board.last_ai().map(str::to_owned);
+        let step = id.as_ref().and_then(|id| board.last_step(id));
+        drop(board);
+        if let Some(what) = step.and_then(|step| self.company.change(step)) {
+            return format!("Take back: {what}");
+        }
         let name = id.and_then(|id| self.company.name(&id));
-        whom(&name.unwrap_or_default()).to_owned()
+        let name = whom(name.as_deref().unwrap_or_default());
+        format!("Take back the last change by {name}")
     }
 
     /// Everything the window can do with the board as a whole.

@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The most AIs and messages remembered.
+/// The most AIs, and messages and as many changes, remembered.
 const AIS: usize = 32;
 const MESSAGES: usize = 100;
 /// How long after a call an AI still counts as working: it thinks in between.
@@ -93,12 +93,26 @@ impl Ai {
     }
 }
 
-/// What an AI said to the person, or they to it.
+/// What an AI said to the person, or they to it, or what an AI did.
 #[derive(Clone)]
 pub struct Said {
     /// The AI, or `None` for the person.
     pub by: Option<String>,
     pub text: String,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kind {
+    Words,
+    /// Which change of the board it was, unless it is one that has no undo.
+    Change(Option<u64>),
+}
+
+impl Said {
+    pub fn is_change(&self) -> bool {
+        self.kind != Kind::Words
+    }
 }
 
 /// Something an AI just did that the person may not have noticed.
@@ -142,14 +156,20 @@ struct State {
 }
 
 impl State {
-    fn keep(&mut self, by: Option<String>, text: &str) {
-        if self.said.len() >= MESSAGES {
-            self.said.remove(0);
-        }
-        self.said.push(Said {
+    fn keep(&mut self, by: Option<String>, text: &str, kind: Kind) {
+        let said = Said {
             by,
             text: text.into(),
-        });
+            kind,
+        };
+        // Many changes must not push out what was said.
+        let all = self.said.iter().enumerate();
+        let same = all.filter(|s| s.1.is_change() == said.is_change());
+        let same: Vec<usize> = same.map(|s| s.0).collect();
+        if same.len() >= MESSAGES {
+            self.said.remove(same[0]);
+        }
+        self.said.push(said);
     }
 }
 
@@ -300,17 +320,32 @@ impl Company {
 
     pub fn say(&self, by: &str, text: &str) {
         let mut state = self.state();
-        state.keep(Some(by.into()), text);
+        state.keep(Some(by.into()), text, Kind::Words);
         state.total += 1;
-        state.unread = (state.unread + 1).min(state.said.len());
+        state.unread = (state.unread + 1).min(MESSAGES);
+    }
+
+    /// An AI changed something, which stands between what was said and calls for
+    /// nothing. `step` is the change in the history of the board.
+    pub fn did(&self, by: &str, what: &str, step: Option<u64>) {
+        let kind = Kind::Change(step);
+        self.state().keep(Some(by.into()), what, kind);
+    }
+
+    /// Who made this change of the board, and what it was.
+    pub fn change(&self, step: u64) -> Option<String> {
+        let state = self.state();
+        let kind = Kind::Change(Some(step));
+        let done = state.said.iter().find(|s| s.kind == kind)?;
+        Some(sentence(done))
     }
 
     /// The person said something.
     pub fn hear(&self, text: &str) {
-        self.state().keep(None, text);
+        self.state().keep(None, text, Kind::Words);
     }
 
-    /// Everything said, in order.
+    /// Everything said and done, in order.
     pub fn said(&self) -> Vec<Said> {
         self.state().said.clone()
     }
@@ -324,7 +359,8 @@ impl Company {
     pub fn unread(&self) -> Option<(Said, usize)> {
         let state = self.state();
         let before = state.unread.checked_sub(1)?;
-        let last = state.said.iter().rev().find(|s| s.by.is_some())?;
+        let mut said = state.said.iter().rev().filter(|s| !s.is_change());
+        let last = said.find(|s| s.by.is_some())?;
         Some((last.clone(), before))
     }
 
@@ -399,6 +435,12 @@ impl Drop for Visit<'_> {
     fn drop(&mut self) {
         self.end();
     }
+}
+
+/// What an AI did, with its name.
+pub fn sentence(done: &Said) -> String {
+    let by = who(done.by.as_deref().unwrap_or_default());
+    format!("{by} {}", done.text)
 }
 
 /// What a call did to the items, in words. `None` if nothing.
@@ -562,6 +604,30 @@ mod tests {
             c.say("One", &n.to_string());
         }
         assert_eq!(c.unread().unwrap().1, MESSAGES - 1);
+    }
+
+    #[test]
+    fn changes_do_not_push_out_what_was_said_nor_call_for_the_person() {
+        let c = Company::default();
+        c.say("One", "look");
+        for n in 0..2 * MESSAGES as u64 {
+            c.did("One", "added 1 item", Some(n));
+        }
+        c.hear("fine");
+        let said = c.said();
+        assert_eq!(said.len(), MESSAGES + 2);
+        assert_eq!(
+            (&*said[0].text, &*said[MESSAGES + 1].text),
+            ("look", "fine")
+        );
+        assert!(said[1].kind == Kind::Change(Some(MESSAGES as u64)));
+        assert_eq!(c.messages(), 1);
+        let (latest, before) = c.unread().unwrap();
+        assert_eq!((&*latest.text, before), ("look", 0));
+        assert_eq!(c.change(0), None);
+        assert_eq!(c.change(150).unwrap(), "One added 1 item");
+        c.forget();
+        assert!(c.said().is_empty());
     }
 
     #[test]

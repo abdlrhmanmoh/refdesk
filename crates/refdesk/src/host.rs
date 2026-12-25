@@ -275,7 +275,7 @@ impl Waking {
             let (selection, comments) = (board.selection.clone(), board.doc.comments.clone());
             let reply = run(&mut board, &self.host.company, agent, tool, &args, files);
             self.desk.absorb(&board);
-            self.report(agent, &board, (&items, &comments), view, selection);
+            self.report(agent, tool, &board, (&items, &comments), view, selection);
             if waits && reply.is_ok() {
                 let (tx, rx) = mpsc::channel();
                 board.hurry_saves();
@@ -390,6 +390,7 @@ impl Waking {
     fn report(
         &self,
         agent: &Agent,
+        tool: &str,
         board: &Board,
         (items, comments): (&Arc<Vec<Item>>, &Arc<Vec<Comment>>),
         from: View,
@@ -399,6 +400,11 @@ impl Waking {
         if !Arc::ptr_eq(items, &board.doc.items)
             && let Some(what) = company::difference(items, &board.doc.items)
         {
+            // Undone or done again, it is the same change, and its line tells.
+            if tool != "board_history" {
+                let step = board.last_step(&agent.id);
+                self.host.company.did(&agent.name, &what, step);
+            }
             self.host.company.tell(News::Changed { by: by(), what });
         }
         if !Arc::ptr_eq(comments, &board.doc.comments) {
@@ -408,6 +414,7 @@ impl Waking {
                 false if said(&board.doc.comments) > said(comments) => "answered a comment",
                 false => "marked a comment as done",
             };
+            self.host.company.did(&agent.name, what, None);
             let what = what.into();
             self.host.company.tell(News::Changed { by: by(), what });
         }
@@ -1669,7 +1676,9 @@ mod tests {
             w.call("b", "board_edit", pin);
             assert_eq!(watch.join().unwrap(), json!({"asked": false}));
         });
-        assert_eq!(w.host.host.company.said()[0].text, "Done.", "still shown");
+        let mut said = w.host.host.company.said();
+        said.retain(|s| !s.is_change());
+        assert_eq!(said[0].text, "Done.", "still shown");
     }
 
     /// The person can switch AIs off between a call's first look and the moment it
@@ -2632,7 +2641,9 @@ mod tests {
         assert!(error.contains("1000"), "{error}");
         assert!(w.host.host.company.said().is_empty());
         w.call("Pi", "board_edit", json!({"ops": ops, "say": "Done"}));
-        assert_eq!(w.host.host.company.said().len(), 1);
+        let said = w.host.host.company.said();
+        let said: Vec<&str> = said.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(said, ["Done", "added 1 item"]);
     }
 
     #[test]
