@@ -269,8 +269,6 @@ enum Notice {
     Unseen,
     /// A newer version wrote something this one cannot keep.
     Dropped,
-    /// An AI asked for a file and nobody answered.
-    Missed(String),
 }
 
 impl Notice {
@@ -289,7 +287,7 @@ impl Notice {
     fn text(&self, board: &Board) -> String {
         let name = name_of(&board.root);
         let (what, saved_over) = match self {
-            Self::Text(text) | Self::Missed(text) => return text.clone(),
+            Self::Text(text) => return text.clone(),
             Self::Damaged => (left_out::damaged(board, &name), true),
             Self::Unseen => (left_out::unseen(board, &name), false),
             Self::Dropped => (left_out::dropped(board, &name), true),
