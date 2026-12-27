@@ -2,7 +2,7 @@
 
 Please do not post sensitive details, private boards or credentials in a public issue.
 
-Open the repository’s [Security tab](https://github.com/abdlrhmanmoh/refdesk/security). If **Report a vulnerability** is available, use it to send a private report. Otherwise, open a [new issue](https://github.com/abdlrhmanmoh/refdesk/issues/new) asking for a private contact method, without describing the vulnerability.
+[Report a vulnerability](https://github.com/abdlrhmanmoh/refdesk/security/advisories/new) privately on GitHub. You need a GitHub account.
 
 In the private report, include:
 

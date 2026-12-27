@@ -35,7 +35,6 @@ See [DEVELOPMENT.md](DEVELOPMENT.md#downloads). The workspace and WebAssembly ch
 ## Before the first release
 
 - Verify the packages on clean systems and check that the README links to the tested build.
-- Confirm a private [security reporting channel](../SECURITY.md).
 
 ## Missing next to the GTK version
 
