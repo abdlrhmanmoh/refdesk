@@ -7,8 +7,8 @@ What is known to be wrong, missing or untested. Plans are in [ROADMAP.md](ROADMA
 
 The latest [pre-release](https://github.com/abdlrhmanmoh/refdesk/releases/tag/v0.4.7) is 0.4.7.
 Version 0.4.8 is on `main`, not yet tagged or published. See the [changelog](../CHANGELOG.md) for the changes.
-Desktop packaging now checks for personal build paths. Earlier downloads (0.4.1–0.4.3)
-contain build account paths. Review or retire those downloads before making the repository public.
+Desktop packaging checks for personal build paths. The 0.4.1–0.4.3 binaries were withdrawn
+because they included build account paths. The source tags and checksums remain available.
 
 Next steps:
 
@@ -36,7 +36,7 @@ See [DEVELOPMENT.md](DEVELOPMENT.md#downloads). The workspace and WebAssembly ch
 ## Before the first release
 
 - Verify the packages on clean systems and check that the README links to the tested build.
-- Confirm a private [security reporting channel](../SECURITY.md) and review historical build artifacts before public access.
+- Confirm a private [security reporting channel](../SECURITY.md) before public access.
 
 ## Missing next to the GTK version
 
@@ -65,7 +65,7 @@ See [DEVELOPMENT.md](DEVELOPMENT.md#downloads). The workspace and WebAssembly ch
 ## On the web
 
 `apps/refdesk-web` runs in Chromium with WebGL 2 and with WebGPU, both tested on the processor (`apps/refdesk-web/test`). Not tried: Firefox,
-Safari, a phone, a real graphics card. It is not hosted anywhere. An older web version is on the branch `web-app-1.2.0`.
+Safari, a phone, a real graphics card. It is not hosted anywhere. The older web implementation is archived.
 
 - What is missing or different next to the desktop is listed in [WEB.md](WEB.md).
 - Notes in scripts other than Latin, Greek, Cyrillic and Arabic are kept but shown without their letters.
@@ -76,6 +76,6 @@ Safari, a phone, a real graphics card. It is not hosted anywhere. An older web v
 ## Built but not used
 
 - `refdesk-figure` (posable body) and `refdesk-cutout` (background removal) work and are tested. `refdesk-media` (video)
-  and `refdesk-model` (3D) are empty; unfinished code for them is on the branches `wip/media` and `wip/model3d`. The
+  and `refdesk-model` (3D) are empty. Their unfinished implementations are archived. The
   workspace lists none of the four as a dependency: add them back when they are used.
 - The tools for AIs leave out what does not work: `figure`, `pose`, `paint`, `unpaint`, `cutout`, `labels` and `url`.

@@ -2,6 +2,9 @@
 
 Every build that is given to someone has a number of its own. It is under **About Refdesk** in the board menu.
 
+> **Archive note:** The 0.4.1–0.4.3 binaries were withdrawn because they contained local build paths.
+> Their source tags and original checksums are still available.
+
 ## 0.4.8 - 2026-12-25
 
 - **Comments instead of a chat.** You talk with your AI in its own app, and point at things on the board: pin comments, then tell it “do my comments on the board”. The message box, the chat and working “live” are gone.
