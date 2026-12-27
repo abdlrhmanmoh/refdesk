@@ -6,7 +6,7 @@ What is known to be wrong, missing or untested. Plans are in [ROADMAP.md](ROADMA
 ## Now
 
 The latest [pre-release](https://github.com/abdlrhmanmoh/refdesk/releases/tag/v0.4.7) is 0.4.7.
-Version 0.4.8 is on `main`, not yet tagged or published. See the [changelog](../CHANGELOG.md) for the changes.
+[Version 0.4.8](https://github.com/abdlrhmanmoh/refdesk/tree/v0.4.8) is tagged. The five packages are in a draft release, not yet published. See the [changelog](../CHANGELOG.md) for the changes.
 Desktop packaging checks for personal build paths. The 0.4.1–0.4.3 binaries were withdrawn
 because they included build account paths. The source tags and checksums remain available.
 
@@ -30,13 +30,13 @@ Refdesk was rewritten from GTK to egui and wgpu, and that is `main` since 25 Dec
   dragging a picture out of a browser (tried under Wine with a program made for it, not with a browser).
 - **macOS**: never started.
 
-Rebuild all five downloads with the packaging changes and test them on clean systems.
+All five 0.4.8 packages were built and their checksums verified. Testing on clean systems is still pending.
 See [DEVELOPMENT.md](DEVELOPMENT.md#downloads). The workspace and WebAssembly checks pass on 0.4.8.
 
 ## Before the first release
 
 - Verify the packages on clean systems and check that the README links to the tested build.
-- Confirm a private [security reporting channel](../SECURITY.md) before public access.
+- Confirm a private [security reporting channel](../SECURITY.md).
 
 ## Missing next to the GTK version
 
