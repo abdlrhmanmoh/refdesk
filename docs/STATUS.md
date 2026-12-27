@@ -5,8 +5,7 @@ What is known to be wrong, missing or untested. Plans are in [ROADMAP.md](ROADMA
 
 ## Now
 
-The latest [pre-release](https://github.com/abdlrhmanmoh/refdesk/releases/tag/v0.4.7) is 0.4.7.
-[Version 0.4.8](https://github.com/abdlrhmanmoh/refdesk/tree/v0.4.8) is tagged. The five packages are in a draft release, not yet published. See the [changelog](../CHANGELOG.md) for the changes.
+The latest [pre-release](https://github.com/abdlrhmanmoh/refdesk/releases/tag/v0.4.8) is 0.4.8, with five packages. The repository is public. See the [changelog](../CHANGELOG.md) for the changes.
 Desktop packaging checks for personal build paths. The 0.4.1–0.4.3 binaries were withdrawn
 because they included build account paths. The source tags and checksums remain available.
 

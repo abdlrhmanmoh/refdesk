@@ -125,7 +125,7 @@ each set as a picture.
 - [x] Include desktop palette credits and ship a license archive with the web build.
 - [x] Withdraw the older binaries containing build paths and remove obsolete CI artifacts.
 - [ ] Confirm private vulnerability reporting.
-- [ ] Publish the first public release and update the download links.
+- [x] Publish the first public release and update the download links.
 - [ ] Sign the Windows build and the `.rpm`, and make release builds reproducible.
 - [ ] Find a Mac to build and test the application on, sign the app and distribute a
   DMG.

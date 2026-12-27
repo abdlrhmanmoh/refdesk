@@ -8,18 +8,16 @@ Work on your own or [connect several AI agents to the same board](#working-with-
 
 ## Download
 
-[Download 0.4.7 (pre-release)](https://github.com/abdlrhmanmoh/refdesk/releases/tag/v0.4.7) · [All releases](https://github.com/abdlrhmanmoh/refdesk/releases) · [Changelog](CHANGELOG.md)
+[Release 0.4.8 (pre-release)](https://github.com/abdlrhmanmoh/refdesk/releases/tag/v0.4.8) · [All releases](https://github.com/abdlrhmanmoh/refdesk/releases) · [Changelog](CHANGELOG.md)
 
-[0.4.8 source](https://github.com/abdlrhmanmoh/refdesk/tree/v0.4.8) is tagged. Its installers are not published yet. Both versions support multiple agents. In 0.4.8, pinned comments replace the in-app chat.
-
-| System | Choose the x86-64 file ending in |
+| System (x86-64) | Download 0.4.8 |
 | --- | --- |
-| Windows 10 or 11 | `-setup.exe`, or `-portable.zip` to run without installing |
-| Ubuntu 24.04+, Debian 13+, Mint 22+ | `.deb` |
-| Fedora 40+ | `.rpm` |
-| Other Linux with glibc 2.39+ and [required system libraries](docs/DEVELOPMENT.md#downloads) | `.AppImage` |
+| Windows 10 or 11 | [Installer](https://github.com/abdlrhmanmoh/refdesk/releases/download/v0.4.8/Refdesk-0.4.8-windows-x64-setup.exe), or [portable ZIP](https://github.com/abdlrhmanmoh/refdesk/releases/download/v0.4.8/Refdesk-0.4.8-windows-x64-portable.zip) to run without installing |
+| Ubuntu 24.04+, Debian 13+, Mint 22+ | [`.deb`](https://github.com/abdlrhmanmoh/refdesk/releases/download/v0.4.8/refdesk_0.4.8_amd64.deb) |
+| Fedora 40+ | [`.rpm`](https://github.com/abdlrhmanmoh/refdesk/releases/download/v0.4.8/refdesk-0.4.8-1.x86_64.rpm) |
+| Other Linux with glibc 2.39+ and [required system libraries](docs/DEVELOPMENT.md#downloads) | [`.AppImage`](https://github.com/abdlrhmanmoh/refdesk/releases/download/v0.4.8/Refdesk-0.4.8-x86_64.AppImage) |
 
-Windows builds are unsigned. Compare the file’s SHA-256 hash with `SHA256SUMS` on the release page. See [platform testing and known issues](docs/STATUS.md#tried-by-hand) before installing.
+Windows builds are unsigned. Compare the file’s SHA-256 hash with [`SHA256SUMS`](https://github.com/abdlrhmanmoh/refdesk/releases/download/v0.4.8/SHA256SUMS). See [platform testing and known issues](docs/STATUS.md#tried-by-hand) before installing.
 
 ## What you can do
 
@@ -43,12 +41,12 @@ Refdesk shows agents by name and color after they use the board. **Ctrl+Z** undo
 ### Connect an agent
 
 1. Open the board menu at the top left, choose **Settings…**, then enable **Allow AI assistants**.
-2. Review file access **before connecting**. In 0.4.8, agents can ask Refdesk to import local files outside the board’s folder without prompting. Enable **Ask me about files outside the board's folder** to require approval. In 0.4.7, Refdesk asks by default.
+2. Review file access **before connecting**. Agents can ask Refdesk to import local files outside the board’s folder without prompting. Enable **Ask me about files outside the board's folder** to require approval.
 3. Choose **Connect an AI…** and select your app. Repeat for each client, or [configure MCP by hand](docs/AI.md).
 
 Your AI client may send board content to an external provider. Refdesk’s file prompts govern imports through Refdesk, not the client’s own access to your computer.
 
-### Review comments and changes in 0.4.8
+### Review comments and changes
 
 - Point at an item or an empty spot, press **/**, type a comment and press **Enter**.
 - Tell the intended agent what to work on in its app. Comments are shared, not private assignments. Posting one won’t start an idle agent.
