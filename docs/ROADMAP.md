@@ -26,9 +26,8 @@ desktop basics, then new features.
   action, and keep a half-typed note through a crash.
 - [x] Fuzz and resource-limit tests for untrusted inputs: `.refdesk`, `.pur`, SVG,
   ZIP imports and glTF, including decompression bombs and oversized documents.
-- [ ] One command that runs desktop smoke tests on this computer (Xvfb with software
-  Vulkan): open, add, save and reopen. GitHub builds nothing. Windows needs a real one, by
-  hand, as Wine cannot save over an open board.
+- [ ] Run local desktop smoke tests with one command (Xvfb with software Vulkan):
+  open, add, save and reopen. Repeat on Windows itself, since Wine cannot save over an open board.
 - [ ] Record performance budgets on a large mixed board (such as 5,000 images):
   open, zoom and save time, and peak memory, including a low-memory machine.
 - [x] Bound ZIP imports: one entry in memory at a time, none that is not used, and no
@@ -53,9 +52,8 @@ desktop basics, then new features.
 habits and settings. Refdesk does what a terminal cannot: it lets them point at things. So
 0.4.8 took out the chat, the box for a message, `board_watch`, `board_say` and `say`.
 
-In a real session with Pi the chat was the cause of nearly all that went wrong: Pi missed a
-question of its helper while it waited for the board, answered in two places, and could not be
-woken once its turn had ended.
+Testing showed that two conversations could lead to missed questions and duplicate replies.
+A board comment also cannot wake an idle client.
 
 - [x] A **Comment** tool, `/` where the pointer is, and right-click.
 - [x] A comment stays until the person closes it. Its mark is bright while it waits for them.
@@ -64,17 +62,16 @@ woken once its turn had ended.
 - [x] An AI hears of a comment with its next step, if it is clear which one is meant: the one
   that wrote there last, or for a new one the only one open or at work. Else it is on the
   board for any that is asked.
-- [ ] Try it by hand for an hour with Pi and one other app: ten comments, one “do my comments
-  on the board”. Write down each comment that was missed or done twice.
+- [ ] Test for an hour with two MCP clients. Ask each to handle ten comments in one batch.
+  Record any missed or duplicate replies.
 
-Not again: a chat in the window, as an option either, since two places to talk are what
-caused the double answers. If someone misses writing on the board, find out when, first.
+Keep conversations in the client and use the board for comments tied to specific items.
 
 ### Files that an AI adds
 
-- [x] Do not ask about files of this computer, as the AI's app has rules of its own for them.
-  Pi stood still in the middle of its work until the person came to say yes a second time.
-  Who wants to be asked switches that on in the dialog **AI assistants**.
+- [x] In 0.4.8, make desktop approval prompts for local files outside the board’s folder
+  optional under **AI assistants**. To prevent imports outside that folder without approval,
+  enable the prompts before connecting a client.
 - [ ] Decide whether a headless server should still need `--allow FOLDER`. It is as it was.
 
 ## After the first release — Actions
@@ -122,10 +119,10 @@ each set as a picture.
 
 ## 0.6 — Platform releases
 
-- [x] Build an AppImage, `.deb`, `.rpm`, Windows portable ZIP and Windows installer
-  from one machine, and test each on a clean system.
-- [ ] Publish the first release. The repository or its downloads have to be public
-  for that.
+- [x] Build an AppImage, `.deb`, `.rpm`, Windows portable ZIP and Windows installer locally.
+- [ ] Test each download on a clean system.
+- [ ] Review historical artifacts and confirm private vulnerability reporting.
+- [ ] Publish the first public release and update the download links.
 - [ ] Sign the Windows build and the `.rpm`, and make release builds reproducible.
 - [ ] Find a Mac to build and test the application on, sign the app and distribute a
   DMG.
@@ -137,7 +134,6 @@ opening and saving real projects, and checking desktop integration on each OS.
 ## Ideas to evaluate, not scheduled
 
 Prioritize offline use, cross-platform performance and preserving originals.
-These are workflow references, not claims about other apps’ rendering engines.
 
 1. **Memory use.** Test a low-memory preset on constrained
    machines before adding more settings. Never resize embedded originals.

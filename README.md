@@ -6,16 +6,18 @@ A reference board. Collect images and PDFs, arrange them, sketch and write over 
 
 ## Download
 
-**Not released yet.** Downloads will be on the [releases page](https://github.com/abdlrhmanmoh/refdesk/releases).
+[Download 0.4.7 (pre-release)](https://github.com/abdlrhmanmoh/refdesk/releases/tag/v0.4.7) · [All releases](https://github.com/abdlrhmanmoh/refdesk/releases) · [Changelog](CHANGELOG.md)
 
-| | |
+**0.4.8 is not yet released.** The comments workflow below is on `main`. The 0.4.7 download still uses the in-app chat.
+
+| System | Choose the x86-64 file ending in |
 | --- | --- |
-| Windows 10, 11 | `setup.exe`, or `portable.zip` to run it without installing |
+| Windows 10, 11 | `-setup.exe`, or `-portable.zip` to run without installing |
 | Ubuntu 24.04+, Debian 13+, Mint 22+ | `.deb` |
 | Fedora 40+ | `.rpm` |
 | Other Linux | `.AppImage` |
 
-Refdesk isn't signed yet, so Windows may warn you: **More info → Run anyway**.
+The Windows builds are unsigned. Before installing, compare the file’s SHA-256 hash with `SHA256SUMS` on the same release page.
 
 ## What it does
 
@@ -29,7 +31,7 @@ Refdesk isn't signed yet, so Windows may warn you: **More info → Run anyway**.
 
 ## Shortcuts
 
-| | |
+| Action | Shortcut |
 | --- | --- |
 | Move around | Scroll, **Space** + drag |
 | See everything / one image | **F** / double-click |
@@ -48,14 +50,16 @@ Refdesk isn't signed yet, so Windows may warn you: **More info → Run anyway**.
 
 ## AI, if you want it
 
-Off by default. Switched on, an AI app on your computer (Claude, Codex, Cursor, VS Code, LM Studio, OpenCode, Pi…) can look at your board, draw on it and leave comments.
+AI access is off by default. You can connect an MCP client to view and edit the board. Depending on the client and model, board content may be sent to an external provider.
 
 ![A comment by Claude Code on the sketch: “Should the grip wrap around the corner, or stop at the front?”](docs/images/ai.png)
 
 1. In the board menu at the top left: **Settings… → Allow AI assistants**.
 2. **Connect an AI…**, and pick your app.
 
-Press **/** over something to pin a comment, such as “warmer light here”. Then tell your AI in its own app: “do my comments on the board”. **Undo AI** takes back its last change, and **J** shows all comments and changes, with an **Undo** for each. An AI can add any picture, PDF or 3D model on your computer; to be asked first, tick **Ask me about files outside the board's folder** under **AI assistants**. Whatever an AI sees goes to the company that runs it.
+**In 0.4.8**, press **/** over an item to pin a comment, such as “warmer light here”. Then ask your AI in its own app to work through the comments. **J** shows comments and changes. Use **Undo** beside a change to revert it.
+
+**File access:** In 0.4.8, a connected client can ask the desktop app to import local files outside the board’s folder without prompting. To require approval, turn on **Ask me about files outside the board's folder** under **AI assistants** before connecting. In 0.4.7, Refdesk asks by default.
 
 [Connect an AI by hand](docs/AI.md)
 
@@ -65,4 +69,4 @@ Press **/** over something to pin a comment, such as “warmer light here”. Th
 - HEIC and AVIF images
 - macOS is untested
 
-[Report a problem](https://github.com/abdlrhmanmoh/refdesk/issues) · [Build from source, command line](docs/DEVELOPMENT.md) · [File format](docs/FORMAT.md) · [Roadmap](docs/ROADMAP.md) · [MIT license](LICENSE)
+[Report a problem](https://github.com/abdlrhmanmoh/refdesk/issues) · [Security](SECURITY.md) · [Build from source, command line](docs/DEVELOPMENT.md) · [File format](docs/FORMAT.md) · [Roadmap](docs/ROADMAP.md) · [MIT license](LICENSE)

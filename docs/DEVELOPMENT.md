@@ -113,7 +113,7 @@ A version is for something a person notices, or for a fix that cannot wait. Smal
 1. Raise `version` in `Cargo.toml` (0.4.1, 0.4.2, ...; the middle number when boards or settings change so that an older Refdesk cannot use them) and say in `CHANGELOG.md` what changed for the person, in their words.
 2. Commit, then run `packaging/release.sh`. It tests, builds all downloads on your computer, tags the version and publishes it on GitHub as a pre-release with those notes.
 
-**GitHub builds nothing.** Everything is built and tested on the owner's computer, which has no limit. The two workflows in `.github/workflows` are left from before, start only by hand and are not part of a release. Windows is tried on a real one, by hand or with `smoke.py`.
+Build and test releases locally. The two manual workflows in `.github/workflows` are not part of the release process. Test Windows packages on Windows, manually or with `smoke.py`.
 
 **About Refdesk** and `refdesk --version` also show the commit, which tells builds between two versions apart.
 

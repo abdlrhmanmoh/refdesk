@@ -189,10 +189,9 @@ fn without_group(mode: u32) -> u32 {
 /// Give `file` what says who may use the file at `path`, which it is about to
 /// replace or copies. Nothing happens when there is no such file.
 ///
-/// Like Qt's `QSaveFile` this keeps the permission bits. It also keeps what a
-/// shared folder needs on Linux: the group, `user.` attributes and the access
-/// list. The owner stays whoever saves, which only root could change. All of it
-/// is best effort: a file system that refuses must not stop the save.
+/// Preserve permission bits and, on Linux, the group, `user.` attributes and
+/// access list. The user who saves the file owns it. Only root can change that.
+/// This is best effort: a file system that refuses must not stop the save.
 #[cfg(unix)]
 fn keep_access(file: &File, path: &Path) -> Result<()> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};

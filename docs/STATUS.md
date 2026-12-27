@@ -5,15 +5,14 @@ What is known to be wrong, missing or untested. Plans are in [ROADMAP.md](ROADMA
 
 ## Now
 
-0.4.8 is on `main` and installed on the owner's computer. It is not tagged or published; 0.4.7 is the last version on
-GitHub, as a private pre-release.
+The latest [pre-release](https://github.com/abdlrhmanmoh/refdesk/releases/tag/v0.4.7) is 0.4.7.
+Version 0.4.8 is on `main`, not yet tagged or published. See the [changelog](../CHANGELOG.md) for the changes.
 
-Next, in this order:
+Next steps:
 
-1. The owner tries 0.4.8 with a real Pi: about ten comments, then once “do my comments on the board”. Fix what is missed
-   or done twice, then publish it with `packaging/release.sh` when they say so.
-2. One command for desktop smoke tests on this computer.
-3. What is left under [Before the first release](ROADMAP.md#before-the-first-release).
+1. Test the new comments pane with two MCP clients. Check that each of ten comments is handled exactly once.
+2. Add a single command for local desktop smoke tests.
+3. Complete the [release checklist](ROADMAP.md#before-the-first-release).
 
 ## Where it comes from
 
@@ -23,7 +22,7 @@ Refdesk was rewritten from GTK to egui and wgpu, and that is `main` since 25 Dec
 ## Tried by hand
 
 - **Linux** (native Wayland, NVIDIA): dragging, dropping, pasting, notes, crop, export, Save as, a failed save,
-  closing with unsaved work, what an AI may read, and a real Pi: comment, answer, change. Not yet: the pane
+  closing with unsaved work, what an AI may read, and a Pi session with a comment, reply and edit. Not yet: the pane
   and the tool for comments of 0.4.8, seen only in pictures made by the tests.
 - **Windows 10** laptop: both downloads install and open, with no console window. Not yet: an AI app (**Connect** was only tried with Pi and OpenCode, on Linux), opening a link, Windows 11,
   dragging a picture out of a browser (tried under Wine with a program made for it, not with a browser).
@@ -34,7 +33,8 @@ The five downloads of 0.4.8 are built, but not tried on clean systems. How to is
 
 ## Before the first release
 
-1. Decide where people download it: the repository is private.
+- Verify the packages on clean systems and check that the README links to the tested build.
+- Confirm a private [security reporting channel](../SECURITY.md) and review historical build artifacts before public access.
 
 ## Missing next to the GTK version
 
