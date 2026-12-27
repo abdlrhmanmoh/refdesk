@@ -1,10 +1,18 @@
 # <img src="assets/io.refdesk.Refdesk.svg" width="38" alt=""> Refdesk
 
-Refdesk is an offline reference board for artists. Arrange images and PDF pages, sketch over them, and keep your work in one `.refdesk` file. No account required.
+A simple reference board where you and your AI agents can work together. Arrange images and PDF pages, sketch over them, and keep it all in one `.refdesk` file.
 
-Work on your own or [connect several AI agents to the same board](#working-with-multiple-ai-agents). AI is optional and off by default.
+Works offline, no account. AI is off until you turn it on.
 
 ![A camera photo beside a sketch of it, with a deeper grip drawn in orange, an arrow and a note](docs/images/board.png)
+
+## Why I made this
+
+I used PureRef a lot, and I wanted AI agents to work on my boards with me. I couldn't find an MCP server for it that worked, and it is closed source, so I couldn't add one myself. So I thought: why not make my own?
+
+Refdesk is a simple board that [you and several agents can share](#working-with-multiple-ai-agents) and still keep organized. Pin a comment where you want something changed, see what each agent did, and undo what you don't like. Without AI, it is just a reference board. It can also [open your PureRef boards](#what-you-can-do).
+
+**Refdesk is vibe coded:** I built it with AI agents to solve my own problem. It has hundreds of automated tests, but it is still a pre-release, so keep copies of the boards you care about.
 
 ## Download
 
