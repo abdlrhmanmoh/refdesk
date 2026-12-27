@@ -7,6 +7,7 @@ to, put it in `license-texts` and name it below. To check without building:
 """
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -34,6 +35,7 @@ UNPACKED = {
 PARTS = {
     'epaint_default_fonts': 'fonts/*.txt',
     'refdesk': 'assets/icons/LICENSE',
+    'refdesk-web': ROOT / 'crates/refdesk/assets/icons/LICENSE',
     'refdesk-cutout': 'model/LICENSE-APACHE',
     'refdesk-text': 'fonts/OFL.txt',
     # The letters of the title bar on Wayland.
@@ -54,13 +56,16 @@ class Missing(SystemExit):
 
 
 def crates(target):
-    """The crates that `refdesk` is made of on `target`."""
+    """The runtime dependency graph for the application shipped on this target."""
+    app = 'refdesk-web' if target == 'wasm32-unknown-unknown' else 'refdesk'
     metadata = json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--locked', '--format-version=1', '--filter-platform', target],
         cwd=ROOT))
     packages = {package['id']: package for package in metadata['packages']}
     needs = {node['id']: node['deps'] for node in metadata['resolve']['nodes']}
-    pending = [id for id, package in packages.items() if package['name'] == 'refdesk']
+    pending = [id for id, package in packages.items() if package['name'] == app]
+    if not pending:
+        raise Missing(f'No package named {app} for {target}')
     found = set()
     while pending:
         id = pending.pop()
@@ -134,6 +139,9 @@ def collect_crate(crate, dest):
 
 def collect(target, dest):
     """Put the texts for a build for `target` in the folder `dest`."""
+    if target != 'wasm32-unknown-unknown':
+        for name in ('palettes.txt', 'Apache-2.0.txt'):
+            copy(TEXTS / name, dest / 'palettes' / name)
     for crate in crates(target):
         collect_crate(crate, dest / 'crates' / f"{crate['name']}-{crate['version']}")
     # The standard library, with the crates in it. MSYS2 names the folder `rustc`.
@@ -144,7 +152,19 @@ def collect(target, dest):
     copy(library[0], dest / 'rust' / library[0].name)
 
 
+def web_archive(staging):
+    """Ship the web notices together without serving dependency files as pages."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        copy(ROOT / 'LICENSE', folder / 'LICENSE')
+        collect('wasm32-unknown-unknown', folder)
+        shutil.make_archive(str(staging / 'licenses'), 'zip', folder)
+
+
 def main():
+    if sys.argv[1:] == ['--web']:
+        web_archive(Path(os.environ['TRUNK_STAGING_DIR']))
+        return
     target, folder, *_ = [*sys.argv[1:], None, None]
     targets = [target] if target else ['x86_64-unknown-linux-gnu', 'x86_64-pc-windows-gnu']
     with tempfile.TemporaryDirectory() as tmp:

@@ -16,6 +16,9 @@ cd apps/refdesk-web
 trunk serve --release                           # or trunk build --release, into dist/
 ```
 
+Python 3 is required for the post-build step. It puts Refdesk’s license and the dependency,
+font and icon notices in `dist/licenses.zip`. Keep that archive alongside the page when hosting it.
+
 Trunk downloads `wasm-bindgen`, at the version in `Cargo.lock`, and `wasm-opt`, at the one in `Trunk.toml`. If the second
 takes too long, put `wasm-opt` from [binaryen](https://github.com/WebAssembly/binaryen/releases) on the `PATH`.
 

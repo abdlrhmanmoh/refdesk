@@ -121,7 +121,10 @@ each set as a picture.
 
 - [x] Build an AppImage, `.deb`, `.rpm`, Windows portable ZIP and Windows installer locally.
 - [ ] Test each download on a clean system.
-- [ ] Review historical artifacts and confirm private vulnerability reporting.
+- [x] Check desktop executables for home-directory paths before packaging.
+- [x] Include desktop palette credits and ship a license archive with the web build.
+- [ ] Resolve the older downloads that include build paths, review historical artifacts
+  and confirm private vulnerability reporting.
 - [ ] Publish the first public release and update the download links.
 - [ ] Sign the Windows build and the `.rpm`, and make release builds reproducible.
 - [ ] Find a Mac to build and test the application on, sign the app and distribute a

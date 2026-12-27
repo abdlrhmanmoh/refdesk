@@ -6,3 +6,8 @@ filehash = false
 
 [tools]
 wasm_opt = "version_131"
+
+[[hooks]]
+stage = "post_build"
+command = "python3"
+command_arguments = ["../../packaging/licenses.py", "--web"]

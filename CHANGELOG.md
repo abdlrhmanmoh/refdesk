@@ -11,6 +11,7 @@ Every build that is given to someone has a number of its own. It is under **Abou
 - An AI that is at work hears of a new comment with its next step.
 - An AI no longer stops to ask before it adds a file from another folder. To be asked as before, tick **Ask me about files outside the board's folder** under **AI assistants**.
 - Restart or reload your AI app after the update, or it still looks for the old tools.
+- Desktop packages include color palette credits. The web build includes a downloadable `licenses.zip`.
 
 ## 0.4.7 - 2026-12-25
 

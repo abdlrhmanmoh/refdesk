@@ -41,6 +41,17 @@ def dist_dir():
     return dist
 
 
+def check_paths(program):
+    """Reject personal build paths before the program is compressed or packaged."""
+    data = program.read_bytes()
+    for encoding in ("utf-8", "utf-16le"):
+        # The desktop client searches this shared installation directory.
+        clean = data.replace("/home/linuxbrew/.linuxbrew/bin".encode(encoding), b"")
+        if any(prefix.encode(encoding) in clean for prefix in ("/home/", "/Users/", "\\Users\\")):
+            raise SystemExit(f"{program.name} contains a home directory path. "
+                             "Rebuild with packaging/local.sh or remap the build paths.")
+
+
 def build():
     """Compile the release program."""
     distro = platform.freedesktop_os_release()
@@ -49,7 +60,9 @@ def build():
     os.chdir(ROOT)
     target = target_dir()
     subprocess.run(["cargo", "build", "--release", "--locked", "--target-dir", target], check=True)
-    return target / "release/refdesk"
+    program = target / "release/refdesk"
+    check_paths(program)
+    return program
 
 
 def copy(source, dest, mode=0o644):

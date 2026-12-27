@@ -71,6 +71,7 @@ def main():
     subprocess.run(["cargo", "build", "--release", "--locked", "--target", TARGET,
                     "--target-dir", own], env=compiler(), check=True)
     program = own / TARGET / "release/refdesk.exe"
+    linux.check_paths(program)
     check_imports(program)
     dist = linux.dist_dir()
     name = f"Refdesk-{linux.version()}-windows-x64"

@@ -7,6 +7,8 @@ What is known to be wrong, missing or untested. Plans are in [ROADMAP.md](ROADMA
 
 The latest [pre-release](https://github.com/abdlrhmanmoh/refdesk/releases/tag/v0.4.7) is 0.4.7.
 Version 0.4.8 is on `main`, not yet tagged or published. See the [changelog](../CHANGELOG.md) for the changes.
+Desktop packaging now checks for personal build paths. Earlier downloads (0.4.1–0.4.3)
+contain build account paths. Review or retire those downloads before making the repository public.
 
 Next steps:
 
@@ -28,8 +30,8 @@ Refdesk was rewritten from GTK to egui and wgpu, and that is `main` since 25 Dec
   dragging a picture out of a browser (tried under Wine with a program made for it, not with a browser).
 - **macOS**: never started.
 
-The five downloads of 0.4.8 are built, but not tried on clean systems. How to is in
-[DEVELOPMENT.md](DEVELOPMENT.md#downloads). `cargo xtask wasm` did not run for 0.4.8, as its target was not installed.
+Rebuild all five downloads with the packaging changes and test them on clean systems.
+See [DEVELOPMENT.md](DEVELOPMENT.md#downloads). The workspace and WebAssembly checks pass on 0.4.8.
 
 ## Before the first release
 

@@ -100,6 +100,8 @@ Under Wine the installer and the window work, but saving over an open board and 
 - **AppImage:** the build adds a [versioned Type 2 runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108) after checking its SHA-256, and bundles the libraries in that list with what they need. The host supplies glibc, the GCC and C++ runtimes, Fontconfig, FreeType, the core X11 libraries and graphics drivers. It installs no file associations.
 - **Windows installer:** `packaging/windows/installer.nsi`, for the current user, in `%LOCALAPPDATA%\Programs\Refdesk`. `/S` installs silently and returns 2 if Refdesk is open, which includes an AI app that is connected to it. Boards and settings are in `%LOCALAPPDATA%\refdesk` and are not touched.
 - **No console window:** Refdesk is one program for the window, the command line and MCP. `crates/refdesk/refdesk.exe.manifest` tells Windows 11 24H2 and newer not to open a console for it; older versions may show one for a moment, though none was seen on Windows 10.
+- **Build paths:** Packaging checks the Linux and Windows executables for common home-directory paths before compression. Use `packaging/local.sh` for neutral source and Cargo paths. Run `python3 -m unittest discover -s packaging` to test the checks and notices.
+- **Palette credits** are in [palettes.txt](../packaging/license-texts/palettes.txt) and included in desktop packages. The web build has its own [license archive](../apps/refdesk-web/README.md#build).
 - **Licence texts** of the Rust crates, the standard library and the fonts are in every download, and the build stops when one is missing. `python3 packaging/licenses.py` checks that without building. A crate that is published without its text needs an entry there.
 
 Nothing is signed yet.
